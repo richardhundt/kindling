@@ -47,7 +47,11 @@ export interface Turn {
 export interface Parked {
   role: string;
   keys: Json;
-  [more: string]: unknown;
+  cause: number | null;
+  error: string;
+  why: string;
+  reason: string;
+  attempts: number;
 }
 
 export interface Consumer {
@@ -112,10 +116,8 @@ export const api = {
   retry: (name: string) => call<Json>("POST", `/consumers/${encodeURIComponent(name)}/retry`),
 };
 
-/** A template filled with what its role supplies, as flint-lang's
- * Engine.fill makes it: `in` is dropped and `out` has each value of
- * `supply`.  No document says this form. */
+/** A template filled with what its role supplies: `in` is left out and
+ * `out` has each value of `supply` (docs/runtime.md, beside POST /messages). */
 export function fill(template: Template, values: Json): Json {
-  // friction 002
   return { protocol: template.protocol, message: template.message, keys: template.keys, out: values };
 }

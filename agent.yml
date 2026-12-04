@@ -1,0 +1,47 @@
+# Kindling with an agent at the worker: a patch over tinderbox.yml, given by
+# name.  It is not called tinderbox.patch.yml, which the kernel would read
+# beside the root without being named, and the tests would then run a model.
+#
+# It names no model and no endpoint.  Those are this machine's own, in a
+# patch that git does not keep: copy model.example.yml to model.yml and fill
+# it in (README.md, "The agent at the worker").  Then, from the root of the
+# checkout:
+#
+#   _venv/bin/python -m tinderbox.kernel plan apps/kindling/tinderbox.yml --patch apps/kindling/agent.yml --patch apps/kindling/model.yml
+#   _venv/bin/python -m tinderbox.kernel run  apps/kindling/tinderbox.yml --patch apps/kindling/agent.yml --patch apps/kindling/model.yml
+
+# The function of tinderbox.yml stands down.  A patch that gave the entry
+# `worker` the name `agent` would keep the function's settings under the
+# agent's, so the agent is an entry of its own.
+# friction 007
+- id: worker
+  disabled: true
+
+# The knowledge tools, for the worker alone.  What the worker may read with
+# them is what setup.sh granted Work/worker: the project, the task, the
+# components, the documents and their sections.
+- id: knowledge-tools
+  name: knowledge-tools
+  config:
+    roles: [Work/worker]
+
+- id: worker-agent
+  name: agent
+  config:
+    role: Work/worker
+    prompts: prompts/worker            # Kindling's own words, where Tinderbox lets a deployment replace them
+    brief: >-
+      You are the worker of a software factory. A lead assigns you a task of a project, and a reviewer
+      takes your patch or sends it back with what to fix. You have no shell and change no file: a patch
+      is a text that says what would change, in which part of the project, and on which document it rests.
+    instructions:
+      Patch1: Report your first patch for the task.
+      Patch2: Report your second patch, which fixes what the reviewer asked in fix1.
+      Patch3: Report your third and last patch, which fixes what the reviewer asked in fix2.
+      patch1: What would change, where, and the document and section it rests on.
+      patch2: What would change now, where, and the document and section it rests on.
+      patch3: What would change now, where, and the document and section it rests on.
+    limits: {request_limit: 10}
+    attempts: 3
+    settings: {temperature: 0.0, timeout: 120, parallel_tool_calls: false}
+    # model: in model.yml, this machine's own

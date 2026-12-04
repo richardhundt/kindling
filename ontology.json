@@ -3,6 +3,22 @@
     {"label": "Project",
      "properties": [{"name": "project_id", "identity": true},
                     {"name": "name", "required": true}]},
+    {"label": "Component",
+     "properties": [{"name": "component_id", "identity": true},
+                    {"name": "name", "required": true},
+                    {"name": "summary"},
+                    {"name": "group"},
+                    {"name": "code", "type": "json"}]},
+    {"label": "Document",
+     "properties": [{"name": "document_id", "identity": true},
+                    {"name": "path", "required": true},
+                    {"name": "title"},
+                    {"name": "kind", "type": "DocumentKind"}]},
+    {"label": "Section",
+     "properties": [{"name": "section_id", "identity": true},
+                    {"name": "heading", "required": true},
+                    {"name": "position", "type": "integer", "required": true},
+                    {"name": "text"}]},
     {"label": "Task",
      "properties": [{"name": "task_id", "identity": true},
                     {"name": "title", "required": true},
@@ -15,10 +31,16 @@
   ],
   "relationships": [
     {"type": "of_project", "source": "Task", "target": "Project"},
-    {"type": "depends_on", "source": "Task", "target": "Task"}
+    {"type": "depends_on", "source": "Task", "target": "Task"},
+    {"type": "about", "source": "Task", "target": "Component"},
+    {"type": "part_of", "source": "Component", "target": "Project"},
+    {"type": "describes", "source": "Document", "target": "Component"},
+    {"type": "section_of", "source": "Section", "target": "Document"}
   ],
   "enumerations": {
     "Outcome": [{"value": "done", "description": "The reviewer took a patch."},
-                {"value": "not_done", "description": "Three patches were sent back."}]
+                {"value": "not_done", "description": "Three patches were sent back."}],
+    "DocumentKind": [{"value": "document", "description": "A document of the project: what a part is and the rules it keeps."},
+                     {"value": "decision", "description": "A decision record: what was decided, and why."}]
   }
 }

@@ -20,21 +20,30 @@ chmod 700 "$data/keys"
 service create "$kb" --ontology "$here/ontology.json"
 service load "$kb" "$here/protocols/work.protocol.json"
 
-# The lead plans: projects, tasks and what each depends on.
-for scope in Project:read Project:write Task:read Task:write; do
+# The lead plans: projects, tasks, what each depends on and which component
+# it is about.  She reads a project's makeup, follows every message of the
+# log, and sees the parked turns; releasing one stays the operator's.
+for scope in Project:read Project:write Task:read Task:write Component:read Document:read Section:read runtime.log:read runtime.parked:read; do
   service grant "$kb" Work/lead "$scope"
 done
-# The reviewer reads the board and the task.
-for scope in Project:read Task:read; do
+# The reviewer reads the board, the task and the makeup, and follows every
+# message of the log.
+for scope in Project:read Task:read Component:read Document:read Section:read runtime.log:read; do
   service grant "$kb" Work/reviewer "$scope"
+done
+# The worker, the agent of agent.yml, reads the project, the task, the
+# components and their documents, and nothing else.
+for scope in Project:read Task:read Component:read Document:read Section:read; do
+  service grant "$kb" Work/worker "$scope"
 done
 # The bridge writes what each message says of its task, and keeps its place.
 for scope in Task:read Task:write knowledge.marks:read knowledge.marks:write; do
   service grant "$kb" bridge "$scope"
 done
-# The operator reads the board too, and operates the deployment: every entry
-# of the log, the parked turns, and the consumers of the log.
-for scope in Project:read Task:read runtime.log:read runtime.parked:read runtime.parked:write runtime.consumers:read runtime.consumers:write; do
+# The operator puts a project's makeup into the knowledge base (python -m
+# kindling.makeup), reads the board, and operates the deployment: every
+# entry of the log, the parked turns, and the consumers of the log.
+for scope in Project:read Project:write Component:read Component:write Document:read Document:write Section:read Section:write Task:read runtime.log:read runtime.parked:read runtime.parked:write runtime.consumers:read runtime.consumers:write; do
   service grant "$kb" operator "$scope"
 done
 

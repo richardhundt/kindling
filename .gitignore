@@ -3,3 +3,5 @@
 # The page's packages and its build.
 ui/node_modules/
 ui/dist/
+# This machine's model for the agent at the worker: copy model.example.yml.
+model.yml

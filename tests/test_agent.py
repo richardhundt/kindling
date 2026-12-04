@@ -1,0 +1,86 @@
+"""The agent at the worker, laid over the function by ``agent.yml``, with
+the script's model in place of an endpoint (``scripted.py``): it reads the
+task's component and the component's documents through the knowledge
+tools and reports a patch that rests on them.  When its turn fails for
+good it is parked; the lead sees that and why, may not release it, and the
+operator does.  And the agent's deployment with a model of this machine's
+is planned without an error and without asking any model."""
+
+from __future__ import annotations
+
+import subprocess
+
+from conftest import APP, HERE, PYTHON, ROOT, Deployment, until
+from people import Json, of_task, outcome, sent, signed_in
+
+SMALL = HERE / "small" / "makeup.yaml"
+
+
+async def test_the_agent_reads_the_component_and_reports_a_patch(with_agent: Deployment) -> None:
+    with_agent.makeup(SMALL, "small", "Small")
+    async with signed_in(with_agent, "olga") as olga, signed_in(with_agent, "rita") as rita:
+        await olga.plan("small", "T-1", "The board", "Show the state of each task", about="small:board")
+        assert (await olga.assign("T-1")).status_code == 201
+        turn = await until(lambda: rita.turn("T-1"), "rita's turn after the agent's patch")
+        [patch] = {template["in"]["patch1"] for template in turn["templates"]}
+        assert patch == "In The board: what the task asks, resting on docs/board.md, section 'Readiness'"
+        assert (await rita.review("T-1", "Take1", {"outcome": "done"})).status_code == 201
+        assert await outcome(olga, "T-1") == "done"
+
+
+async def test_a_parked_turn_is_seen_by_the_lead_and_released_by_the_operator(with_agent: Deployment) -> None:
+    """7. A task that is about no component: the agent has nothing to rest
+    a patch on and answers with no message, the turn fails and is parked.
+    Olga sees it and why, on the stream and among the parked turns, and
+    may not release it.  She says which component the task is about; Oscar
+    releases the turn, and the agent reports its patch."""
+    with_agent.makeup(SMALL, "small", "Small")
+    async with signed_in(with_agent, "olga") as olga, signed_in(with_agent, "rita") as rita, signed_in(with_agent, "oscar") as oscar:
+        await olga.plan("small", "T-1", "The stream", "Follow every message")
+        assert (await olga.assign("T-1")).status_code == 201
+
+        async def parked() -> Json | None:
+            answer = await olga.client.get("/parked")
+            assert answer.status_code == 200, answer.text
+            found: Json | None = next((turn for turn in answer.json() if turn["keys"] == {"taskId": "T-1"}), None)
+            return found
+
+        turn = await until(parked, "the worker's parked turn")
+        assert (turn["role"], turn["error"], turn["reason"], turn["attempts"]) == ("Work/worker", "NoMessage", "exhausted", 2)
+        entries = await olga.entries(3, task="T-1")
+        assert [(entry["form"], entry["kind"]) for entry in entries][-1] == ("host.turn/1", "parked")
+        assert entries[-1]["why"] == turn["why"]
+
+        release = {"role": "Work/worker", "keys": {"taskId": "T-1"}}
+        refused = await olga.client.post("/parked/release", json=release)
+        assert refused.status_code == 403 and refused.json()["error"] == "Refused"
+        assert await parked() is not None
+
+        await olga.link("about", ("Task", "T-1"), ("Component", "small:stream"))
+        assert (await oscar.client.post("/parked/release", json=release)).status_code == 204
+        turn = await until(lambda: rita.turn("T-1"), "rita's turn after the release")
+        [patch] = {template["in"]["patch1"] for template in turn["templates"]}
+        assert patch.startswith("In The stream: ")
+        assert await parked() is None
+        entries = await rita.entries(6, task="T-1")
+        assert [(entry["form"], entry["kind"]) for entry in entries][2:4] == [("host.turn/1", "parked"), ("host.turn/1", "released")]
+        assert sent(entries) == ["Assign", "Patch1"]
+        assert {of_task(entry) for entry in entries} == {"T-1"}
+
+
+def test_the_agent_s_deployment_is_planned() -> None:
+    """``plan`` of the root with ``agent.yml`` and the example of a
+    machine's model patch: the agent at the worker, the function not, and
+    the tools offered.  ``plan`` mounts nothing and asks no model."""
+    done = subprocess.run(
+        [str(PYTHON), "-m", "tinderbox.kernel", "plan", str(APP / "tinderbox.yml"), "--patch", str(APP / "agent.yml"), "--patch", str(APP / "model.example.yml")],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr
+    lines = done.stdout.splitlines()
+    assert "worker-agent: AgentRole, needs Runtime, Toolsets, provides nothing" in lines
+    assert "knowledge-tools: KnowledgeToolsFor, needs KnowledgeService, Toolsets, provides nothing" in lines
+    assert not any(line.startswith("worker:") for line in lines)

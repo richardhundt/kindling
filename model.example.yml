@@ -1,0 +1,16 @@
+# The model of the agent at the worker: a patch of this machine's own.  Copy
+# this file to model.yml, which git does not keep, and put the endpoint and
+# the name of the model in place of the two words in capitals.  The key, when
+# the endpoint takes one, is in the variable of the environment that key_env
+# names, and in no file; leave key_env out for an endpoint with no key.
+#
+# Tinderbox takes only the key from the environment: the endpoint and the
+# name of the model are settings of the entry.
+# friction 010
+
+- id: worker-agent
+  config:
+    model:
+      url: ENDPOINT          # one that speaks OpenAI's chat completions, up to and without /chat/completions
+      name: MODEL
+      key_env: KINDLING_MODEL_KEY

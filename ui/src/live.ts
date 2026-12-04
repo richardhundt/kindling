@@ -1,35 +1,31 @@
 // What keeps a page level with the deployment: the stream of the log, which
-// the browser opens with the session cookie, and a look every few seconds.
+// the browser opens with the session cookie.  The lead, the reviewer and the
+// operator each hold runtime.log:read, so each gets every entry of the log.
+// Nothing looks again on a timer.
 
-import { API } from "./api";
+import { API, type Json } from "./api";
 
-const EVERY = 2000;
+export interface Event {
+  offset: number;
+  entry: Json;
+}
 
 export class Live {
   private events?: EventSource;
-  private timer?: number;
 
-  /** *changed* is called on each entry of the stream that the role sees,
-   * and every few seconds while *busy* says so. */
-  constructor(
-    private readonly changed: () => void,
-    private readonly busy: () => boolean,
-  ) {}
+  /** *heard* is called with each entry of the stream, from the earliest:
+   * a page that is loaded again has no last id, so it reads the log from
+   * its start to show what happened to each task.  The browser sends the
+   * last id itself when it connects again. */
+  constructor(private readonly heard: (event: Event) => void) {}
 
   start(): void {
-    this.events = new EventSource(API + "/events?from=latest", { withCredentials: true });
-    this.events.onmessage = () => this.changed();
-    // A role's stream has only the messages that it sent or received: the
-    // lead sees no patch and no return.  So the page looks again while a
-    // task is in flight.
-    // friction 003
-    this.timer = window.setInterval(() => {
-      if (this.busy()) this.changed();
-    }, EVERY);
+    // friction 012
+    this.events = new EventSource(API + "/events?from=earliest", { withCredentials: true });
+    this.events.onmessage = (message: MessageEvent<string>) => this.heard(JSON.parse(message.data) as Event);
   }
 
   stop(): void {
     this.events?.close();
-    window.clearInterval(this.timer);
   }
 }

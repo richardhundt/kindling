@@ -1,0 +1,30 @@
+# A small project in the form of Tinderbox's primitives.yaml, for the tests.
+version: 1
+
+groups:
+  - id: front
+    name: What people see
+
+primitives:
+  - id: board
+    group: front
+    name: The board
+    summary:
+      The tasks of a project, and the state of each:
+      blocked, ready, with the worker, in review, done.
+    code:
+      - ui/src/board.ts
+    docs:
+      - docs/board.md
+    adrs: []
+
+  - id: stream
+    group: front
+    name: The stream
+    summary: Every message of a task, as it happens.
+    code: []
+    docs:
+      - docs/board.md
+      - docs/stream.md
+    adrs:
+      - docs/0001-no-timer.md

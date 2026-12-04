@@ -2,7 +2,7 @@
 
 A software factory built on [Tinderbox](../../README.md): tasks as a dependency graph, taken from assignment to an outcome by protocols, with agents, functions and people at the roles.
 
-**Status, 2026-12-03:** iteration 1 ([docs/iteration-1.md](docs/iteration-1.md)) is built by Claude: the ontology, the protocol `Work`, the deployment file, the worker as a function, the page and the tests. The story runs as a test over HTTP, and was walked once by hand in a browser, one person after another: the lead added a project and a task and assigned it, the reviewer sent the first patch back and took the second, and the operator's page showed no parked turn and the bridge level with the log. Two people signed in at once have not been seen. What was awkward is in [docs/friction/](docs/friction/README.md). Richard has not reviewed it.
+**Status, 2026-12-04:** iteration 2 ([docs/iteration-2.md](docs/iteration-2.md)) is built by Claude on iteration 1 ([docs/iteration-1.md](docs/iteration-1.md)): a project's makeup in the knowledge base, imported from a file; a task about a component; an agent at the worker, laid over the function by a named patch; the lead and the reviewer following every message of the log; a parked turn that the lead sees and the operator releases. The story runs as tests over HTTP, the agent with Pydantic AI's function model in place of an endpoint. The builder asked no model. Claude then ran the agent's deployment once by hand against a model, in a browser, one person after another: the lead read the makeup of Tinderbox (19 components, 16 documents, 197 sections), added a task about the kernel and assigned it; the agent read the knowledge base and reported a patch that names the document, its section and the rules it rests on; the reviewer sent it back as too long, the second patch did what she asked, and she took it; each message came to the page that was open with no reload; the operator's page showed no parked turn and the bridge level with the log. The two passes took 18 requests to the model, and the first ran to its limit of ten while it read. Not seen in a browser: two people signed in at once, a parked turn, a task that depends on another. Under the page's dev server the console has an error, `wa-icon` defined twice; the page works, and the built page did not show it for the builder. What was awkward is in [docs/friction/](docs/friction/README.md). Richard has not reviewed it.
 
 ## Run it
 
@@ -15,8 +15,13 @@ _venv/bin/pip install -e apps/kindling --no-deps -q
 # Each key is written to apps/kindling/.data/keys/<name>, and printed nowhere.
 apps/kindling/setup.sh
 
-# The deployment: the HTTP surface at http://localhost:8765 (its API at /docs).
+# The deployment, with the function at the worker: the HTTP surface at
+# http://localhost:8765 (its API at /docs).
 _venv/bin/python -m tinderbox.kernel run apps/kindling/tinderbox.yml
+
+# In another shell, while it runs: Tinderbox's makeup, as the operator.
+# Run again, it says "nothing changed".
+_venv/bin/python -m kindling.makeup docs/contributing/architecture/primitives.yaml --project tinderbox --name Tinderbox --key apps/kindling/.data/keys/oscar
 
 # The page, in another shell: http://localhost:5188
 cd apps/kindling/ui && pnpm install && pnpm exec vite
@@ -24,36 +29,61 @@ cd apps/kindling/ui && pnpm install && pnpm exec vite
 
 | Name | Role | Signs in to |
 |---|---|---|
-| `olga` | `Work/lead` | add projects and tasks, and assign a task that is ready |
-| `rita` | `Work/reviewer` | take a patch, or send it back with what to fix |
-| `oscar` | `operator` | see the parked turns and how far the bridge has come |
+| `olga` | `Work/lead` | read a project's makeup; add projects and tasks, each about a component; assign a task that is ready; follow every message of each task, and see a parked turn and why |
+| `rita` | `Work/reviewer` | take a patch, or send it back with what to fix; follow every message of each task |
+| `oscar` | `operator` | put a project's makeup into the knowledge base; release a parked turn; see how far the bridge has come |
 
 Sign in with the name and the key in its file. A browser keeps one cookie for `localhost`, so two people at once need two browsers, or a normal and a private window.
 
+`kindling.makeup` reads a file of the form of `primitives.yaml`: `--root` is where its paths are taken from (`.` by default), `--api` the deployment (`http://localhost:8765`), `--as` the principal (`oscar`). Each id of the makeup begins with the project's id and a colon, and a second run writes only what differs: a component, document or section that the file no longer has is taken away.
+
 To start again from nothing, stop the deployment and delete `apps/kindling/.data/`.
+
+### The agent at the worker
+
+A separate step, and not what the tests run. `agent.yml` disables the function and adds the agent with the knowledge tools; it names no model. What has to be given is this machine's own:
+
+| What | Where |
+|---|---|
+| The endpoint, one that speaks OpenAI's chat completions | `url` in `apps/kindling/model.yml`, which git does not keep |
+| The name of the model at it | `name` in the same file |
+| The key, when the endpoint takes one | the variable of the environment that `key_env` names, `KINDLING_MODEL_KEY` in the example; leave `key_env` out for none |
+
+```bash
+cp apps/kindling/model.example.yml apps/kindling/model.yml       # then fill in url and name
+_venv/bin/python -m tinderbox.kernel plan apps/kindling/tinderbox.yml --patch apps/kindling/agent.yml --patch apps/kindling/model.yml
+_venv/bin/python -m tinderbox.kernel run apps/kindling/tinderbox.yml --patch apps/kindling/agent.yml --patch apps/kindling/model.yml
+```
+
+Run here: `plan` with `model.example.yml` in place of `model.yml` (and so in the tests). Not run here: `run` with a model, which asks the endpoint for each turn of the worker.
 
 The tests, pyright, and the page's types:
 
 ```bash
 PYDANTIC_AI_NO_BANNER=1 _venv/bin/python -m pytest -q -p no:cacheprovider apps/kindling/tests
-~/Projects/flint-platform/_venv/bin/pyright --pythonpath _venv/bin/python apps/kindling/src apps/kindling/tests apps/kindling/protocols
+~/Projects/flint-platform/_venv/bin/pyright --pythonpath _venv/bin/python apps/kindling/src apps/kindling/tests
 cd apps/kindling/ui && pnpm run build
 ```
 
-The protocol document is made from its charter, and checked in: `_venv/bin/python apps/kindling/protocols/compile.py apps/kindling/protocols/work.charter`. A test holds the two the same.
+The tests run each deployment on 8765, one at a time: stop a deployment of your own before them.
+
+The protocol document is made from its charter by Tinderbox's command, and checked in: `_venv/bin/python -m tinderbox.runtime compile apps/kindling/protocols/work.charter`. A test holds the two the same.
 
 ## What is built
 
 | Part | Where | What |
 |---|---|---|
-| The ontology | `ontology.json` | `Project`, `Task`; `of_project` (task to project), `depends_on` (task to task); the enumeration `Outcome` |
-| The protocol | `protocols/work.charter`, `work.protocol.json` | `Work`: `Assign`, then up to three passes of `PatchN` and `TakeN` or `ReturnN`; after the third, `Take3` or `Drop`. Each ending binds `outcome` and goes to the lead. |
-| The deployment | `tinderbox.yml` | Tinderbox's plugins only: log, state, runtime, the knowledge server, the bridge, the HTTP surface with `session` and `cors` |
-| The worker | `src/kindling/worker.py` | A function at `Work/worker`, named by the `function` plugin; it answers each pass at once with a summary. Kindling has no plugin of its own yet. |
-| The facts | `tinderbox.yml`, `bridge` | What each message says of its task: `assigned_by`, `patchN`, `fixN`, `outcome`. A task's state on the board is read from which of them are there. |
-| Planning | the page | The lead writes projects, tasks and `depends_on` links to the knowledge base directly; they are not messages of a protocol. |
-| The page | `ui/` | Sign in and out; a project's board; a task's page with what happened and what its reader may do now; the operator's parked turns and consumers. Live by the stream of the log, and by a look every two seconds while a task is in flight (friction 003). |
-| Tests | `tests/` | The story, a second tab, the lead's stream, a blocked task, a page of another origin; each against the deployment, started by `setup.sh` and the kernel's command |
+| The ontology | `ontology.json` | `Project`, `Task`, `Component`, `Document`, `Section`; `of_project` and `depends_on` (task), `about` (task to component), `part_of` (component to project), `describes` (document to component), `section_of` (section to document); the enumerations `Outcome` and `DocumentKind` |
+| The protocol | `protocols/work.charter`, `work.protocol.json` | `Work`: `Assign`, then up to three passes of `PatchN` and `TakeN` or `ReturnN`; after the third, `Take3` or `Drop`. Each ending binds `outcome` and goes to the lead. Unchanged since iteration 1. |
+| The deployment | `tinderbox.yml` | Tinderbox's plugins only: log, state, runtime, the function at the worker, the knowledge server, the bridge, the HTTP surface with `session` and `cors` |
+| The agent | `agent.yml`, `prompts/worker/`, `model.example.yml` | A patch given by name: the function stands down, `agent` at `Work/worker` with Kindling's own `instructions` and `work` prompts, and `knowledge-tools` for that role. The model is in `model.yml`, which git does not keep. |
+| The grants | `setup.sh` | The lead and the reviewer hold `runtime.log:read`, and the lead `runtime.parked:read`; releasing and the consumers stay the operator's. The worker reads `Project`, `Task`, `Component`, `Document`, `Section`, and nothing else. |
+| The import | `src/kindling/makeup.py` | `python -m kindling.makeup`: a file of the form of `primitives.yaml` to a project's components, documents and a section for each heading of a document, written through the HTTP surface as one batch of what differs |
+| The worker as a function | `src/kindling/worker.py` | What the tests run at `Work/worker`: it answers each pass at once |
+| The facts | `tinderbox.yml`, `bridge` | What each message says of its task: `assigned_by`, `patchN`, `fixN`, `outcome` |
+| Planning | the page | The lead writes projects, tasks, `depends_on` and `about` links to the knowledge base directly; they are not messages of a protocol. |
+| The page | `ui/` | Sign in and out; a project's board, each task with its component; what the project is made of, each document opened to its sections; a task's page with every message and parked turn of it, from the stream of the log alone; the operator's parked turns with why, and the consumers. No timer. |
+| Tests | `tests/` | The story with the function at the worker; the lead's and the reviewer's streams; the import twice; the agent reading the component and reporting a patch; a parked turn that the lead sees and may not release and the operator releases; the plan of the agent's deployment; and iteration 1's second tab, blocked task and page of another origin. The agent is `tests/scripted.py`, Pydantic AI's `FunctionModel` behind a subclass of `AgentRole`. |
 
 ## What Richard said
 
@@ -86,24 +116,26 @@ The protocol document is made from its charter, and checked in: `_venv/bin/pytho
 ```
 apps/kindling/
   pyproject.toml        depends on tinderbox
-  tinderbox.yml         the deployment
+  tinderbox.yml         the deployment, with the function at the worker
+  agent.yml             the patch that lays the agent over the worker
+  model.example.yml     the form of model.yml, this machine's model (not kept by git)
   ontology.json         the knowledge base's ontology
   setup.sh              makes the knowledge base, the grants and the principals under .data/
-  protocols/            the charters and their protocol documents
-  src/kindling/         Kindling's plugins
+  protocols/            the charter and its protocol document
+  prompts/worker/       the agent's prompts, Kindling's own
+  src/kindling/         the worker as a function; the import of a makeup
   ui/                   the page
-  tests/
+  tests/                the tests, a small project's makeup, and the model of the tests
   docs/
     iteration-1.md      what the first iteration is
+    iteration-2.md      what the second iteration is
     friction/           one note for each finding
   BRIEF.md              the standing rules for whoever builds it
 ```
 
-`protocols/compile.py` makes a charter's document (friction 001).
-
 ## Direction, not yet planned
 
-- Agents at the worker and the reviewer, with a shell in a sandbox and a forge for pull requests. Tinderbox has no plugin for an MCP server's tools yet.
+- A shell in a sandbox and a forge for pull requests at the worker, and an agent at the reviewer. Tinderbox has no plugin for an MCP server's tools yet.
 - A decision model that classifies a task before anyone starts it.
-- The projects that Kindling builds, modelled in the knowledge base: what a project is made of, and its reference material.
+- Planning as a protocol.
 - Kindling as one of its own projects.

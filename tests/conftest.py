@@ -1,5 +1,6 @@
 """Kindling's deployment, made by its setup step and run by the kernel's
-command, in a directory of the test's own and on a port of its own."""
+command, in a directory of the test's own, on the API's port, 8765.  One
+test runs at a time, and none while another deployment holds the port."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ import socket
 import subprocess
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx
@@ -35,21 +37,31 @@ class NotCameAbout(AssertionError):
     """What a test waited for did not come about within ``WAIT`` seconds."""
 
 
-def free_port() -> int:
+PORT = 8765
+"""The API's port, the one that Kindling may use."""
+
+
+class PortTaken(RuntimeError):
+    """Something else answers on the API's port."""
+
+
+def port_free(port: int) -> int:
     with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port: int = probe.getsockname()[1]
-        return port
+        if probe.connect_ex(("127.0.0.1", port)) == 0:
+            raise PortTaken(f"something answers on {port}: stop it before the tests")
+    return port
 
 
 class Deployment:
     """``setup.sh``, then ``python -m tinderbox.kernel run tinderbox.yml``
-    with a patch that moves what it keeps to *data* and its port to
-    *port*."""
+    with the *patches*, and last a patch that moves what it keeps to *data*
+    and its port to *port*.  A plugin of the tests' own is found by its
+    module in ``tests/``."""
 
-    def __init__(self, data: Path, port: int) -> None:
+    def __init__(self, data: Path, port: int, patches: tuple[Path, ...] = ()) -> None:
         self.data = data
         self.port = port
+        self.patches = patches
         self.url = f"http://127.0.0.1:{port}"
         self.process: subprocess.Popen[bytes] | None = None
 
@@ -76,11 +88,11 @@ class Deployment:
     async def start(self) -> None:
         out = (self.data / "run.out").open("wb")
         self.process = subprocess.Popen(
-            [str(PYTHON), "-m", "tinderbox.kernel", "run", str(APP / "tinderbox.yml"), "--patch", str(self.patch()), "--grace", "3"],
+            [str(PYTHON), "-m", "tinderbox.kernel", "run", str(APP / "tinderbox.yml"), *self.named(), "--grace", "3"],
             cwd=ROOT,
             stdout=out,
             stderr=subprocess.STDOUT,
-            env={**os.environ, "PYDANTIC_AI_NO_BANNER": "1"},
+            env={**os.environ, "PYDANTIC_AI_NO_BANNER": "1", "PYTHONPATH": str(HERE)},
         )
         async with httpx.AsyncClient(base_url=self.url, timeout=1.0) as client:
             async with asyncio.timeout(START):
@@ -92,6 +104,9 @@ class Deployment:
                         return
                     except httpx.TransportError:
                         await asyncio.sleep(0.2)
+
+    def named(self) -> list[str]:
+        return [argument for patch in (*self.patches, self.patch()) for argument in ("--patch", str(patch))]
 
     def said(self) -> str:
         return (self.data / "run.out").read_text(encoding="utf-8", errors="replace")
@@ -111,16 +126,52 @@ class Deployment:
     def key(self, name: str) -> str:
         return (self.data / "keys" / name).read_text(encoding="utf-8").strip()
 
+    def makeup(self, file: Path, project: str, name: str) -> str:
+        """``python -m kindling.makeup`` against this deployment, as the
+        operator; what it printed."""
+        done = subprocess.run(
+            [str(PYTHON), "-m", "kindling.makeup", str(file), "--project", project, "--name", name, "--root", str(file.parent), "--api", self.url, "--key", str(self.data / "keys" / "oscar")],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert done.returncode == 0, done.stderr
+        return done.stdout
 
-@pytest.fixture
-async def deployment(tmp_path: Path) -> AsyncIterator[Deployment]:
-    made = Deployment(tmp_path / "data", free_port())
+
+@asynccontextmanager
+async def deployed(data: Path, *patches: Path) -> AsyncIterator[Deployment]:
+    made = Deployment(data, port_free(PORT), patches)
     made.setup()
     await made.start()
     try:
         yield made
     finally:
         made.stop()
+
+
+@pytest.fixture
+async def deployment(tmp_path: Path) -> AsyncIterator[Deployment]:
+    """The deployment of ``tinderbox.yml``: the function at the worker."""
+    async with deployed(tmp_path / "data") as made:
+        yield made
+
+
+SCRIPTED = """\
+- {id: worker-agent, name: "scripted:ScriptedWorker", config: {model: {name: scripted}}}
+- {id: runtime, config: {retry: {attempts: 2, delay: 0.1}}}
+"""
+"""The tests' patch over ``agent.yml``: the script's model in place of an
+endpoint, and a short retry."""
+
+
+@pytest.fixture
+async def with_agent(tmp_path: Path) -> AsyncIterator[Deployment]:
+    """The deployment of ``agent.yml``, with the script's model."""
+    scripted = tmp_path / "scripted.yml"
+    scripted.write_text(SCRIPTED, encoding="utf-8")
+    async with deployed(tmp_path / "data", APP / "agent.yml", scripted) as made:
+        yield made
 
 
 async def until[T](look: Callable[[], Awaitable[T | None]], what: str) -> T:
