@@ -76,6 +76,7 @@ class Deployment:
                 [
                     f"- {{id: log, config: {{file: {self.data / 'work.log'}}}}}",
                     f"- {{id: state, config: {{file: {self.data / 'work.state'}}}}}",
+                    f"- {{id: trajectory, config: {{file: {self.data / 'work.trajectories'}}}}}",
                     f"- {{id: knowledge, config: {{directory: {self.data / 'kb'}}}}}",
                     f"- {{id: webserver, config: {{port: {self.port}}}}}",
                     "",

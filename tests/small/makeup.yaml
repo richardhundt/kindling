@@ -9,7 +9,7 @@ primitives:
   - id: board
     group: front
     name: The board
-    summary:
+    summary: >-
       The tasks of a project, and the state of each:
       blocked, ready, with the worker, in review, done.
     code:

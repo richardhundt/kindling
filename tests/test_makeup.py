@@ -7,7 +7,9 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+import pytest
 from conftest import HERE, Deployment
+from kindling.makeup import NotAMakeup, Reader
 from people import Json, Person, signed_in
 
 SMALL = HERE / "small"
@@ -36,7 +38,7 @@ async def test_the_import_twice_is_the_same(deployment: Deployment, tmp_path: Pa
         entities, links = made
         assert [entity["id"] for entity in entities if entity["type"] == "Component"] == ["small:board", "small:stream"]
         board = next(entity for entity in entities if entity["id"] == "small:board")["properties"]
-        # The summary spans two lines, the first ending in a colon (friction 008).
+        # The summary is folded over two lines, the first ending in a colon.
         assert board == {
             "component_id": "small:board",
             "name": "The board",
@@ -64,3 +66,18 @@ async def test_the_lead_may_not_import(deployment: Deployment) -> None:
     async with signed_in(deployment, "olga") as olga:
         answer = await olga.client.post("/batch", json=[{"op": "put", "type": "Component", "properties": {"component_id": "x:y", "name": "Y"}}])
         assert answer.status_code == 403 and answer.json()["error"] == "Refused"
+
+
+def test_a_file_that_yaml_does_not_read_as_meant_is_refused(tmp_path: Path) -> None:
+    """A summary written on the lines under ``summary:`` and not folded: a
+    line of it that ends in a colon is no YAML at all, and one with a colon
+    inside is, to YAML, a key and its value.  The import says which, and
+    writes nothing."""
+    file = tmp_path / "makeup.yaml"
+    head = "primitives:\n  - id: board\n    name: The board\n    summary:\n"
+    file.write_text(head + "      The state of each:\n      blocked, ready.\n", encoding="utf-8")
+    with pytest.raises(NotAMakeup, match="makeup.yaml is not YAML: while scanning a simple key"):
+        Reader(tmp_path).read(file, "small", "Small")
+    file.write_text(head + "      The state of each: blocked, ready.\n", encoding="utf-8")
+    with pytest.raises(NotAMakeup, match="the summary of 'board' is not a text: write it folded"):
+        Reader(tmp_path).read(file, "small", "Small")

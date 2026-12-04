@@ -75,10 +75,10 @@ The protocol document is made from its charter by Tinderbox's command, and check
 |---|---|---|
 | The ontology | `ontology.json` | `Project`, `Task`, `Component`, `Document`, `Section`; `of_project` and `depends_on` (task), `about` (task to component), `part_of` (component to project), `describes` (document to component), `section_of` (section to document); the enumerations `Outcome` and `DocumentKind` |
 | The protocol | `protocols/work.charter`, `work.protocol.json` | `Work`: `Assign`, then up to three passes of `PatchN` and `TakeN` or `ReturnN`; after the third, `Take3` or `Drop`. Each ending binds `outcome` and goes to the lead. Unchanged since iteration 1. |
-| The deployment | `tinderbox.yml` | Tinderbox's plugins only: log, state, runtime, the function at the worker, the knowledge server, the bridge, the HTTP surface with `session` and `cors` |
+| The deployment | `tinderbox.yml` | Tinderbox's plugins only: log, state, runtime, the function at the worker, the knowledge server, the bridge, the trajectories of the agent's turns with their routes, the HTTP surface with `session` and `cors` |
 | The agent | `agent.yml`, `prompts/worker/`, `model.example.yml` | A patch given by name: the function stands down, `agent` at `Work/worker` with Kindling's own `instructions` and `work` prompts, and `knowledge-tools` for that role. The model is in `model.yml`, which git does not keep. |
-| The grants | `setup.sh` | The lead and the reviewer hold `runtime.log:read`, and the lead `runtime.parked:read`; releasing and the consumers stay the operator's. The worker reads `Project`, `Task`, `Component`, `Document`, `Section`, and nothing else. |
-| The import | `src/kindling/makeup.py` | `python -m kindling.makeup`: a file of the form of `primitives.yaml` to a project's components, documents and a section for each heading of a document, written through the HTTP surface as one batch of what differs |
+| The grants | `setup.sh` | The lead and the reviewer hold `runtime.log:read` and `trajectory.events:read`, and the lead `runtime.parked:read`; releasing and the consumers stay the operator's. The worker reads `Project`, `Task`, `Component`, `Document`, `Section`, and nothing else. |
+| The import | `src/kindling/makeup.py` | `python -m kindling.makeup`: a file of the form of `primitives.yaml` to a project's components, documents and a section for each heading of a document, written through the HTTP surface as one batch of what differs. The file is read as YAML as it is; a summary that is not a text is refused. |
 | The worker as a function | `src/kindling/worker.py` | What the tests run at `Work/worker`: it answers each pass at once |
 | The facts | `tinderbox.yml`, `bridge` | What each message says of its task: `assigned_by`, `patchN`, `fixN`, `outcome` |
 | Planning | the page | The lead writes projects, tasks, `depends_on` and `about` links to the knowledge base directly; they are not messages of a protocol. |
@@ -136,6 +136,7 @@ apps/kindling/
 
 ## Direction, not yet planned
 
+- What the agent did in a turn on the task's page. The deployment keeps it and serves it (`GET /trajectories`); the page does not read it yet.
 - A shell in a sandbox and a forge for pull requests at the worker, and an agent at the reviewer. Tinderbox has no plugin for an MCP server's tools yet.
 - A decision model that classifies a task before anyone starts it.
 - Planning as a protocol.

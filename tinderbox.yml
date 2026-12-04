@@ -25,6 +25,15 @@
     protocols: [protocols/work.protocol.json]
     retry: {attempts: 3, delay: 1.0}
 
+# What an agent did inside a turn: each request to its model and each tool
+# that it called, kept beside the log and for ever.  A function has no such
+# steps, so with the worker of this file nothing is kept; with the agent of
+# agent.yml each of its turns is.
+- id: trajectory
+  name: trajectory
+  config:
+    file: .data/work.trajectories
+
 # The worker is a function here, and this is what the tests run.  The agent
 # is laid over it by a patch that is given by name: agent.yml.
 - id: worker
@@ -69,7 +78,7 @@
           - {entity: Task, id: taskId, set: {fix3: fix3, outcome: outcome}}
 
 # The HTTP surface: sign-in, the knowledge base, the runtime, the stream of
-# the log, and a session cookie for the page at localhost:5188.
+# the log, what the agents did, and a session cookie for the page at localhost:5188.
 - id: rest
   name: rest
   config:
@@ -83,6 +92,10 @@
 
 - id: event-routes
   name: event-routes
+
+# GET /trajectories and its stream, for who holds trajectory.events:read.
+- id: trajectory-routes
+  name: trajectory-routes
 
 - id: session
   name: session

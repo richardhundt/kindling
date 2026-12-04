@@ -28,12 +28,11 @@ export interface Section {
 
 const IDENTITY: Record<string, string> = { Component: "component_id", Document: "document_id", Section: "section_id" };
 
-/** The entities of a type by their ids, in lists of a hundred.  A document's
- * id has its path in it, and an id with a slash has no route of its own:
- * `GET /entities/Document/{id}` is 404 for it.  Each id is quoted, so that
- * a comma in one does not divide it (docs/knowledge.md, FIND-9). */
+/** The entities of a type by their ids, in lists of a hundred: one request
+ * for a hundred, where the route of one entity would be a request for each.
+ * Each id is quoted, so that a comma in one does not divide it
+ * (docs/knowledge.md, FIND-9). */
 export async function byIds(type: string, ids: string[]): Promise<Entity[]> {
-  // friction 009
   const found: Entity[] = [];
   for (let start = 0; start < ids.length; start += 100) {
     const some = ids.slice(start, start + 100).map((id) => JSON.stringify(id));

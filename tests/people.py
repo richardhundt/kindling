@@ -47,13 +47,20 @@ class Person:
         return found
 
     async def entities(self, type: str, ids: list[str]) -> list[Json]:
-        """Entities by their ids, in a list: an id with a slash has no
-        route of its own (friction 009)."""
+        """Entities by their ids, in a list: one request for all of them."""
         identity = {"Component": "component_id", "Document": "document_id", "Section": "section_id"}[type]
         quoted = ",".join(json.dumps(id) for id in ids)
         answer = await self.client.get(f"/entities/{type}", params={identity: f"in.({quoted})", "limit": "100"})
         assert answer.status_code == 200, answer.text
         found: list[Json] = answer.json()
+        return found
+
+    async def entity(self, type: str, id: str) -> Json:
+        """One entity by its route.  The id is the rest of the path, so one
+        with a slash in it is read as any other (docs/server.md, REST-13)."""
+        answer = await self.client.get(f"/entities/{type}/{id}")
+        assert answer.status_code == 200, answer.text
+        found: Json = answer.json()
         return found
 
     async def task(self, task: str) -> Json:

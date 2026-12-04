@@ -8,6 +8,7 @@ is planned without an error and without asking any model."""
 
 from __future__ import annotations
 
+import json
 import subprocess
 
 from conftest import APP, HERE, PYTHON, ROOT, Deployment, until
@@ -24,6 +25,21 @@ async def test_the_agent_reads_the_component_and_reports_a_patch(with_agent: Dep
         turn = await until(lambda: rita.turn("T-1"), "rita's turn after the agent's patch")
         [patch] = {template["in"]["patch1"] for template in turn["templates"]}
         assert patch == "In The board: what the task asks, resting on docs/board.md, section 'Readiness'"
+
+        # What the agent did in that turn is kept beside the log: one run, with the three reads that
+        # the patch rests on, which ended with the message.  The lead and the reviewer may read it.
+        asked = {"role": "Work/worker", "keys": json.dumps({"taskId": "T-1"})}
+
+        async def ended() -> Json | None:
+            answer = await olga.client.get("/trajectories", params=asked)
+            assert answer.status_code == 200, answer.text
+            runs: list[Json] = answer.json()
+            return runs[0] if len(runs) == 1 and runs[0]["ended"] is not None else None
+
+        run = await until(ended, "the end of the agent's run")
+        assert [one["event"]["toolCallName"] for one in run["events"] if one["event"]["type"] == "TOOL_CALL_START"] == ["knowledge_neighbours"] * 3
+        assert run["turn"]["role"] == "worker" and run["turn"]["keys"] == {"taskId": "T-1"}
+        assert (await rita.client.get("/trajectories", params=asked)).json() == [run]
         assert (await rita.review("T-1", "Take1", {"outcome": "done"})).status_code == 201
         assert await outcome(olga, "T-1") == "done"
 
@@ -83,4 +99,5 @@ def test_the_agent_s_deployment_is_planned() -> None:
     lines = done.stdout.splitlines()
     assert "worker-agent: AgentRole, needs Runtime, Toolsets, provides nothing" in lines
     assert "knowledge-tools: KnowledgeToolsFor, needs KnowledgeService, Toolsets, provides nothing" in lines
+    assert "trajectory: TrajectoryFile, needs Runtime, provides Recorder" in lines
     assert not any(line.startswith("worker:") for line in lines)

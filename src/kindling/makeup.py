@@ -49,7 +49,6 @@ PAGE = 100
 
 HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 FENCE = re.compile(r"^\s*(```|~~~)")
-SUMMARY = re.compile(r"^(\s+)summary:[ \t]*$", re.MULTILINE)
 
 
 class NotAMakeup(ValueError):
@@ -90,7 +89,10 @@ class Reader:
         """Where the paths of the file are taken from."""
 
     def read(self, path: Path, project: str, name: str) -> Makeup:
-        given = yaml.safe_load(self.text(path))
+        try:
+            given = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except yaml.YAMLError as error:
+            raise NotAMakeup(f"{path} is not YAML: {error}") from error
         if not isinstance(given, dict) or not isinstance(given.get("primitives"), list):
             raise NotAMakeup(f"{path} has no list 'primitives'")
         groups = {group["id"]: group["name"] for group in given.get("groups", [])}
@@ -105,14 +107,6 @@ class Reader:
                     made.links.add(("describes", document, component))
         return made
 
-    def text(self, path: Path) -> str:
-        """The text of the file, as YAML reads it.  A ``summary:`` with its
-        text on the lines under it is made a folded scalar: in
-        Tinderbox's own file such a text has lines that end in a colon,
-        which YAML takes for a key."""
-        # friction 008
-        return SUMMARY.sub(r"\1summary: >-", path.read_text(encoding="utf-8"))
-
     def component_id(self, project: str, primitive: str) -> str:
         return f"{project}:{primitive}"
 
@@ -120,10 +114,15 @@ class Reader:
         return f"{project}:{path}"
 
     def component(self, primitive: Json, groups: dict[str, str]) -> Json:
-        """The properties of a component."""
+        """The properties of a component.  A summary that is not a text is
+        refused: YAML reads ``each: blocked`` as a key and its value, so a
+        summary of several lines is written folded, ``summary: >-``."""
+        summary = primitive.get("summary", "")
+        if not isinstance(summary, str):
+            raise NotAMakeup(f"the summary of '{primitive['id']}' is not a text: write it folded, 'summary: >-'")
         return {
             "name": primitive["name"],
-            "summary": " ".join(str(primitive.get("summary", "")).split()),
+            "summary": " ".join(summary.split()),
             "group": groups.get(primitive.get("group", ""), primitive.get("group", "")),
             "code": list(primitive.get("code") or []),
         }

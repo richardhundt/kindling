@@ -32,6 +32,8 @@ async def test_the_story(deployment: Deployment) -> None:
             ("docs/board.md", "document"),
             ("docs/stream.md", "document"),
         ]
+        # A document's id has its path in it, and it is read by its route as any other entity.
+        assert await olga.entity("Document", "small:docs/board.md") == next(document for document in documents if document["id"] == "small:docs/board.md")
         within = await olga.links(type="section_of", target_type="Document", target_id="small:docs/board.md")
         sections = sorted((await olga.entities("Section", [link["source"]["id"] for link in within])), key=lambda one: one["properties"]["position"])
         assert [section["properties"]["heading"] for section in sections] == ["The board", "States", "Readiness"]
