@@ -1,0 +1,100 @@
+# Kindling, iteration 1, as a list of plugins.  Every path is taken from this
+# directory; what the deployment keeps is under .data/, which git ignores.
+# Make it first with ./setup.sh (README.md, "Run it"); then, from the root of
+# the checkout:
+#
+#   _venv/bin/python -m tinderbox.kernel run apps/kindling/tinderbox.yml
+
+# The log of every message, and the record of each role, kept beside it.
+- id: log
+  name: sqlite-log
+  config:
+    file: .data/work.log
+
+- id: state
+  name: sqlite-state
+  config:
+    file: .data/work.state
+
+# The one protocol: the work on one task.  Who sees the parked turns and the
+# consumers of the log is who holds the scopes for it: setup.sh grants them
+# to the role `operator`.
+- id: runtime
+  name: runtime
+  config:
+    protocols: [protocols/work.protocol.json]
+    retry: {attempts: 3, delay: 1.0}
+
+# The worker is a function for now; an agent with a shell will stand here.
+- id: worker
+  name: function
+  config:
+    role: Work/worker
+    function: "kindling.worker:worker"
+
+# The projects and their tasks, and the principals who sign in.
+- id: knowledge
+  name: knowledge-server
+  config:
+    directory: .data/kb
+
+# What each message says of its task, written to the knowledge base from the
+# log, as the role "bridge".  A value is a parameter of a message.
+- id: bridge
+  name: bridge
+  config:
+    as: bridge
+    facts:
+      Work:
+        Assign:
+          - {entity: Task, id: taskId, set: {assigned_by: assignedBy}}
+        Patch1:
+          - {entity: Task, id: taskId, set: {patch1: patch1}}
+        Take1:
+          - {entity: Task, id: taskId, set: {outcome: outcome}}
+        Return1:
+          - {entity: Task, id: taskId, set: {fix1: fix1}}
+        Patch2:
+          - {entity: Task, id: taskId, set: {patch2: patch2}}
+        Take2:
+          - {entity: Task, id: taskId, set: {outcome: outcome}}
+        Return2:
+          - {entity: Task, id: taskId, set: {fix2: fix2}}
+        Patch3:
+          - {entity: Task, id: taskId, set: {patch3: patch3}}
+        Take3:
+          - {entity: Task, id: taskId, set: {outcome: outcome}}
+        Drop:
+          - {entity: Task, id: taskId, set: {fix3: fix3, outcome: outcome}}
+
+# The HTTP surface: sign-in, the knowledge base, the runtime, the stream of
+# the log, and a session cookie for the page at localhost:5188.
+- id: rest
+  name: rest
+  config:
+    title: Kindling
+
+- id: knowledge-routes
+  name: knowledge-routes
+
+- id: runtime-routes
+  name: runtime-routes
+
+- id: event-routes
+  name: event-routes
+
+- id: session
+  name: session
+  config:
+    cookie: kindling
+
+- id: cors
+  name: cors
+  config:
+    origins: ["http://localhost:5188"]
+
+- id: webserver
+  name: webserver
+  config:
+    host: 127.0.0.1
+    port: 8765

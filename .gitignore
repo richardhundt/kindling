@@ -1,0 +1,5 @@
+# What a deployment keeps while it runs, and the keys of its principals.
+.data/
+# The page's packages and its build.
+ui/node_modules/
+ui/dist/

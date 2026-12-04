@@ -1,0 +1,111 @@
+roleType User
+/// The work on one task: the lead assigns it, the worker reports a patch,
+/// the reviewer takes the patch or sends it back with what to fix.  At most
+/// three passes.  Public: what every enactment ends by binding, `outcome`
+/// from a take or, after the third pass, the drop.  Private: what one
+/// branch alone binds.
+protocol Work {
+  roles {
+    lead: User;
+    worker: Agent;
+    reviewer: User;
+  }
+
+  bindings {
+    taskId: String @key;
+    title: String;
+    brief: String;
+    assignedBy: String;
+    patch1: String;
+    outcome: "done" | "not_done";
+    fix1: String @private;
+    patch2: String @private;
+    fix2: String @private;
+    patch3: String @private;
+    fix3: String @private;
+  }
+
+  messages {
+    /// Assign a task that is ready to the worker.
+    lead -> worker.Assign {
+      out taskId;
+      out title;
+      out brief;
+      out assignedBy;
+    }
+
+    /// Report the first patch.
+    worker -> reviewer.Patch1 {
+      in taskId;
+      in title;
+      in brief;
+      out patch1;
+    }
+
+    /// Take the first patch: the task is done.
+    reviewer -> lead.Take1 {
+      in taskId;
+      in patch1;
+      out outcome;
+      nil fix1;
+    }
+
+    /// Send the first patch back with what to fix.
+    reviewer -> worker.Return1 {
+      in taskId;
+      in patch1;
+      out fix1;
+      nil outcome;
+    }
+
+    /// Report the second patch.
+    worker -> reviewer.Patch2 {
+      in taskId;
+      in title;
+      in brief;
+      in fix1;
+      out patch2;
+    }
+
+    /// Take the second patch: the task is done.
+    reviewer -> lead.Take2 {
+      in taskId;
+      in patch2;
+      out outcome;
+      nil fix2;
+    }
+
+    /// Send the second patch back with what to fix.
+    reviewer -> worker.Return2 {
+      in taskId;
+      in patch2;
+      out fix2;
+      nil outcome;
+    }
+
+    /// Report the third and last patch.
+    worker -> reviewer.Patch3 {
+      in taskId;
+      in title;
+      in brief;
+      in fix2;
+      out patch3;
+    }
+
+    /// Take the third patch: the task is done.
+    reviewer -> lead.Take3 {
+      in taskId;
+      in patch3;
+      out outcome;
+      nil fix3;
+    }
+
+    /// Send the third patch back: the task ends as not done.
+    reviewer -> lead.Drop {
+      in taskId;
+      in patch3;
+      out fix3;
+      out outcome;
+    }
+  }
+}

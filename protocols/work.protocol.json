@@ -1,0 +1,317 @@
+{
+  "body": {
+    "form": "flint.protocol/1",
+    "messages": [
+      {
+        "in": [],
+        "name": "Assign",
+        "nil": [],
+        "out": [
+          "assignedBy",
+          "brief",
+          "taskId",
+          "title"
+        ],
+        "receiver": "worker",
+        "sender": "lead"
+      },
+      {
+        "in": [
+          "patch3",
+          "taskId"
+        ],
+        "name": "Drop",
+        "nil": [],
+        "out": [
+          "fix3",
+          "outcome"
+        ],
+        "receiver": "lead",
+        "sender": "reviewer"
+      },
+      {
+        "in": [
+          "brief",
+          "taskId",
+          "title"
+        ],
+        "name": "Patch1",
+        "nil": [],
+        "out": [
+          "patch1"
+        ],
+        "receiver": "reviewer",
+        "sender": "worker"
+      },
+      {
+        "in": [
+          "brief",
+          "fix1",
+          "taskId",
+          "title"
+        ],
+        "name": "Patch2",
+        "nil": [],
+        "out": [
+          "patch2"
+        ],
+        "receiver": "reviewer",
+        "sender": "worker"
+      },
+      {
+        "in": [
+          "brief",
+          "fix2",
+          "taskId",
+          "title"
+        ],
+        "name": "Patch3",
+        "nil": [],
+        "out": [
+          "patch3"
+        ],
+        "receiver": "reviewer",
+        "sender": "worker"
+      },
+      {
+        "in": [
+          "patch1",
+          "taskId"
+        ],
+        "name": "Return1",
+        "nil": [
+          "outcome"
+        ],
+        "out": [
+          "fix1"
+        ],
+        "receiver": "worker",
+        "sender": "reviewer"
+      },
+      {
+        "in": [
+          "patch2",
+          "taskId"
+        ],
+        "name": "Return2",
+        "nil": [
+          "outcome"
+        ],
+        "out": [
+          "fix2"
+        ],
+        "receiver": "worker",
+        "sender": "reviewer"
+      },
+      {
+        "in": [
+          "patch1",
+          "taskId"
+        ],
+        "name": "Take1",
+        "nil": [
+          "fix1"
+        ],
+        "out": [
+          "outcome"
+        ],
+        "receiver": "lead",
+        "sender": "reviewer"
+      },
+      {
+        "in": [
+          "patch2",
+          "taskId"
+        ],
+        "name": "Take2",
+        "nil": [
+          "fix2"
+        ],
+        "out": [
+          "outcome"
+        ],
+        "receiver": "lead",
+        "sender": "reviewer"
+      },
+      {
+        "in": [
+          "patch3",
+          "taskId"
+        ],
+        "name": "Take3",
+        "nil": [
+          "fix3"
+        ],
+        "out": [
+          "outcome"
+        ],
+        "receiver": "lead",
+        "sender": "reviewer"
+      }
+    ],
+    "name": "Work",
+    "parameters": [
+      {
+        "is": "out",
+        "key": false,
+        "name": "assignedBy",
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "brief",
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "fix1",
+        "private": true,
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "fix2",
+        "private": true,
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "fix3",
+        "private": true,
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "outcome",
+        "type": {
+          "type": "enum",
+          "values": [
+            "done",
+            "not_done"
+          ]
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "patch1",
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "patch2",
+        "private": true,
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "patch3",
+        "private": true,
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": true,
+        "name": "taskId",
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "title",
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      }
+    ],
+    "roleTypes": [
+      {
+        "extends": "Agent",
+        "name": "User"
+      }
+    ],
+    "roles": [
+      {
+        "name": "lead",
+        "type": "User"
+      },
+      {
+        "name": "reviewer",
+        "type": "User"
+      },
+      {
+        "name": "worker",
+        "type": "Agent"
+      }
+    ]
+  },
+  "head": {
+    "hash": "sha256:39175705e17d569e070dc2a5c9b90a8ac2c3b85466e976777f376b930419c33d",
+    "instructions": {
+      "Assign": "Assign a task that is ready to the worker.",
+      "Drop": "Send the third patch back: the task ends as not done.",
+      "Patch1": "Report the first patch.",
+      "Patch2": "Report the second patch.",
+      "Patch3": "Report the third and last patch.",
+      "Return1": "Send the first patch back with what to fix.",
+      "Return2": "Send the second patch back with what to fix.",
+      "Take1": "Take the first patch: the task is done.",
+      "Take2": "Take the second patch: the task is done.",
+      "Take3": "Take the third patch: the task is done."
+    },
+    "verdicts": [
+      {
+        "budget": 3000,
+        "completes": {
+          "by": [
+            "one enactment"
+          ],
+          "verdict": "proved"
+        },
+        "protocol": "sha256:39175705e17d569e070dc2a5c9b90a8ac2c3b85466e976777f376b930419c33d",
+        "safe": {
+          "by": [
+            "transfer"
+          ],
+          "shown": true
+        },
+        "verifier": "flint-reference/0.1"
+      }
+    ]
+  }
+}
