@@ -53,7 +53,7 @@ def port_free(port: int) -> int:
 
 
 class Deployment:
-    """``setup.sh``, then ``python -m tinderbox.kernel run tinderbox.yml``
+    """``setup.sh``, then ``python -m firebox run tinderbox.yml``
     with the *patches*, and last a patch that moves what it keeps to *data*
     and its port to *port*.  A plugin of the tests' own is found by its
     module in ``tests/``."""
@@ -88,7 +88,7 @@ class Deployment:
     async def start(self) -> None:
         out = (self.data / "run.out").open("wb")
         self.process = subprocess.Popen(
-            [str(PYTHON), "-m", "tinderbox.kernel", "run", str(APP / "tinderbox.yml"), *self.named(), "--grace", "3"],
+            [str(PYTHON), "-m", "firebox", "run", str(APP / "tinderbox.yml"), *self.named(), "--grace", "3"],
             cwd=ROOT,
             stdout=out,
             stderr=subprocess.STDOUT,

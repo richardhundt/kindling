@@ -73,7 +73,7 @@ def test_the_agent_s_deployment_is_planned() -> None:
     machine's model patch: the agent at the worker, the function not, and
     the tools offered.  ``plan`` mounts nothing and asks no model."""
     done = subprocess.run(
-        [str(PYTHON), "-m", "tinderbox.kernel", "plan", str(APP / "tinderbox.yml"), "--patch", str(APP / "agent.yml"), "--patch", str(APP / "model.example.yml")],
+        [str(PYTHON), "-m", "firebox", "plan", str(APP / "tinderbox.yml"), "--patch", str(APP / "agent.yml"), "--patch", str(APP / "model.example.yml")],
         cwd=ROOT,
         capture_output=True,
         text=True,

@@ -17,7 +17,7 @@ apps/kindling/setup.sh
 
 # The deployment, with the function at the worker: the HTTP surface at
 # http://localhost:8765 (its API at /docs).
-_venv/bin/python -m tinderbox.kernel run apps/kindling/tinderbox.yml
+_venv/bin/python -m firebox run apps/kindling/tinderbox.yml
 
 # In another shell, while it runs: Tinderbox's makeup, as the operator.
 # Run again, it says "nothing changed".
@@ -51,8 +51,8 @@ A separate step, and not what the tests run. `agent.yml` disables the function a
 
 ```bash
 cp apps/kindling/model.example.yml apps/kindling/model.yml       # then fill in url and name
-_venv/bin/python -m tinderbox.kernel plan apps/kindling/tinderbox.yml --patch apps/kindling/agent.yml --patch apps/kindling/model.yml
-_venv/bin/python -m tinderbox.kernel run apps/kindling/tinderbox.yml --patch apps/kindling/agent.yml --patch apps/kindling/model.yml
+_venv/bin/python -m firebox plan apps/kindling/tinderbox.yml --patch apps/kindling/agent.yml --patch apps/kindling/model.yml
+_venv/bin/python -m firebox run apps/kindling/tinderbox.yml --patch apps/kindling/agent.yml --patch apps/kindling/model.yml
 ```
 
 Run here: `plan` with `model.example.yml` in place of `model.yml` (and so in the tests). Not run here: `run` with a model, which asks the endpoint for each turn of the worker.

@@ -11,7 +11,7 @@ A programmer who builds an application on Tinderbox and has its documents. You d
 | | |
 |---|---|
 | **Write** | Only under `apps/kindling/`. |
-| **Read first** | Tinderbox's documents: `README.md`, `docs/kernel.md`, `docs/runtime.md`, `docs/server.md`, `docs/knowledge.md`, `docs/bridge.md`, `docs/fillers.md`, `docs/tools.md`, and `examples/`. |
+| **Read first** | Tinderbox's documents: `README.md`, `firebox/docs/kernel.md`, `docs/runtime.md`, `docs/server.md`, `docs/knowledge.md`, `docs/bridge.md`, `docs/fillers.md`, `docs/tools.md`, and `examples/`. |
 | **Read when the documents do not answer** | `src/tinderbox/` and `tests/`. Each time you had to, that is a note of the class `docs`. |
 | **Read as a picture of what a software factory does** | `~/Projects/agents/knap`, an application on another stack. Copy no code from it. **Never open its `secrets` directory.** |
 | **Do not touch** | Anything else in this checkout, `~/Code/flint-lang`, `~/Projects/flint-platform`. |

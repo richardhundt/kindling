@@ -51,7 +51,7 @@ Since iteration 1, Tinderbox changed in four ways that matter here. Read them be
 
 **You call no model endpoint, in a test or by hand, and you start no deployment that could.** The run against a model is Claude's, after your report.
 
-- The root file names no model and no endpoint. The patch that lays the agent over the worker is given by name on the command line, and is not called `tinderbox.patch.yml`: a file of that name beside the root is read without being named (`docs/kernel.md`, "Patches"), and a test would then run the agent.
+- The root file names no model and no endpoint. The patch that lays the agent over the worker is given by name on the command line, and is not called `tinderbox.patch.yml`: a file of that name beside the root is read without being named (`firebox/docs/kernel.md`, "Patches"), and a test would then run the agent.
 - The address of the endpoint and the name of the model are not in a file that git keeps. Take them from the environment if the plugin lets a deployment do that; if it does not, from a patch that `.gitignore` names, with an example file beside it that has neither. Whichever it is, that is a note if it was not easy.
 - A test of the agent, if the documents give a way to stand Pydantic AI's function model where the endpoint would be: the agent reads the task's component through the knowledge tools and reports a patch. If a deployment cannot be given such a model, that is a note, and the test is of what can be reached without one.
 

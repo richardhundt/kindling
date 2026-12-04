@@ -37,7 +37,7 @@ A walking skeleton: every layer is there, each as thin as it can be. No language
 
 ## Done means
 
-- [ ] `python -m tinderbox.kernel run apps/kindling/tinderbox.yml` starts the deployment from an empty directory, after a documented step that makes the principals.
+- [ ] `python -m firebox run apps/kindling/tinderbox.yml` starts the deployment from an empty directory, after a documented step that makes the principals.
 - [ ] The story runs in a browser at the page, with two people signed in in two windows.
 - [ ] The story runs as a test over HTTP, with no browser.
 - [ ] The tests of Kindling pass, and pyright finds nothing in `apps/kindling`.

@@ -7,8 +7,8 @@
 # it in (README.md, "The agent at the worker").  Then, from the root of the
 # checkout:
 #
-#   _venv/bin/python -m tinderbox.kernel plan apps/kindling/tinderbox.yml --patch apps/kindling/agent.yml --patch apps/kindling/model.yml
-#   _venv/bin/python -m tinderbox.kernel run  apps/kindling/tinderbox.yml --patch apps/kindling/agent.yml --patch apps/kindling/model.yml
+#   _venv/bin/python -m firebox plan apps/kindling/tinderbox.yml --patch apps/kindling/agent.yml --patch apps/kindling/model.yml
+#   _venv/bin/python -m firebox run  apps/kindling/tinderbox.yml --patch apps/kindling/agent.yml --patch apps/kindling/model.yml
 
 # The function of tinderbox.yml stands down.  A patch that gave the entry
 # `worker` the name `agent` would keep the function's settings under the
