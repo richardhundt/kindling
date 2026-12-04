@@ -16,13 +16,14 @@
   config:
     file: .data/work.state
 
-# The one protocol: the work on one task.  Who sees the parked turns and the
-# consumers of the log is who holds the scopes for it: setup.sh grants them
-# to the role `operator`.
+# Two protocols: the plan of a goal, a task proposed in each round of it;
+# and the work on one task.  Who sees the parked turns and the consumers of
+# the log is who holds the scopes for it: setup.sh grants them to the role
+# `operator`.
 - id: runtime
   name: runtime
   config:
-    protocols: [protocols/work.protocol.json]
+    protocols: [protocols/plan.protocol.json, protocols/work.protocol.json]
     retry: {attempts: 3, delay: 1.0}
 
 # What an agent did inside a turn: each request to its model and each tool
@@ -42,6 +43,14 @@
     role: Work/worker
     function: "kindling.worker:worker"
 
+# The planner is a function here too: a task for each component that the
+# goal names, and then the finish.  agent.yml lays an agent over it.
+- id: planner
+  name: function
+  config:
+    role: Plan/planner
+    function: "kindling.planner:planner"
+
 # The projects, their makeup and their tasks, and the principals who sign in.
 - id: knowledge
   name: knowledge-server
@@ -55,6 +64,14 @@
   config:
     as: bridge
     facts:
+      # A task is made from the lead's Accept: nobody writes it by hand.  A
+      # link needs both ends, so an Accept of a task about a component that
+      # the project does not have is set aside whole, and no task is made.
+      Plan:
+        Accept:
+          - {entity: Task, id: taskId, set: {title: title, brief: brief}}
+          - {link: of_project, from: {Task: taskId}, to: {Project: projectId}}
+          - {link: about, from: {Task: taskId}, to: {Component: componentId}}
       Work:
         Assign:
           - {entity: Task, id: taskId, set: {assigned_by: assignedBy}}

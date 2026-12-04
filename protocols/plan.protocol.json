@@ -1,0 +1,263 @@
+{
+  "body": {
+    "form": "flint.protocol/1",
+    "messages": [
+      {
+        "in": [
+          "brief",
+          "componentId",
+          "planId",
+          "projectId",
+          "taskId",
+          "title"
+        ],
+        "name": "Accept",
+        "nil": [
+          "why"
+        ],
+        "out": [
+          "acceptedBy"
+        ],
+        "receiver": "planner",
+        "sender": "lead"
+      },
+      {
+        "in": [],
+        "name": "Ask",
+        "nil": [],
+        "out": [
+          "goal",
+          "planId",
+          "projectId"
+        ],
+        "receiver": "planner",
+        "sender": "lead"
+      },
+      {
+        "in": [
+          "planId",
+          "taskId",
+          "title"
+        ],
+        "name": "Decline",
+        "nil": [
+          "acceptedBy"
+        ],
+        "out": [
+          "why"
+        ],
+        "receiver": "planner",
+        "sender": "lead"
+      },
+      {
+        "in": [
+          "goal",
+          "planId"
+        ],
+        "name": "Finish",
+        "nil": [],
+        "out": [
+          "summary"
+        ],
+        "receiver": "lead",
+        "sender": "planner"
+      },
+      {
+        "in": [
+          "goal",
+          "planId",
+          "projectId"
+        ],
+        "name": "Propose",
+        "nil": [
+          "summary"
+        ],
+        "out": [
+          "brief",
+          "componentId",
+          "taskId",
+          "title"
+        ],
+        "receiver": "lead",
+        "sender": "planner"
+      }
+    ],
+    "name": "Plan",
+    "parameters": [
+      {
+        "is": "out",
+        "key": false,
+        "name": "acceptedBy",
+        "private": true,
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "brief",
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "componentId",
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "goal",
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": true,
+        "name": "planId",
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "projectId",
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "summary",
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": true,
+        "name": "taskId",
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "title",
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "why",
+        "private": true,
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      }
+    ],
+    "roleTypes": [
+      {
+        "extends": "Agent",
+        "name": "User"
+      }
+    ],
+    "roles": [
+      {
+        "name": "lead",
+        "type": "User"
+      },
+      {
+        "name": "planner",
+        "type": "Agent"
+      }
+    ]
+  },
+  "head": {
+    "hash": "sha256:6b6fe1d8a7f510015e726104ee741b8358883e629d95e3e1468b3ff419e66039",
+    "instructions": {
+      "Accept": "Accept a proposed task: it becomes a task of the project.",
+      "Ask": "Ask for a plan of a goal of a project.",
+      "Decline": "Decline a proposed task, with the reason.",
+      "Finish": "Say that there is nothing more to propose.",
+      "Propose": "Propose one task: a new taskId, its title, its brief, and the\ncomponent that it is about."
+    },
+    "verdicts": [
+      {
+        "budget": 3000,
+        "completes": {
+          "by": [
+            "one round"
+          ],
+          "run": [
+            {
+              "keys": {},
+              "message": "Ask",
+              "move": "send",
+              "out": {
+                "goal": "goal_0",
+                "planId": "planId_0",
+                "projectId": "projectId_0"
+              }
+            },
+            {
+              "keys": {
+                "planId": "planId_0"
+              },
+              "message": "Ask",
+              "move": "receive"
+            },
+            {
+              "keys": {
+                "planId": "planId_0"
+              },
+              "message": "Finish",
+              "move": "send",
+              "out": {
+                "summary": "summary_0"
+              }
+            },
+            {
+              "keys": {
+                "planId": "planId_0"
+              },
+              "message": "Finish",
+              "move": "receive"
+            }
+          ],
+          "seed": {},
+          "verdict": "refuted"
+        },
+        "protocol": "sha256:6b6fe1d8a7f510015e726104ee741b8358883e629d95e3e1468b3ff419e66039",
+        "safe": {
+          "by": [
+            "transfer"
+          ],
+          "shown": true
+        },
+        "verifier": "flint-reference/0.1"
+      }
+    ]
+  }
+}

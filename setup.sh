@@ -19,6 +19,7 @@ mkdir -p "$data/keys"
 chmod 700 "$data/keys"
 service create "$kb" --ontology "$here/ontology.json"
 service load "$kb" "$here/protocols/work.protocol.json"
+service load "$kb" "$here/protocols/plan.protocol.json"
 
 # The lead plans: projects, tasks, what each depends on and which component
 # it is about.  She reads a project's makeup, follows every message of the
@@ -26,6 +27,19 @@ service load "$kb" "$here/protocols/work.protocol.json"
 # releasing one stays the operator's.
 for scope in Project:read Project:write Task:read Task:write Component:read Document:read Section:read runtime.log:read runtime.parked:read trajectory.events:read; do
   service grant "$kb" Work/lead "$scope"
+done
+# The lead is also the lead of Plan, a role of its own with grants of its
+# own: she asks for a plan and accepts or declines each proposal, and reads
+# what she reads as the lead of Work, with what the planner did.  A session
+# is for one role, so she signs in to the one or the other.
+# friction 016
+for scope in Project:read Task:read Component:read Document:read Section:read runtime.log:read trajectory.events:read; do
+  service grant "$kb" Plan/lead "$scope"
+done
+# The planner, the agent of agent.yml, reads the project, its components,
+# their documents and sections, and the tasks that are there; nothing else.
+for scope in Project:read Task:read Component:read Document:read Section:read; do
+  service grant "$kb" Plan/planner "$scope"
 done
 # The reviewer reads the board, the task and the makeup, and follows every
 # message of the log and what the agent did in each turn.
@@ -37,8 +51,10 @@ done
 for scope in Project:read Task:read Component:read Document:read Section:read; do
   service grant "$kb" Work/worker "$scope"
 done
-# The bridge writes what each message says of its task, and keeps its place.
-for scope in Task:read Task:write knowledge.marks:read knowledge.marks:write; do
+# The bridge writes what each message says of its task, makes a task that
+# the lead accepted with its links to its project and its component, and
+# keeps its place.
+for scope in Task:read Task:write Project:read Component:read knowledge.marks:read knowledge.marks:write; do
   service grant "$kb" bridge "$scope"
 done
 # The operator puts a project's makeup into the knowledge base (python -m
@@ -54,7 +70,8 @@ person() {  # name role
   service bind "$kb" "$1" "$2"
 }
 person olga Work/lead
+service bind "$kb" olga Plan/lead
 person rita Work/reviewer
 person oscar operator
 
-echo "made $kb: the ontology, Work's roles and grants, and olga, rita and oscar; their keys are in $data/keys/"
+echo "made $kb: the ontology, the roles and grants of Plan and Work, and olga, rita and oscar; their keys are in $data/keys/"

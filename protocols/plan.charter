@@ -1,0 +1,75 @@
+roleType User
+
+/// Planning a goal of a project: the lead asks for a plan, the planner
+/// proposes tasks one at a time, each a round with a key that the planner
+/// mints, and the lead accepts or declines each.  The planner says when it
+/// has no more to propose; after that it proposes nothing.
+protocol Plan {
+  roles {
+    lead: User;
+    planner: Agent;
+  }
+
+  bindings {
+    planId: String @key;
+    projectId: String;
+    goal: String;
+    taskId: String @key;
+    title: String;
+    brief: String;
+    componentId: String;
+    acceptedBy: String @private;
+    why: String @private;
+    summary: String;
+  }
+
+  messages {
+    /// Ask for a plan of a goal of a project.
+    lead -> planner.Ask {
+      out planId;
+      out projectId;
+      out goal;
+    }
+
+    /// Propose one task: a new taskId, its title, its brief, and the
+    /// component that it is about.
+    planner -> lead.Propose {
+      in planId;
+      in projectId;
+      in goal;
+      out taskId;
+      out title;
+      out brief;
+      out componentId;
+      nil summary;
+    }
+
+    /// Accept a proposed task: it becomes a task of the project.
+    lead -> planner.Accept {
+      in planId;
+      in taskId;
+      in projectId;
+      in title;
+      in brief;
+      in componentId;
+      out acceptedBy;
+      nil why;
+    }
+
+    /// Decline a proposed task, with the reason.
+    lead -> planner.Decline {
+      in planId;
+      in taskId;
+      in title;
+      out why;
+      nil acceptedBy;
+    }
+
+    /// Say that there is nothing more to propose.
+    planner -> lead.Finish {
+      in planId;
+      in goal;
+      out summary;
+    }
+  }
+}

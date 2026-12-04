@@ -1,19 +1,29 @@
-// Kindling's page: sign in, a board of a project's tasks, a project's makeup,
-// a task's page with every message of it and what its reader may do now, and
-// the operator's view.  Everything is read from and sent to Tinderbox's HTTP
+// Kindling's page: sign in, a board of a project's tasks, a project's plans,
+// a project's makeup, a task's page with every message of it, what the
+// worker's agent did, and what its reader may do now, and the operator's view.  Everything is read from and sent to Tinderbox's HTTP
 // surface; what happens is heard on the stream of the log.
 
 import { LitElement, css, html, nothing, type TemplateResult } from "lit";
+import { customElement, state } from "lit/decorators.js";
 
 import { api, Refused, type Consumer, type Entity, type Me, type Parked, type Template, type Turn } from "./api";
 import { Board, type State, type Task } from "./board";
 import { Live, type Event as Heard } from "./live";
 import { Makeup, sections, type Component, type Document, type Section } from "./makeup";
+import { PLAN_LEAD } from "./plans";
 import { Story } from "./story";
+import "./plans";
+import "./trajectory";
 
 const LEAD = "Work/lead";
 const REVIEWER = "Work/reviewer";
 const OPERATOR = "operator";
+const WORKER = "Work/worker";
+
+/** The roles that a person signs in to.  A session is for one role, and the
+ * lead has two: the one of Work and the one of Plan. */
+// friction 016
+const ROLES = [LEAD, PLAN_LEAD, REVIEWER, OPERATOR];
 
 const TAGS: Record<State, string> = {
   blocked: "neutral",
@@ -29,67 +39,33 @@ function valueOf(event: Event): string {
   return String((event.target as HTMLInputElement).value ?? "");
 }
 
+@customElement("kindling-app")
 export class KindlingApp extends LitElement {
-  static properties = {
-    me: { state: true },
-    projects: { state: true },
-    project: { state: true },
-    board: { state: true },
-    makeup: { state: true },
-    view: { state: true },
-    heard: { state: true },
-    read: { state: true },
-    chosen: { state: true },
-    turns: { state: true },
-    opening: { state: true },
-    parked: { state: true },
-    consumers: { state: true },
-    said: { state: true },
-    draft: { state: true },
-  };
-
-  declare me: Me | null;
-  declare projects: Entity[];
-  declare project: string;
-  declare board: Board | null;
-  declare makeup: Makeup | null;
-  declare view: "board" | "makeup";
+  @state() me: Me | null = null;
+  @state() projects: Entity[] = [];
+  @state() project = "";
+  @state() board: Board | null = null;
+  @state() makeup: Makeup | null = null;
+  @state() view: "board" | "plans" | "makeup" = "board";
   /** How many entries of the stream the page has heard: a change of it
    * draws the page again. */
-  declare heard: number;
+  @state() heard = 0;
   /** The sections of each document that was opened. */
-  declare read: Map<string, Section[]>;
-  declare chosen: string;
-  declare turns: Turn[];
-  declare opening: Template | null;
-  declare parked: Parked[];
-  declare consumers: Consumer[];
-  declare said: string;
-  declare draft: { title: string; brief: string; after: string[]; about: string; fix: string; project: string };
+  @state() read = new Map<string, Section[]>();
+  @state() chosen = "";
+  @state() turns: Turn[] = [];
+  /** The template that begins an enactment: Assign for the lead of Work,
+   * Ask for the lead of Plan. */
+  @state() opening: Template | null = null;
+  @state() parked: Parked[] = [];
+  @state() consumers: Consumer[] = [];
+  @state() said = "";
+  @state() draft = { fix: "", project: "", after: "" };
 
   private live?: Live;
   private story = new Story();
   private reading = false;
   private again = false;
-
-  constructor() {
-    super();
-    this.me = null;
-    this.projects = [];
-    this.project = "";
-    this.board = null;
-    this.makeup = null;
-    this.view = "board";
-    this.heard = 0;
-    this.read = new Map();
-    this.chosen = "";
-    this.turns = [];
-    this.opening = null;
-    this.parked = [];
-    this.consumers = [];
-    this.said = "";
-    this.draft = { title: "", brief: "", after: [], about: "", fix: "", project: "" };
-  }
 
   static styles = css`
     :host {
@@ -231,8 +207,8 @@ export class KindlingApp extends LitElement {
     if (this.project === "" && this.projects.length > 0) this.project = this.projects[0].id;
     if (this.project !== "" && this.makeup?.project !== this.project) this.makeup = await Makeup.read(this.project);
     this.board = this.project === "" ? null : await Board.read(this.project);
-    if (role === LEAD || role === REVIEWER) this.turns = await api.turns();
-    if (role === LEAD) this.opening = (await api.opening()).templates.find((template) => template.message === "Assign") ?? null;
+    if (role === LEAD || role === REVIEWER || role === PLAN_LEAD) this.turns = await api.turns();
+    if (role === LEAD || role === PLAN_LEAD) this.opening = (await api.opening()).templates[0] ?? null;
     if (role === OPERATOR) [this.parked, this.consumers] = await Promise.all([api.parked(), api.consumers()]);
   }
 
@@ -267,7 +243,7 @@ export class KindlingApp extends LitElement {
     const form = new FormData(event.target as HTMLFormElement);
     this.said = "";
     try {
-      this.me = await api.signIn(String(form.get("name")), String(form.get("key")).trim());
+      this.me = await api.signIn(String(form.get("name")), String(form.get("key")).trim(), String(form.get("role") ?? ""));
     } catch (error) {
       this.fail(error);
       return;
@@ -297,17 +273,12 @@ export class KindlingApp extends LitElement {
     });
   }
 
-  private addTask(event: SubmitEvent): Promise<void> {
-    event.preventDefault();
-    const { title, brief, after, about } = this.draft;
-    const id = "T-" + Date.now().toString(36);
+  /** A task is made from the lead's Accept of a plan; which task depends
+   * on which she links herself. */
+  private dependOn(task: Task, other: string): Promise<void> {
     return this.act(async () => {
-      await api.put("Task", id, { task_id: id, title, brief });
-      await api.link({ type: "of_project", source: { type: "Task", id }, target: { type: "Project", id: this.project } });
-      for (const other of after) await api.link({ type: "depends_on", source: { type: "Task", id }, target: { type: "Task", id: other } });
-      if (about !== "") await api.link({ type: "about", source: { type: "Task", id }, target: { type: "Component", id: about } });
-      this.draft = { ...this.draft, title: "", brief: "", after: [], about: "" };
-      this.chosen = id;
+      await api.link({ type: "depends_on", source: { type: "Task", id: task.id }, target: { type: "Task", id: other } });
+      this.draft = { ...this.draft, after: "" };
     });
   }
 
@@ -353,6 +324,8 @@ export class KindlingApp extends LitElement {
         <h1>Kindling</h1>
         <div class="row">
           <span>${this.me.principal} <span class="muted">as ${this.me.role}</span></span>
+        ${this.me.role === PLAN_LEAD ? html`<span class="muted">To assign, sign out and in as ${LEAD}.</span>` : nothing}
+        ${this.me.role === LEAD ? html`<span class="muted">To plan, sign out and in as ${PLAN_LEAD}.</span>` : nothing}
           <wa-button size="small" appearance="outlined" @click=${() => this.signOut()}>Sign out</wa-button>
         </div>
       </header>
@@ -360,14 +333,25 @@ export class KindlingApp extends LitElement {
       ${this.me.role === OPERATOR ? this.renderOperator() : nothing}
       <div class="row">
         <wa-button size="small" appearance=${this.view === "board" ? "accent" : "outlined"} @click=${() => (this.view = "board")}>Board</wa-button>
+        <wa-button size="small" appearance=${this.view === "plans" ? "accent" : "outlined"} @click=${() => (this.view = "plans")}>Plans</wa-button>
         <wa-button size="small" appearance=${this.view === "makeup" ? "accent" : "outlined"} @click=${() => (this.view = "makeup")}>What the project is made of</wa-button>
       </div>
       ${this.view === "makeup"
         ? this.renderMakeup(makeup)
-        : html`<div class="columns">
-            <div class="stack">${board ? this.renderBoard(board, makeup) : html`<p class="muted">No project yet.</p>`} ${this.me.role === LEAD && board ? this.renderAdd(board, makeup) : nothing}</div>
-            <div class="stack">${board && task ? this.renderTask(board, task, makeup) : this.renderWaiting()}</div>
-          </div>`}
+        : this.view === "plans"
+          ? html`<kindling-plans
+              .me=${this.me}
+              .project=${this.project}
+              .story=${this.story}
+              .heard=${this.heard}
+              .makeup=${makeup}
+              .turns=${this.me.role === PLAN_LEAD ? this.turns : []}
+              .opening=${this.me.role === PLAN_LEAD ? this.opening : null}
+            ></kindling-plans>`
+          : html`<div class="columns">
+              <div class="stack">${board ? this.renderBoard(board, makeup) : html`<p class="muted">No project yet.</p>`}</div>
+              <div class="stack">${board && task ? this.renderTask(board, task, makeup) : this.renderWaiting()}</div>
+            </div>`}
     `;
   }
 
@@ -377,6 +361,10 @@ export class KindlingApp extends LitElement {
         <h1>Kindling</h1>
         <wa-input name="name" label="Name" required autocomplete="username"></wa-input>
         <wa-input name="key" label="Key" type="password" required autocomplete="current-password" hint="The key that setup.sh wrote to .data/keys/"></wa-input>
+        <wa-select name="role" label="As" value="" hint="Who has one role signs in to it. The lead signs in to Work/lead to assign, and to Plan/lead to plan.">
+          <wa-option value="">My one role</wa-option>
+          ${ROLES.map((role) => html`<wa-option value=${role}>${role}</wa-option>`)}
+        </wa-select>
         <wa-button type="submit" variant="brand">Sign in</wa-button>
         ${this.said ? html`<wa-callout variant="danger">${this.said}</wa-callout>` : nothing}
       </form>
@@ -441,30 +429,6 @@ export class KindlingApp extends LitElement {
     return makeup?.component(task.about)?.name ?? task.about;
   }
 
-  private renderAdd(board: Board, makeup: Makeup | null): TemplateResult {
-    const draft = this.draft;
-    return html`
-      <wa-divider></wa-divider>
-      <form class="stack" @submit=${(event: SubmitEvent) => this.addTask(event)}>
-        <h3>Add a task</h3>
-        <wa-input label="Title" required .value=${draft.title} @input=${(event: Event) => (this.draft = { ...draft, title: valueOf(event) })}></wa-input>
-        <wa-textarea label="What is to be done" .value=${draft.brief} @input=${(event: Event) => (this.draft = { ...this.draft, brief: valueOf(event) })}></wa-textarea>
-        <wa-select label="About" .value=${draft.about} @change=${(event: Event) => (this.draft = { ...this.draft, about: valueOf(event) })}>
-          ${(makeup?.components ?? []).map((component) => html`<wa-option value=${component.id}>${component.name}</wa-option>`)}
-        </wa-select>
-        <wa-select
-          label="Depends on"
-          multiple
-          .value=${draft.after}
-          @change=${(event: Event) => (this.draft = { ...this.draft, after: [...((event.target as HTMLSelectElement & { value: string[] }).value ?? [])] })}
-        >
-          ${board.tasks.map((task) => html`<wa-option value=${task.id}>${task.title}</wa-option>`)}
-        </wa-select>
-        <wa-button type="submit" ?disabled=${draft.title.trim() === ""}>Add task</wa-button>
-      </form>
-    `;
-  }
-
   private renderTask(board: Board, task: Task, makeup: Makeup | null): TemplateResult {
     const state = board.state(task, this.story);
     const happened = this.story.of(task.id);
@@ -485,6 +449,8 @@ export class KindlingApp extends LitElement {
             : html`<ol class="history">
                 ${happened.map((step) => html`<li><strong>${step.kind === "message" ? step.what : step.kind}</strong> <span class="muted">${step.who}</span>: ${step.text}</li>`)}
               </ol>`}
+          <h3>What the worker's agent did</h3>
+          <kindling-trajectory .role=${WORKER} .keys=${{ taskId: task.id }}></kindling-trajectory>
           <h3>What you may do now</h3>
           ${this.renderActions(board, task)}
           <wa-button size="small" appearance="plain" @click=${() => (this.chosen = "")}>Back to what waits</wa-button>
@@ -497,10 +463,18 @@ export class KindlingApp extends LitElement {
     const role = this.me?.role;
     if (role === LEAD) {
       const state = board.state(task, this.story);
+      const others = board.tasks.filter((other) => other.id !== task.id && !task.after.includes(other.id));
+      const depend = html`<div class="row">
+        <wa-select label="Depends on" .value=${this.draft.after} @change=${(event: Event) => (this.draft = { ...this.draft, after: valueOf(event) })}>
+          ${others.map((other) => html`<wa-option value=${other.id}>${other.title}</wa-option>`)}
+        </wa-select>
+        <wa-button ?disabled=${this.draft.after === ""} @click=${() => this.dependOn(task, this.draft.after)}>Add</wa-button>
+      </div>`;
       if (state === "ready" && this.opening !== null) {
-        return html`<wa-button variant="brand" @click=${() => this.assign(task)}>Assign to the worker</wa-button>`;
+        return html`<wa-button variant="brand" @click=${() => this.assign(task)}>Assign to the worker</wa-button> ${depend}`;
       }
-      return html`<p class="muted">Nothing: ${state === "blocked" ? "a task that it depends on is open" : "the task is not open to assign"}.</p>`;
+      return html`<p class="muted">Nothing: ${state === "blocked" ? "a task that it depends on is open" : "the task is not open to assign"}.</p>
+        ${unassigned(state) ? depend : nothing}`;
     }
     if (role === OPERATOR) {
       const parked = this.parked.find((turn) => turn.keys.taskId === task.id);
@@ -592,4 +566,7 @@ export class KindlingApp extends LitElement {
   }
 }
 
-customElements.define("kindling-app", KindlingApp);
+/** A task that nobody has assigned can still be given a dependency. */
+function unassigned(state: State): boolean {
+  return state === "ready" || state === "blocked";
+}

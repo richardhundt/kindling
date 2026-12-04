@@ -102,6 +102,36 @@ class Person:
 
         return await self.send(await until(look, f"{message} in a turn of {self.name} for {task}"), values)
 
+    async def ask(self, plan: str, project: str, goal: str) -> httpx.Response:
+        """Ask for a plan of *goal*, as the lead of ``Plan``: the page mints
+        the plan's key."""
+        opening = await self.client.get("/opening")
+        assert opening.status_code == 200, opening.text
+        [template] = opening.json()["templates"]
+        return await self.send(template, {"planId": plan, "projectId": project, "goal": goal})
+
+    async def proposals(self, plan: str, count: int) -> list[Json]:
+        """The templates of ``Accept`` of the plan's turn, one for each
+        proposal that the lead has not answered, once there are *count* of
+        them."""
+
+        async def look() -> list[Json] | None:
+            answer = await self.client.get("/turns")
+            assert answer.status_code == 200, answer.text
+            turn = next((turn for turn in answer.json() if turn["keys"] == {"planId": plan}), None)
+            accepts = [] if turn is None else [template for template in turn["templates"] if template["message"] == "Accept"]
+            return accepts if len(accepts) == count else None
+
+        return await until(look, f"{count} proposals of {plan} for {self.name}")
+
+    async def answer(self, plan: str, task: str, message: str, values: Json) -> httpx.Response:
+        """``Accept`` or ``Decline`` the proposal *task* of *plan*."""
+        answer = await self.client.get("/turns")
+        assert answer.status_code == 200, answer.text
+        [turn] = [turn for turn in answer.json() if turn["keys"] == {"planId": plan}]
+        [template] = [template for template in turn["templates"] if template["message"] == message and template["keys"]["taskId"] == task]
+        return await self.send(template, values)
+
     async def entries(self, until_found: int, task: str | None = None) -> list[Json]:
         """The entries of this person's stream of the log, from the
         earliest, until *until_found* of them are of *task*: each event's
@@ -137,9 +167,13 @@ def sent(entries: list[Json]) -> list[str]:
 
 
 @asynccontextmanager
-async def signed_in(deployment: Deployment, name: str) -> AsyncIterator[Person]:
+async def signed_in(deployment: Deployment, name: str, role: str | None = None) -> AsyncIterator[Person]:
+    """A session of *name*, in *role*: the lead has two roles, the one of
+    ``Work`` and the one of ``Plan``, and a session is for one of them
+    (friction 016)."""
+    form = {"username": name, "password": deployment.key(name)} | ({} if role is None else {"scope": role})
     async with httpx.AsyncClient(base_url=deployment.url, timeout=5.0) as client:
-        answer = await client.post("/session", data={"username": name, "password": deployment.key(name)})
+        answer = await client.post("/session", data=form)
         assert answer.status_code == 200, answer.text
         assert "access_token" not in answer.text
         yield Person(client, name, answer.json()["role"])

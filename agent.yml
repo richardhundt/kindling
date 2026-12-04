@@ -1,29 +1,33 @@
-# Kindling with an agent at the worker: a patch over tinderbox.yml, given by
-# name.  It is not called tinderbox.patch.yml, which the kernel would read
-# beside the root without being named, and the tests would then run a model.
+# Kindling with an agent at the worker and an agent at the planner: a patch
+# over tinderbox.yml, given by name.  It is not called tinderbox.patch.yml,
+# which the kernel would read beside the root without being named, and the
+# tests would then run a model.
 #
 # It names no model and no endpoint.  Those are this machine's own, in a
 # patch that git does not keep: copy model.example.yml to model.yml and fill
-# it in (README.md, "The agent at the worker").  Then, from the root of the
-# checkout:
+# it in (README.md, "The agents at the worker and the planner").  Then, from
+# the root of the checkout:
 #
 #   _venv/bin/python -m firebox plan apps/kindling/tinderbox.yml --patch apps/kindling/agent.yml --patch apps/kindling/model.yml
 #   _venv/bin/python -m firebox run  apps/kindling/tinderbox.yml --patch apps/kindling/agent.yml --patch apps/kindling/model.yml
 
-# The function of tinderbox.yml stands down.  A patch that gave the entry
+# The functions of tinderbox.yml stand down.  A patch that gave the entry
 # `worker` the name `agent` would keep the function's settings under the
-# agent's, so the agent is an entry of its own.
+# agent's, so each agent is an entry of its own.
 # friction 007
 - id: worker
   disabled: true
 
-# The knowledge tools, for the worker alone.  What the worker may read with
-# them is what setup.sh granted Work/worker: the project, the task, the
+- id: planner
+  disabled: true
+
+# The knowledge tools, for the worker and the planner.  What each may read
+# with them is what setup.sh granted it: the project, the tasks, the
 # components, the documents and their sections.
 - id: knowledge-tools
   name: knowledge-tools
   config:
-    roles: [Work/worker]
+    roles: [Work/worker, Plan/planner]
 
 - id: worker-agent
   name: agent
@@ -41,6 +45,28 @@
       patch1: What would change, where, and the document and section it rests on.
       patch2: What would change now, where, and the document and section it rests on.
       patch3: What would change now, where, and the document and section it rests on.
+    limits: {request_limit: 10}
+    attempts: 3
+    settings: {temperature: 0.0, timeout: 120, parallel_tool_calls: false}
+    # model: in model.yml, this machine's own
+
+- id: planner-agent
+  name: agent
+  config:
+    role: Plan/planner
+    prompts: prompts/planner           # Kindling's own words
+    brief: >-
+      You are the planner of a software factory. The lead gives you a goal of a project, one sentence of
+      what the project should be able to do. You propose the tasks that reach it, one at a time: each with
+      a title, a brief that a worker can act on, and the component of the project that it is about.
+    instructions:
+      Propose: Propose the next task that the goal needs.
+      Finish: Say that the goal needs no more tasks.
+      taskId: A new id for the task, which no task of the project has; the plan's id, a dot and a number will do.
+      title: A few words that name the task.
+      brief: What the worker is to do, in two or three sentences.
+      componentId: The id of the component that the task is about, as the knowledge base has it.
+      summary: What you proposed, in a sentence.
     limits: {request_limit: 10}
     attempts: 3
     settings: {temperature: 0.0, timeout: 120, parallel_tool_calls: false}

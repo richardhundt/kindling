@@ -18,7 +18,7 @@ async def test_the_story(deployment: Deployment) -> None:
     # 1. Oscar puts the small project's makeup into the knowledge base.
     deployment.makeup(SMALL, "small", "Small")
 
-    async with signed_in(deployment, "olga") as olga, signed_in(deployment, "rita") as rita, signed_in(deployment, "oscar") as oscar:
+    async with signed_in(deployment, "olga", "Work/lead") as olga, signed_in(deployment, "rita") as rita, signed_in(deployment, "oscar") as oscar:
         assert (olga.role, rita.role, oscar.role) == ("Work/lead", "Work/reviewer", "operator")
 
         # 2. Olga opens the project: its components, and what is written about each.
@@ -85,7 +85,7 @@ async def test_the_lead_and_the_reviewer_follow_every_message(deployment: Deploy
     """6. The stream of the lead and the stream of the reviewer each carry
     every message of a task, and each its receipt: the patches and the
     returns, which the protocol sends to neither of the two."""
-    async with signed_in(deployment, "olga") as olga, signed_in(deployment, "rita") as rita:
+    async with signed_in(deployment, "olga", "Work/lead") as olga, signed_in(deployment, "rita") as rita:
         await olga.client.put("/entities/Project/P-1", json={"project_id": "P-1", "name": "Kindling"})
         await olga.plan("P-1", "T-1", "One", "One thing")
         assert (await olga.assign("T-1")).status_code == 201
@@ -101,7 +101,7 @@ async def test_the_lead_and_the_reviewer_follow_every_message(deployment: Deploy
 async def test_the_lead_does_not_operate(deployment: Deployment) -> None:
     """The lead sees the parked turns and the reviewer does not; neither
     releases one nor sees the consumers of the log."""
-    async with signed_in(deployment, "olga") as olga, signed_in(deployment, "rita") as rita:
+    async with signed_in(deployment, "olga", "Work/lead") as olga, signed_in(deployment, "rita") as rita:
         assert (await olga.client.get("/parked")).status_code == 200
         assert (await rita.client.get("/parked")).status_code == 403
         for person in (olga, rita):
@@ -113,7 +113,7 @@ async def test_the_lead_does_not_operate(deployment: Deployment) -> None:
 async def test_a_second_tab(deployment: Deployment) -> None:
     """Two tabs of the reviewer: the same message again is 200, the other
     choice after it is 409, and nothing more is written."""
-    async with signed_in(deployment, "olga") as olga, signed_in(deployment, "rita") as rita:
+    async with signed_in(deployment, "olga", "Work/lead") as olga, signed_in(deployment, "rita") as rita:
         await olga.client.put("/entities/Project/P-1", json={"project_id": "P-1", "name": "Kindling"})
         await olga.plan("P-1", "T-1", "One", "One thing")
         assert (await olga.assign("T-1")).status_code == 201
@@ -130,7 +130,7 @@ async def test_a_second_tab(deployment: Deployment) -> None:
 async def test_the_engine_takes_a_blocked_task(deployment: Deployment) -> None:
     """Whether a task is ready is the page's to say: the engine takes an
     Assign of a task whose dependency is open (friction 004)."""
-    async with signed_in(deployment, "olga") as olga:
+    async with signed_in(deployment, "olga", "Work/lead") as olga:
         await olga.client.put("/entities/Project/P-1", json={"project_id": "P-1", "name": "Kindling"})
         await olga.plan("P-1", "T-1", "One", "One thing")
         await olga.plan("P-1", "T-2", "Two", "After one", after=("T-1",))
@@ -140,7 +140,7 @@ async def test_the_engine_takes_a_blocked_task(deployment: Deployment) -> None:
 async def test_a_page_of_another_origin_may_not_write(deployment: Deployment) -> None:
     """A write by cookie from a page that the deployment does not name is
     403; from the page's own origin it goes through."""
-    async with signed_in(deployment, "olga") as olga:
+    async with signed_in(deployment, "olga", "Work/lead") as olga:
         body = {"project_id": "P-9", "name": "Elsewhere"}
         other = await olga.client.put("/entities/Project/P-9", json=body, headers={"Origin": "http://localhost:5999"})
         assert other.status_code == 403 and other.json()["error"] == "CrossSite"

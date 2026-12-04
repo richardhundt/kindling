@@ -1,5 +1,5 @@
-"""The agent at the worker with the model of the tests in place of an
-endpoint: Pydantic AI's ``FunctionModel``, which answers as a script says.
+"""The agents at the worker and at the planner with the model of the tests
+in place of an endpoint: Pydantic AI's ``FunctionModel``, which answers as a script says.
 No test reaches a model.
 
 ``agent.yml`` lays the agent over the worker; the tests' patch then names
@@ -87,3 +87,58 @@ class ScriptedWorker(AgentRole):
 
     def model(self) -> Model | str:
         return FunctionModel(Script())
+
+
+PROJECT = re.compile(r'"projectId":\s*"([^"]+)"')
+PLAN = re.compile(r'"planId":\s*"([^"]+)"')
+PROPOSED = re.compile(r'"componentId":\s*"([^"]+)"')
+
+
+class PlanScript:
+    """The replies of the planner's model.  It reads the components of
+    the project by ``part_of``, incoming, and proposes a task about each of
+    the first two, by their ids, that it has not proposed in this plan; then
+    it finishes.  What it proposed is in its record, which the first
+    request of each turn has."""
+
+    PROPOSALS = 2
+
+    def __call__(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        said = "\n".join(str(part.content) for message in messages for part in message.parts if isinstance(part, UserPromptPart))
+        read: dict[str, Any] = {part.tool_call_id: part.content for message in messages for part in message.parts if isinstance(part, ToolReturnPart)}
+        if info.model_request_parameters.output_object is None:
+            if "components" in read:
+                return ModelResponse(parts=[TextPart("I have read the components of the project.")])
+            project = PROJECT.search(said)
+            assert project is not None, "the turn names no projectId"
+            return ModelResponse(parts=[ToolCallPart(NEIGHBOURS, {"type": "Project", "id": project.group(1), "relationship": "part_of", "incoming": True}, tool_call_id="components")])
+        return self.decide(info, said, read["components"])
+
+    def decide(self, info: AgentInfo, said: str, components: list[Any]) -> ModelResponse:
+        held = info.model_request_parameters.output_object
+        assert held is not None
+        # Propose and Finish: Pydantic AI's union of kinds (friction 011).
+        offered = {one["properties"]["kind"]["const"]: one["properties"]["data"] for one in held.json_schema["properties"]["result"]["anyOf"]}
+        proposed = set(PROPOSED.findall(said))
+        left = sorted(component["id"] for component in components if component["id"] not in proposed)
+        if len(proposed) < self.PROPOSALS and left:
+            properties = offered["Propose"]["properties"]
+            keys = {name: schema["const"] for name, schema in properties["keys"]["properties"].items()}
+            plan = PLAN.search(said)
+            assert plan is not None
+            component = next(one for one in components if one["id"] == left[0])
+            out = {"taskId": f"{plan.group(1)}.agent{len(proposed) + 1}", "title": f"Mend {component['properties']['name']}", "brief": f"What the goal needs of {component['properties']['name']}.", "componentId": component["id"]}
+            data = {"protocol": properties["protocol"]["const"], "message": "Propose", "keys": keys, "out": out}
+            return ModelResponse(parts=[TextPart(json.dumps({"result": {"kind": "Propose", "data": data}}))])
+        properties = offered["Finish"]["properties"]
+        keys = {name: schema["const"] for name, schema in properties["keys"]["properties"].items()}
+        data = {"protocol": properties["protocol"]["const"], "message": "Finish", "keys": keys, "out": {"summary": f"Proposed {len(proposed)} tasks."}}
+        return ModelResponse(parts=[TextPart(json.dumps({"result": {"kind": "Finish", "data": data}}))])
+
+
+class ScriptedPlanner(AgentRole):
+    """The agent plugin at the planner, with the planner's script in place
+    of an endpoint."""
+
+    def model(self) -> Model | str:
+        return FunctionModel(PlanScript())

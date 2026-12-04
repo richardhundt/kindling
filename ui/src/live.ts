@@ -1,6 +1,7 @@
 // What keeps a page level with the deployment: the stream of the log, which
-// the browser opens with the session cookie.  The lead, the reviewer and the
-// operator each hold runtime.log:read, so each gets every entry of the log.
+// the browser opens with the session cookie.  The lead in either of her
+// roles, the reviewer and the operator each hold runtime.log:read, so each
+// gets every entry of the log, of both protocols.
 // Nothing looks again on a timer.
 
 import { API, type Json } from "./api";

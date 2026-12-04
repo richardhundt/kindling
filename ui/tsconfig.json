@@ -7,6 +7,7 @@
     "strict": true,
     "noEmit": true,
     "useDefineForClassFields": false,
+    "experimentalDecorators": true,
     "skipLibCheck": true,
     "isolatedModules": true,
     "types": ["vite/client"]

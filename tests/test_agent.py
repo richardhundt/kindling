@@ -19,7 +19,7 @@ SMALL = HERE / "small" / "makeup.yaml"
 
 async def test_the_agent_reads_the_component_and_reports_a_patch(with_agent: Deployment) -> None:
     with_agent.makeup(SMALL, "small", "Small")
-    async with signed_in(with_agent, "olga") as olga, signed_in(with_agent, "rita") as rita:
+    async with signed_in(with_agent, "olga", "Work/lead") as olga, signed_in(with_agent, "rita") as rita:
         await olga.plan("small", "T-1", "The board", "Show the state of each task", about="small:board")
         assert (await olga.assign("T-1")).status_code == 201
         turn = await until(lambda: rita.turn("T-1"), "rita's turn after the agent's patch")
@@ -51,7 +51,7 @@ async def test_a_parked_turn_is_seen_by_the_lead_and_released_by_the_operator(wi
     may not release it.  She says which component the task is about; Oscar
     releases the turn, and the agent reports its patch."""
     with_agent.makeup(SMALL, "small", "Small")
-    async with signed_in(with_agent, "olga") as olga, signed_in(with_agent, "rita") as rita, signed_in(with_agent, "oscar") as oscar:
+    async with signed_in(with_agent, "olga", "Work/lead") as olga, signed_in(with_agent, "rita") as rita, signed_in(with_agent, "oscar") as oscar:
         await olga.plan("small", "T-1", "The stream", "Follow every message")
         assert (await olga.assign("T-1")).status_code == 201
 
@@ -84,6 +84,59 @@ async def test_a_parked_turn_is_seen_by_the_lead_and_released_by_the_operator(wi
         assert {of_task(entry) for entry in entries} == {"T-1"}
 
 
+async def test_the_agent_at_the_planner_proposes_two_tasks_and_finishes(with_agent: Deployment) -> None:
+    """The planner's agent reads the project's components through the
+    knowledge tools, proposes a task about each of two of them with a key
+    that it mints, and finishes.  The lead accepts one and assigns it, and
+    the worker's agent patches it.  What both agents did is read over HTTP
+    by the lead and by the reviewer."""
+    with_agent.makeup(SMALL, "small", "Small")
+    async with signed_in(with_agent, "olga", "Plan/lead") as planning, signed_in(with_agent, "olga", "Work/lead") as olga, signed_in(with_agent, "rita") as rita:
+        assert (await planning.ask("PL-1", "small", "Make the board and the stream plain")).status_code == 201
+        proposals = await planning.proposals("PL-1", 2)
+        assert sorted((one["keys"]["taskId"], one["in"]["componentId"], one["in"]["title"]) for one in proposals) == [
+            ("PL-1.agent1", "small:board", "Mend The board"),
+            ("PL-1.agent2", "small:stream", "Mend The stream"),
+        ]
+        plan = {"role": "Plan/planner", "keys": json.dumps({"planId": "PL-1"})}
+
+        async def three() -> list[Json] | None:
+            answer = await planning.client.get("/trajectories", params=plan)
+            assert answer.status_code == 200, answer.text
+            runs: list[Json] = answer.json()
+            return runs if len(runs) == 3 and all(run["ended"] is not None for run in runs) else None
+
+        runs = await until(three, "the planner's three runs")
+        assert [run["events"][-1]["event"]["result"]["message"] for run in runs] == ["Propose", "Propose", "Finish"]
+        for run in runs:
+            calls = [one["event"] for one in run["events"] if one["event"]["type"] == "TOOL_CALL_START"]
+            assert [call["toolCallName"] for call in calls] == ["knowledge_neighbours"]
+
+        assert (await planning.answer("PL-1", "PL-1.agent1", "Accept", {"acceptedBy": "olga"})).status_code == 201
+        assert (await planning.answer("PL-1", "PL-1.agent2", "Decline", {"why": "Later"})).status_code == 201
+
+        async def made() -> Json | None:
+            answer = await olga.client.get("/entities/Task/PL-1.agent1")
+            found: Json | None = answer.json() if answer.status_code == 200 else None
+            return found
+
+        await until(made, "the accepted task")
+        assert (await olga.assign("PL-1.agent1")).status_code == 201
+        turn = await until(lambda: rita.turn("PL-1.agent1"), "rita's turn after the agent's patch")
+        [patch] = {template["in"]["patch1"] for template in turn["templates"]}
+        assert patch.startswith("In The board: ")
+
+        # The lead, in either of her roles, and the reviewer read the runs of both turns.
+        work = {"role": "Work/worker", "keys": json.dumps({"taskId": "PL-1.agent1"})}
+        for person in (planning, olga, rita):
+            for asked, count in ((plan, 3), (work, 1)):
+                answer = await person.client.get("/trajectories", params=asked)
+                assert answer.status_code == 200, (person.role, answer.text)
+                assert len(answer.json()) == count, person.role
+        [worked] = (await rita.client.get("/trajectories", params=work)).json()
+        assert worked["events"][-1]["event"]["result"]["message"] == "Patch1"
+
+
 def test_the_agent_s_deployment_is_planned() -> None:
     """``plan`` of the root with ``agent.yml`` and the example of a
     machine's model patch: the agent at the worker, the function not, and
@@ -98,6 +151,7 @@ def test_the_agent_s_deployment_is_planned() -> None:
     assert done.returncode == 0, done.stderr
     lines = done.stdout.splitlines()
     assert "worker-agent: AgentRole, needs Runtime, Toolsets, provides nothing" in lines
+    assert "planner-agent: AgentRole, needs Runtime, Toolsets, provides nothing" in lines
     assert "knowledge-tools: KnowledgeToolsFor, needs KnowledgeService, Toolsets, provides nothing" in lines
     assert "trajectory: TrajectoryFile, needs Runtime, provides Recorder" in lines
-    assert not any(line.startswith("worker:") for line in lines)
+    assert not any(line.startswith(("worker:", "planner:")) for line in lines)

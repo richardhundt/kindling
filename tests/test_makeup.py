@@ -63,7 +63,7 @@ async def test_the_import_twice_is_the_same(deployment: Deployment, tmp_path: Pa
 async def test_the_lead_may_not_import(deployment: Deployment) -> None:
     """The makeup is written as a principal whose role may write it: the
     lead's may not."""
-    async with signed_in(deployment, "olga") as olga:
+    async with signed_in(deployment, "olga", "Work/lead") as olga:
         answer = await olga.client.post("/batch", json=[{"op": "put", "type": "Component", "properties": {"component_id": "x:y", "name": "Y"}}])
         assert answer.status_code == 403 and answer.json()["error"] == "Refused"
 

@@ -160,6 +160,7 @@ async def deployment(tmp_path: Path) -> AsyncIterator[Deployment]:
 
 SCRIPTED = """\
 - {id: worker-agent, name: "scripted:ScriptedWorker", config: {model: {name: scripted}}}
+- {id: planner-agent, name: "scripted:ScriptedPlanner", config: {model: {name: scripted}}}
 - {id: runtime, config: {retry: {attempts: 2, delay: 0.1}}}
 """
 """The tests' patch over ``agent.yml``: the script's model in place of an

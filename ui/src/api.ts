@@ -54,6 +54,25 @@ export interface Parked {
   attempts: number;
 }
 
+/** One event of AG-UI as the trajectory keeps it (docs/trajectory.md). */
+export interface Kept {
+  place: number;
+  run: number;
+  at: number;
+  turn: { protocol: string; role: string; keys: Json };
+  event: Json & { type: string };
+}
+
+/** One ask of a turn of an agent, with its events in order. */
+export interface Run {
+  run: number;
+  turn: { protocol: string; role: string; keys: Json };
+  began: number;
+  ended: number | null;
+  outcome: Json | null;
+  events: Kept[];
+}
+
 export interface Consumer {
   name: string;
   offset: number;
@@ -96,7 +115,10 @@ function query(parameters: Record<string, string>): string {
 }
 
 export const api = {
-  signIn: (username: string, key: string) => call<Me>("POST", "/session", undefined, new URLSearchParams({ username, password: key })),
+  /** A session is for one role: a person with several names the one
+   * (docs/server.md, "Known limits"). */
+  signIn: (username: string, key: string, role: string) =>
+    call<Me>("POST", "/session", undefined, new URLSearchParams({ username, password: key, ...(role === "" ? {} : { scope: role }) })),
   signOut: () => call<void>("DELETE", "/session"),
   me: () => call<Me>("GET", "/me"),
 
@@ -109,6 +131,8 @@ export const api = {
   turns: () => call<Turn[]>("GET", "/turns" + query({ limit: "100" })),
   opening: () => call<Turn>("GET", "/opening"),
   send: (template: Template, values: Json) => call<Json>("POST", "/messages", { transaction: fill(template, values) }),
+
+  trajectories: (role: string, keys: Json) => call<Run[]>("GET", "/trajectories" + query({ role, keys: JSON.stringify(keys) })),
 
   parked: () => call<Parked[]>("GET", "/parked"),
   release: (role: string, keys: Json) => call<void>("POST", "/parked/release", { role, keys }),
