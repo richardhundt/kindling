@@ -6,12 +6,13 @@
 import { LitElement, css, html, nothing, type TemplateResult } from "lit";
 import { customElement, state } from "lit/decorators.js";
 
-import { api, Refused, type Consumer, type Entity, type Me, type Parked, type Template, type Turn } from "./api";
+import { api, Refused, routeGone, type Consumer, type Entity, type Me, type Parked, type Template, type Turn } from "./api";
 import { Board, type State, type Task } from "./board";
 import { Live, type Event as Heard } from "./live";
 import { Makeup, sections, type Component, type Document, type Section } from "./makeup";
 import { PLAN_LEAD } from "./plans";
 import { Story } from "./story";
+import "./parts";
 import "./plans";
 import "./trajectory";
 
@@ -60,6 +61,11 @@ export class KindlingApp extends LitElement {
   @state() parked: Parked[] = [];
   @state() consumers: Consumer[] = [];
   @state() said = "";
+  /** Whether the stream of the log is open, as far as the page knows. */
+  @state() following = true;
+  /** Whether the routes of the runtime were gone at the last read: the
+   * runtime is failed or being mounted again. */
+  @state() runtimeAway = false;
   @state() draft = { fix: "", project: "", after: "" };
 
   private live?: Live;
@@ -167,9 +173,23 @@ export class KindlingApp extends LitElement {
 
   private async signedIn(): Promise<void> {
     this.story = new Story();
-    this.live = new Live((event) => this.hear(event));
-    this.live.start();
+    this.live = new Live(
+      (event) => this.hear(event),
+      () => {
+        this.following = false;
+        void this.readAll();
+      },
+    );
+    this.follow();
     await this.readAll();
+  }
+
+  /** Open the stream of the log, again after the browser gave it up. */
+  // friction 022
+  private follow(): void {
+    this.following = true;
+    this.live?.start();
+    void this.readAll();
   }
 
   /** An entry of the stream: it is part of what happened to its task now,
@@ -207,9 +227,18 @@ export class KindlingApp extends LitElement {
     if (this.project === "" && this.projects.length > 0) this.project = this.projects[0].id;
     if (this.project !== "" && this.makeup?.project !== this.project) this.makeup = await Makeup.read(this.project);
     this.board = this.project === "" ? null : await Board.read(this.project);
-    if (role === LEAD || role === REVIEWER || role === PLAN_LEAD) this.turns = await api.turns();
-    if (role === LEAD || role === PLAN_LEAD) this.opening = (await api.opening()).templates[0] ?? null;
-    if (role === OPERATOR) [this.parked, this.consumers] = await Promise.all([api.parked(), api.consumers()]);
+    try {
+      if (role === LEAD || role === REVIEWER || role === PLAN_LEAD) this.turns = await api.turns();
+      if (role === LEAD || role === PLAN_LEAD) this.opening = (await api.opening()).templates[0] ?? null;
+      if (role === OPERATOR) [this.parked, this.consumers] = await Promise.all([api.parked(), api.consumers()]);
+      this.runtimeAway = false;
+    } catch (error) {
+      // friction 019: while the runtime is failed, its routes are not there, and the board still is.
+      if (!routeGone(error)) throw error;
+      this.runtimeAway = true;
+      this.turns = [];
+      this.opening = null;
+    }
   }
 
   /** The sections of a document, read when it is first opened. */
@@ -329,7 +358,16 @@ export class KindlingApp extends LitElement {
           <wa-button size="small" appearance="outlined" @click=${() => this.signOut()}>Sign out</wa-button>
         </div>
       </header>
-      ${this.said ? html`<wa-callout variant="danger">${this.said}</wa-callout>` : nothing} ${this.renderProjects()}
+      ${this.said ? html`<wa-callout variant="danger">${this.said}</wa-callout>` : nothing}
+      ${this.runtimeAway
+        ? html`<wa-callout variant="warning">The runtime of the protocols is not there now: no turn can be read or sent, and what was assigned waits. The board is as the knowledge base has it.</wa-callout>`
+        : nothing}
+      ${this.following
+        ? nothing
+        : html`<wa-callout variant="warning"
+            >The stream of the log has stopped, so the page does not follow what happens. <wa-button size="small" @click=${() => this.follow()}>Follow again</wa-button></wa-callout
+          >`}
+      ${this.renderProjects()}
       ${this.me.role === OPERATOR ? this.renderOperator() : nothing}
       <div class="row">
         <wa-button size="small" appearance=${this.view === "board" ? "accent" : "outlined"} @click=${() => (this.view = "board")}>Board</wa-button>
@@ -540,6 +578,8 @@ export class KindlingApp extends LitElement {
   private renderOperator(): TemplateResult {
     return html`
       <h2>Operator</h2>
+      <h3>The parts of the deployment</h3>
+      <kindling-parts></kindling-parts>
       <div class="columns">
         <div class="stack">
           <h3>Parked turns</h3>

@@ -80,6 +80,37 @@ export interface Consumer {
   set_aside: { offset: number; error: string; why: string }[];
 }
 
+/** What a failed part of the deployment failed with: no traceback. */
+export interface PartError {
+  error: string;
+  why: string;
+}
+
+/** One part of the deployment, as Kindling's own plugin lists it (GET /parts). */
+export interface Part {
+  id: string;
+  kind: string;
+  state: "pending" | "active" | "failed";
+  waits: string[];
+  error: PartError | null;
+}
+
+export interface Parts {
+  /** The number of the next change: the stream starts there. */
+  at: number;
+  parts: Part[];
+}
+
+/** One change of a part, as the kernel told it (GET /parts/events). */
+export interface Change {
+  number: number;
+  event: "changed" | "removed" | "failed";
+  id: string;
+  state: string | null;
+  error: PartError | null;
+  task: boolean | null;
+}
+
 /** What Tinderbox refused: its status, the name of its error and what it said. */
 export class Refused extends Error {
   constructor(
@@ -138,7 +169,18 @@ export const api = {
   release: (role: string, keys: Json) => call<void>("POST", "/parked/release", { role, keys }),
   consumers: () => call<Consumer[]>("GET", "/consumers"),
   retry: (name: string) => call<Json>("POST", `/consumers/${encodeURIComponent(name)}/retry`),
+
+  parts: () => call<Parts>("GET", "/parts"),
 };
+
+/** Whether *error* is the answer to a route that is not there now: the
+ * plugin that adds it is not mounted, as the routes of the runtime are not
+ * while the runtime is failed.  FastAPI's own 404 has no name of an error,
+ * where a route's 404 names one (NotThere, NotFound). */
+// friction 022
+export function routeGone(error: unknown): boolean {
+  return error instanceof Refused && error.status === 404 && error.why === JSON.stringify("Not Found");
+}
 
 /** A template filled with what its role supplies: `in` is left out and
  * `out` has each value of `supply` (docs/runtime.md, beside POST /messages). */

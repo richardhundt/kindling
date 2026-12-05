@@ -17,13 +17,26 @@ export class Live {
   /** *heard* is called with each entry of the stream, from the earliest:
    * a page that is loaded again has no last id, so it reads the log from
    * its start to show what happened to each task.  The browser sends the
-   * last id itself when it connects again. */
-  constructor(private readonly heard: (event: Event) => void) {}
+   * last id itself when it connects again.  *stopped* is called when the
+   * browser has given the stream up. */
+  constructor(
+    private readonly heard: (event: Event) => void,
+    private readonly stopped: () => void,
+  ) {}
 
   start(): void {
+    this.events?.close();
     // friction 012
-    this.events = new EventSource(API + "/events?from=earliest", { withCredentials: true });
-    this.events.onmessage = (message: MessageEvent<string>) => this.heard(JSON.parse(message.data) as Event);
+    const events = new EventSource(API + "/events?from=earliest", { withCredentials: true });
+    events.onmessage = (message: MessageEvent<string>) => this.heard(JSON.parse(message.data) as Event);
+    // friction 022: the stream goes with the runtime.  A stream that ends is
+    // opened again by the browser, but one that finds the route gone (404,
+    // while the runtime is failed) is given up for good.  The page says so,
+    // and the person follows again by hand.
+    events.onerror = () => {
+      if (events.readyState === EventSource.CLOSED) this.stopped();
+    };
+    this.events = events;
   }
 
   stop(): void {

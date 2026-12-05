@@ -60,7 +60,9 @@ done
 # The operator puts a project's makeup into the knowledge base (python -m
 # kindling.makeup), reads the board, and operates the deployment: every
 # entry of the log, the parked turns, and the consumers of the log.
-for scope in Project:read Project:write Component:read Component:write Document:read Document:write Section:read Section:write Task:read runtime.log:read runtime.parked:read runtime.parked:write runtime.consumers:read runtime.consumers:write trajectory.events:read; do
+# kindling.parts:read is Kindling's own noun: the parts of the deployment and
+# their changes (src/kindling/parts.py).
+for scope in Project:read Project:write Component:read Component:write Document:read Document:write Section:read Section:write Task:read runtime.log:read runtime.parked:read runtime.parked:write runtime.consumers:read runtime.consumers:write trajectory.events:read kindling.parts:read; do
   service grant "$kb" operator "$scope"
 done
 

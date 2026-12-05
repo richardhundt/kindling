@@ -53,3 +53,21 @@ class Worker:
 
 worker = Worker()
 """The instance that the deployment names."""
+
+
+class WorkerBroken(RuntimeError):
+    """What the broken worker raises on every turn.  The retry policy of
+    the runtime does not name it as a failed turn, so it is a fault of the
+    program (``docs/host.md``, DISP-13)."""
+
+
+class Broken(Worker):
+    """A worker that raises on every turn: what the tests put at
+    ``Work/worker`` to see a part fail, be restarted, and be given up."""
+
+    def __call__(self, turn: Turn) -> Any:
+        raise WorkerBroken(f"the worker is broken: it cannot answer the turn of {turn['role']}")
+
+
+broken = Broken()
+"""The broken instance that a test's deployment names."""

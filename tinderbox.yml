@@ -129,3 +129,24 @@
   config:
     host: 127.0.0.1
     port: 8765
+
+# Kindling's own plugin: the parts of this deployment with their states,
+# and a stream of their changes, for who holds kindling.parts:read, which
+# setup.sh grants to the operator: GET /parts, GET /parts/events.
+- id: parts
+  name: kindling.parts:Parts
+
+# A part that fails while the deployment runs is restarted: at most three
+# times within a minute, after 1, 2 and 4 seconds.  Then it is left failed
+# and the rest runs on, so the operator's page still answers.  A function
+# at a role that raises an error which the retry policy does not name
+# fails its own part and no other: the runtime runs on, and the turn is
+# asked when the role has a filler again.  To have a part that was left
+# failed mounted again, correct its entry and send the process SIGHUP: a
+# part is mounted again only when its own entry changed.
+- id: supervisor
+  name: supervisor
+  config:
+    restarts: 3
+    within: 60
+    give_up: leave
