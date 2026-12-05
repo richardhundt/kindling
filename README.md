@@ -2,7 +2,7 @@
 
 A software factory built on [Tinderbox](../../README.md): tasks as a dependency graph, taken from assignment to an outcome by protocols, with agents, functions and people at the roles.
 
-**Since iteration 4 was built, the same day:** Tinderbox's runtime takes a filler at any time, and a filler's fault is its own part's. So a broken worker now fails the part `worker` alone, the supervisor restarts that part alone, and the operator corrects the worker's entry and nothing else. Claude changed `tests/test_parts.py` and this file to say so; what the status below says of `runtime` is how it was when the builder ran it.
+**Since iteration 4 was built, the same day:** Tinderbox's runtime takes an actor at any time, and an actor's fault is its own part's. So a broken worker now fails the part `worker` alone, the supervisor restarts that part alone, and the operator corrects the worker's entry and nothing else. Claude changed `tests/test_parts.py` and this file to say so; what the status below says of `runtime` is how it was when the builder ran it.
 
 **Status, 2026-12-05, iteration 4:** built by Claude on iteration 3 ([docs/iteration-4.md](docs/iteration-4.md)): Kindling's first plugin, `kindling.parts:Parts`, lists each part of the deployment with its class and its state, and a failed part's error, and streams each change, to the operator alone (`kindling.parts:read`); a `supervisor` entry restarts a failed part three times within a minute and then leaves it failed; the operator's page shows the parts and follows their changes. The five questions of the iteration were answered first, by the documents and by a hand run of the root file: a deployment's plugin guards its routes with a scope of its own; a broken function at a role fails the part `runtime`, not its own, and seven parts go down and come back with it (friction 019); the turn waits and is asked again, and is not parked; the routes of `Parts` stay, and the lead's reach the runtime that is mounted now; her session holds, and her page's stream of the log does not come back by itself (022). A correction of the worker's entry alone does not bring back the runtime that was given up: the operator changes the runtime's entry too (020). `tests/test_parts.py` runs steps 2 to 4 in one process. Seen in a browser by the builder, as the operator, with a hand run of the broken worker: the parts, the four failures and three restarts as they came, `runtime` failed with `WorkerBroken`, and after `SIGHUP` each part active again with no reload; the page's stream of the log stopped and came back on "Follow again". Not seen in a browser: the lead's page while the runtime is failed, two people at once. The builder asked no model. What was awkward is in [docs/friction/](docs/friction/README.md), 019 to 022. Richard has not reviewed it.
 
@@ -56,7 +56,7 @@ To start again from nothing, stop the deployment and delete `apps/kindling/.data
 
 As `operator`, the page shows each part of the deployment with its class and its state, a failed part with its error, and each change as it comes (`GET /parts`, `GET /parts/events`, for who holds `kindling.parts:read`). A part that fails is restarted by the `supervisor` entry after 1, 2 and 4 seconds, and at its fourth failure within a minute it is left failed while the rest runs on.
 
-A function at a role that raises an error which the retry policy does not name fails its own part, `worker` or `planner`, and no other. The runtime runs on: the board answers, `GET /turns` answers, a page's stream of the log stays open, and what was assigned waits. Nothing is parked for it, and the turn is asked when the role has a filler again. Until Tinderbox changed on 2026-12-05 the part that failed was `runtime`, and seven parts went down with it (friction 019).
+A function at a role that raises an error which the retry policy does not name fails its own part, `worker` or `planner`, and no other. The runtime runs on: the board answers, `GET /turns` answers, a page's stream of the log stays open, and what was assigned waits. Nothing is parked for it, and the turn is asked when the role has an actor again. Until Tinderbox changed on 2026-12-05 the part that failed was `runtime`, and seven parts went down with it (friction 019).
 
 To change the deployment while it runs, edit the file, or a patch given by name, and send the process a hangup:
 
@@ -141,7 +141,7 @@ Each protocol document is made from its charter by Tinderbox's command, and chec
 
 | Question | If yes |
 |---|---|
-| Does it decide a turn of a role? | A filler plugin. A person or another system decides from outside, with a token. |
+| Does it decide a turn of a role? | An actor plugin. A person or another system decides from outside, with a token. |
 | Does it keep something durable in step with the log? | A consumer plugin, so an operator sees its place and can retry and rewind it. |
 | Does it give an agent something to call? | A tools plugin. What is called may run outside, as a sandboxed shell does. |
 | Does it read or watch the parts of the deployment? | A plugin in the same group, through `ctx.home` and the kernel's events, as `kindling.parts:Parts` does. It needs nothing of what it watches, so it stays when they go. |

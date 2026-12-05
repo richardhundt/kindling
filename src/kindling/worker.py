@@ -20,7 +20,7 @@ from tinderbox.host import Turn
 
 
 class Worker:
-    """A filler of ``Work/worker``.  One step for each thing that a
+    """An actor of ``Work/worker``.  One step for each thing that a
     subclass might change: which template it answers, and what it says."""
 
     PATCHES = ("Patch1", "Patch2", "Patch3")

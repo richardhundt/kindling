@@ -5,7 +5,7 @@ is built on ``Plan`` (docs/iteration-3.md, "Find out first").
    (docs/host.md, DISP-6).
 2. An agent mints the key of a round, ``taskId``: the agent harness holds
    its answer to the schema that flint-lang publishes for the message, and
-   a minted key is a value that the sender supplies (docs/fillers.md,
+   a minted key is a value that the sender supplies (docs/actors.md,
    AGENT-5; flint-lang's specification, 9.6, the notes of TPL-3).
 3. ``Finish`` ends the proposing: ``summary`` has the plan as its home, and
    ``Propose`` adorns it ``nil`` (flint-lang's specification, 9.3 "value
@@ -28,7 +28,7 @@ from flint.engine import Engine
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from tinderbox.fillers import AgentFiller
+from tinderbox.actors import AgentActor
 from tinderbox.host import Dispatcher, Host, MemoryState, Submitted, Turn
 from tinderbox.log import SqliteLog
 from tinderbox.runtime import protocol_of
@@ -119,7 +119,7 @@ def minting(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
 async def test_an_agent_mints_the_key_of_a_round(tmp_path: Path) -> None:
     log, host = asked(tmp_path)
     # 2. The agent harness at the planner: its answer has a taskId that it made, and the engine takes it.
-    planner = AgentFiller(PLAN, FunctionModel(minting), brief="You plan.")
+    planner = AgentActor(PLAN, FunctionModel(minting), brief="You plan.")
     [turn] = host.turns(PLAN.content_hash, "planner")
     transaction = await planner(turn)
     assert transaction["out"]["taskId"] == "minted-by-the-agent"

@@ -5,7 +5,7 @@ The second test is iteration 4's story: a broken worker fails its own part,
 it up, the lead still reads the board and follows the log, and her task
 waits; the operator corrects the deployment file and sends ``SIGHUP``, the
 worker is active again, and the task reaches its outcome, in one process
-from start to end.  Before Tinderbox took a filler at any time, the part
+from start to end.  Before Tinderbox took an actor at any time, the part
 that failed was ``runtime`` (friction 019 and 020)."""
 
 from __future__ import annotations

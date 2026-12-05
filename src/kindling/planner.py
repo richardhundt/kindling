@@ -22,7 +22,7 @@ from tinderbox.host import Turn
 
 
 class Planner:
-    """A filler of ``Plan/planner``.  One step for each thing that a
+    """An actor of ``Plan/planner``.  One step for each thing that a
     subclass might change: which components the goal names, which of them
     are proposed already, and what a proposal says."""
 
