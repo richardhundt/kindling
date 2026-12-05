@@ -4,8 +4,9 @@ branch of its own, under a directory of the deployment's.
     <directory>/tasks/<task>.json     what the workspace is: its project, repository, branch, base
     <directory>/trees/<task>/         the worktree itself
 
-The plugin ``kindling.workspaces`` makes a workspace and ends it; the MCP
-server ``kindling.shell`` reads and writes in it.  Both read the layout
+The workshop, ``kindling.workshop``, makes a workspace, commits in it,
+merges it and ends it, each in a turn of the role ``Work/workshop``; the
+MCP server ``kindling.shell`` reads and writes in it.  Both read the layout
 through ``Directory``, and run git through ``Git``, which always names its
 repository (``git -C``) and reads no configuration file of the machine's.
 """
@@ -44,6 +45,22 @@ class NoWorkspace(WorkspaceError):
     """The task has no workspace: it was not made, or it has ended."""
 
 
+class NoRepository(WorkspaceError):
+    """The task's project has no repository in the settings."""
+
+
+class NotOnBranch(WorkspaceError):
+    """The project's repository has another branch checked out than the one that a take merges into."""
+
+
+class NotOfTheBranch(WorkspaceError):
+    """A commit that is no commit of the task's branch."""
+
+
+class MergeRefused(WorkspaceError):
+    """git did not merge the taken commit: a conflict, or a working tree that is in the way."""
+
+
 class Git:
     """git in one repository or worktree, with no configuration of the
     machine's (``GIT_CONFIG_GLOBAL``, ``GIT_CONFIG_NOSYSTEM``) and no
@@ -76,9 +93,24 @@ class Git:
         self.run("-c", f"user.name={name}", "-c", f"user.email={mail}", "commit", "--no-verify", "-q", "-m", message)
         return True
 
-    def merge(self, branch: str, message: str) -> None:
+    def merge(self, commit: str, message: str) -> None:
         name, mail = AUTHOR
-        self.run("-c", f"user.name={name}", "-c", f"user.email={mail}", "merge", "--no-ff", "--no-verify", "-q", "-m", message, branch)
+        self.run("-c", f"user.name={name}", "-c", f"user.email={mail}", "merge", "--no-ff", "--no-verify", "-q", "-m", message, commit)
+
+    def head(self, name: str = "HEAD") -> str:
+        """The id of the commit that *name* names."""
+        return self.out("rev-parse", "--verify", f"{name}^{{commit}}").strip()
+
+    def holds(self, commit: str, name: str) -> bool:
+        """Whether *commit* is a commit and is *name* or before it."""
+        known = self.run("rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}", check=False).returncode == 0
+        return known and self.run("merge-base", "--is-ancestor", commit, name, check=False).returncode == 0
+
+    def reset(self) -> None:
+        """Put the worktree back to its last commit: what was changed is
+        undone, and what is not committed, ignored files too, is removed."""
+        self.run("reset", "-q", "--hard", "HEAD")
+        self.run("clean", "-q", "-f", "-d", "-x")
 
 
 @dataclass(frozen=True)

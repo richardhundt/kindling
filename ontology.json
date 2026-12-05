@@ -27,6 +27,7 @@
                     {"name": "patch1"}, {"name": "fix1"},
                     {"name": "patch2"}, {"name": "fix2"},
                     {"name": "patch3"}, {"name": "fix3"},
+                    {"name": "merge"}, {"name": "reason"},
                     {"name": "outcome", "type": "Outcome"}]}
   ],
   "relationships": [
@@ -38,8 +39,8 @@
     {"type": "section_of", "source": "Section", "target": "Document"}
   ],
   "enumerations": {
-    "Outcome": [{"value": "done", "description": "The reviewer took a patch."},
-                {"value": "not_done", "description": "Three patches were sent back."}],
+    "Outcome": [{"value": "done", "description": "The reviewer took a patch, and the workshop merged it."},
+                {"value": "not_done", "description": "The workspace could not be made, the taken patch could not be merged, or three patches were sent back."}],
     "DocumentKind": [{"value": "document", "description": "A document of the project: what a part is and the rules it keeps."},
                      {"value": "decision", "description": "A decision record: what was decided, and why."}]
   }

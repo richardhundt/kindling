@@ -57,11 +57,6 @@ done
 for scope in Task:read Task:write Project:read Component:read knowledge.marks:read knowledge.marks:write; do
   service grant "$kb" bridge "$scope"
 done
-# The workspaces, Kindling's plugin of agent.yml, read which project an
-# assigned task is of, to find the project's repository.
-for scope in Task:read Project:read; do
-  service grant "$kb" workspaces "$scope"
-done
 # The operator puts a project's makeup into the knowledge base (python -m
 # kindling.makeup), reads the board, and operates the deployment: every
 # entry of the log, the parked turns, and the consumers of the log.

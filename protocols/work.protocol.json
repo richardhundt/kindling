@@ -9,38 +9,83 @@
         "out": [
           "assignedBy",
           "brief",
+          "projectId",
           "taskId",
           "title"
         ],
-        "receiver": "worker",
+        "receiver": "workshop",
         "sender": "lead"
       },
       {
         "in": [
+          "commit3",
           "patch3",
           "taskId"
         ],
         "name": "Drop",
+        "nil": [
+          "taken"
+        ],
+        "out": [
+          "fix3"
+        ],
+        "receiver": "workshop",
+        "sender": "reviewer"
+      },
+      {
+        "in": [
+          "fix3",
+          "taskId"
+        ],
+        "name": "Dropped",
         "nil": [],
         "out": [
-          "fix3",
           "outcome"
         ],
         "receiver": "lead",
-        "sender": "reviewer"
+        "sender": "workshop"
+      },
+      {
+        "in": [
+          "taken",
+          "taskId"
+        ],
+        "name": "MergeFailed",
+        "nil": [],
+        "out": [
+          "outcome",
+          "reason"
+        ],
+        "receiver": "lead",
+        "sender": "workshop"
+      },
+      {
+        "in": [
+          "taken",
+          "taskId"
+        ],
+        "name": "Merged",
+        "nil": [],
+        "out": [
+          "merge",
+          "outcome"
+        ],
+        "receiver": "lead",
+        "sender": "workshop"
       },
       {
         "in": [
           "brief",
           "taskId",
-          "title"
+          "title",
+          "workspace"
         ],
         "name": "Patch1",
         "nil": [],
         "out": [
           "patch1"
         ],
-        "receiver": "reviewer",
+        "receiver": "workshop",
         "sender": "worker"
       },
       {
@@ -48,14 +93,15 @@
           "brief",
           "fix1",
           "taskId",
-          "title"
+          "title",
+          "workspace"
         ],
         "name": "Patch2",
         "nil": [],
         "out": [
           "patch2"
         ],
-        "receiver": "reviewer",
+        "receiver": "workshop",
         "sender": "worker"
       },
       {
@@ -63,24 +109,42 @@
           "brief",
           "fix2",
           "taskId",
-          "title"
+          "title",
+          "workspace"
         ],
         "name": "Patch3",
         "nil": [],
         "out": [
           "patch3"
         ],
-        "receiver": "reviewer",
+        "receiver": "workshop",
         "sender": "worker"
       },
       {
         "in": [
+          "brief",
+          "taskId",
+          "title"
+        ],
+        "name": "Ready",
+        "nil": [
+          "reason"
+        ],
+        "out": [
+          "workspace"
+        ],
+        "receiver": "worker",
+        "sender": "workshop"
+      },
+      {
+        "in": [
+          "commit1",
           "patch1",
           "taskId"
         ],
         "name": "Return1",
         "nil": [
-          "outcome"
+          "taken"
         ],
         "out": [
           "fix1"
@@ -90,12 +154,13 @@
       },
       {
         "in": [
+          "commit2",
           "patch2",
           "taskId"
         ],
         "name": "Return2",
         "nil": [
-          "outcome"
+          "taken"
         ],
         "out": [
           "fix2"
@@ -105,6 +170,48 @@
       },
       {
         "in": [
+          "brief",
+          "patch1",
+          "taskId",
+          "title"
+        ],
+        "name": "Sealed1",
+        "nil": [],
+        "out": [
+          "commit1"
+        ],
+        "receiver": "reviewer",
+        "sender": "workshop"
+      },
+      {
+        "in": [
+          "patch2",
+          "taskId"
+        ],
+        "name": "Sealed2",
+        "nil": [],
+        "out": [
+          "commit2"
+        ],
+        "receiver": "reviewer",
+        "sender": "workshop"
+      },
+      {
+        "in": [
+          "patch3",
+          "taskId"
+        ],
+        "name": "Sealed3",
+        "nil": [],
+        "out": [
+          "commit3"
+        ],
+        "receiver": "reviewer",
+        "sender": "workshop"
+      },
+      {
+        "in": [
+          "commit1",
           "patch1",
           "taskId"
         ],
@@ -113,13 +220,14 @@
           "fix1"
         ],
         "out": [
-          "outcome"
+          "taken"
         ],
-        "receiver": "lead",
+        "receiver": "workshop",
         "sender": "reviewer"
       },
       {
         "in": [
+          "commit2",
           "patch2",
           "taskId"
         ],
@@ -128,13 +236,14 @@
           "fix2"
         ],
         "out": [
-          "outcome"
+          "taken"
         ],
-        "receiver": "lead",
+        "receiver": "workshop",
         "sender": "reviewer"
       },
       {
         "in": [
+          "commit3",
           "patch3",
           "taskId"
         ],
@@ -143,10 +252,26 @@
           "fix3"
         ],
         "out": [
-          "outcome"
+          "taken"
+        ],
+        "receiver": "workshop",
+        "sender": "reviewer"
+      },
+      {
+        "in": [
+          "projectId",
+          "taskId"
+        ],
+        "name": "Unavailable",
+        "nil": [
+          "workspace"
+        ],
+        "out": [
+          "outcome",
+          "reason"
         ],
         "receiver": "lead",
-        "sender": "reviewer"
+        "sender": "workshop"
       }
     ],
     "name": "Work",
@@ -164,6 +289,36 @@
         "is": "out",
         "key": false,
         "name": "brief",
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "commit1",
+        "private": true,
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "commit2",
+        "private": true,
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "commit3",
+        "private": true,
         "type": {
           "name": "String",
           "type": "scalar"
@@ -202,6 +357,16 @@
       {
         "is": "out",
         "key": false,
+        "name": "merge",
+        "private": true,
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
         "name": "outcome",
         "type": {
           "type": "enum",
@@ -215,6 +380,7 @@
         "is": "out",
         "key": false,
         "name": "patch1",
+        "private": true,
         "type": {
           "name": "String",
           "type": "scalar"
@@ -242,6 +408,35 @@
       },
       {
         "is": "out",
+        "key": false,
+        "name": "projectId",
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "reason",
+        "private": true,
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "taken",
+        "private": true,
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
         "key": true,
         "name": "taskId",
         "type": {
@@ -257,9 +452,23 @@
           "name": "String",
           "type": "scalar"
         }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "workspace",
+        "private": true,
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
       }
     ],
     "roleTypes": [
+      {
+        "extends": "Agent",
+        "name": "Service"
+      },
       {
         "extends": "Agent",
         "name": "User"
@@ -277,22 +486,34 @@
       {
         "name": "worker",
         "type": "Agent"
+      },
+      {
+        "name": "workshop",
+        "type": "Service"
       }
     ]
   },
   "head": {
-    "hash": "sha256:39175705e17d569e070dc2a5c9b90a8ac2c3b85466e976777f376b930419c33d",
+    "hash": "sha256:9712eca1d1e818a30f2529088880d412ad34df6963afc34ace9c1de72bb4bec8",
     "instructions": {
-      "Assign": "Assign a task that is ready to the worker.",
+      "Assign": "Assign a task that is ready, of a project, to the workshop.",
       "Drop": "Send the third patch back: the task ends as not done.",
-      "Patch1": "Report the first patch.",
+      "Dropped": "The third patch was sent back: the workspace is ended, and the task with it.",
+      "MergeFailed": "The taken commit cannot be merged, and why: the task ends as not done.",
+      "Merged": "The taken commit is merged into the project's branch: the task is done.",
+      "Patch1": "Report the first patch: what was changed in the workspace.",
       "Patch2": "Report the second patch.",
       "Patch3": "Report the third and last patch.",
+      "Ready": "The task's workspace is made: its reference is the task's branch.",
       "Return1": "Send the first patch back with what to fix.",
       "Return2": "Send the second patch back with what to fix.",
-      "Take1": "Take the first patch: the task is done.",
-      "Take2": "Take the second patch: the task is done.",
-      "Take3": "Take the third patch: the task is done."
+      "Sealed1": "The first patch, committed: the commit's id.",
+      "Sealed2": "The second patch, committed.",
+      "Sealed3": "The third patch, committed.",
+      "Take1": "Take the first commit, by its id.",
+      "Take2": "Take the second commit.",
+      "Take3": "Take the third commit.",
+      "Unavailable": "The task's workspace cannot be made, and why: the task ends as not done."
     },
     "verdicts": [
       {
@@ -303,7 +524,7 @@
           ],
           "verdict": "proved"
         },
-        "protocol": "sha256:39175705e17d569e070dc2a5c9b90a8ac2c3b85466e976777f376b930419c33d",
+        "protocol": "sha256:9712eca1d1e818a30f2529088880d412ad34df6963afc34ace9c1de72bb4bec8",
         "safe": {
           "by": [
             "transfer"

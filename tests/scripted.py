@@ -161,11 +161,25 @@ class ShellScript:
     ``write PATH: TEXT``, divided by ``; ``.  In each pass it first lists
     the workspace, then writes each file, then asks what changed.  While it
     decides it tries one write more, of ``closed.txt``, which the closed
-    tools do not run.  Its patch says what it found and what each write
-    gave, a refusal too."""
+    tools do not run.  Its patch says which workspace its record names,
+    what it found and what each write gave, a refusal too.
+
+    A brief that has ``fail once`` among its parts: the first ask of the
+    task writes as the brief says and then gives no message, so the turn
+    fails and is asked again; the second ask works as any other."""
+
+    FAIL = "fail once"
+
+    def __init__(self) -> None:
+        self.asks: dict[str, int] = {}
+        """How often each task's turn was begun, by the task's id."""
 
     def __call__(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         said = "\n".join(str(part.content) for message in messages for part in message.parts if isinstance(part, UserPromptPart))
+        task = TASK.search(said)
+        assert task is not None, "the turn names no taskId"
+        if len(messages) == 1 and info.model_request_parameters.output_object is None:
+            self.asks[task.group(1)] = self.asks.get(task.group(1), 0) + 1
         got: dict[str, str] = {}
         for message in messages:
             for part in message.parts:
@@ -178,9 +192,11 @@ class ShellScript:
         if info.model_request_parameters.output_object is None:
             call = self.next(writes, got)
             return ModelResponse(parts=[call] if call is not None else [TextPart("I have changed what the task asks.")])
+        if self.FAIL in (said_of(said, "brief") or "").split("; ") and self.asks[task.group(1)] == 1:
+            return ModelResponse(parts=[TextPart("I wrote the files, and I give no message this time.")])
         if "closed" not in got:
             return ModelResponse(parts=[ToolCallPart(CLOSED, {"path": "closed.txt", "text": "written while deciding"}, tool_call_id="closed")])
-        return self.decide(info, writes, got)
+        return self.decide(info, said_of(said, "workspace"), writes, got)
 
     def text(self, content: Any) -> str:
         """What a tool gave, as one text: a list as JSON, however the toolset handed it on."""
@@ -208,7 +224,7 @@ class ShellScript:
             return ToolCallPart(CHANGES, {}, tool_call_id="changes")
         return None
 
-    def decide(self, info: AgentInfo, writes: list[tuple[str, str]], got: dict[str, str]) -> ModelResponse:
+    def decide(self, info: AgentInfo, workspace: str | None, writes: list[tuple[str, str]], got: dict[str, str]) -> ModelResponse:
         held = info.model_request_parameters.output_object
         assert held is not None
         several = "result" in held.json_schema["properties"]
@@ -216,7 +232,7 @@ class ShellScript:
         message = next(name for name in offered if name.startswith("Patch"))
         properties = offered[message]["properties"]
         keys = {name: schema["const"] for name, schema in properties["keys"]["properties"].items()}
-        patch = "; ".join([f"found {got['list']}", *(got[f"write-{number}"] for number in range(len(writes)))])
+        patch = "; ".join([f"in {workspace}", f"found {got['list']}", *(got[f"write-{number}"] for number in range(len(writes)))])
         data = {"protocol": properties["protocol"]["const"], "message": message, "keys": keys, "out": {message.lower(): patch}}
         return ModelResponse(parts=[TextPart(json.dumps({"result": {"kind": message, "data": data}} if several else data))])
 

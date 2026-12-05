@@ -64,13 +64,13 @@ async def test_a_plan_is_proposed_answered_and_its_task_assigned(deployment: Dep
         assert [link["target"]["id"] for link in await olga.links(type="about", source_type="Task", source_id="PL-1.1")] == ["small:board"]
         assert (await olga.client.get("/entities/Task/PL-1.2")).status_code == 404
 
-        # 5. She assigns it, the worker patches, and the reviewer takes it.
+        # 5. She assigns it, the worker patches, and the reviewer takes it; the workshop merges it.
         assert (await olga.assign("PL-1.1")).status_code == 201
-        assert (await rita.review("PL-1.1", "Take1", {"outcome": "done"})).status_code == 201
+        assert (await rita.take("PL-1.1", "Take1")).status_code == 201
         assert await outcome(olga, "PL-1.1") == "done"
 
         # Her stream as the lead of Work has every entry, of both protocols.
-        every = ["Ask", "Propose", "Propose", "Finish", "Accept", "Decline", "Assign", "Patch1", "Take1"]
+        every = ["Ask", "Propose", "Propose", "Finish", "Accept", "Decline", "Assign", "Ready", "Patch1", "Sealed1", "Take1", "Merged"]
         assert sent(await olga.entries(2 * len(every))) == every
 
 

@@ -1,13 +1,15 @@
 # The repository of each project: a patch of this machine's own, given by
-# name after agent.yml.  Copy this file to repositories.yml, which git does
-# not keep, and name each project's repository by the project's id: a git
-# repository on this machine, and the branch that a taken patch is merged
-# into, which must be the branch that is checked out there.  The factory
-# makes a worktree and a branch kindling/<task> in it for each task, and
-# merges into it: give it a repository of its own, never the checkout that
-# Kindling runs from (the plugin refuses that one).
+# name, after agent.yml when that is given too.  Copy this file to
+# repositories.yml, which git does not keep, and name each project's
+# repository by the project's id: a git repository on this machine, and the
+# branch that a taken patch is merged into, which must be the branch that is
+# checked out there.  The workshop makes a worktree and a branch
+# kindling/<task> in it for each task, and merges into it: give it a
+# repository of its own, never the checkout that Kindling runs from (the
+# workshop refuses that one).  A project with no repository gets no
+# workspace: each of its tasks is Unavailable, and ends as not done.
 
-- id: workspaces
+- id: workshop
   config:
     repositories:
       small: {path: /ABSOLUTE/PATH/TO/A/REPOSITORY, branch: main}

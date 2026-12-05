@@ -13,6 +13,8 @@
 #
 # A project's repository is this machine's own too: copy
 # repositories.example.yml to repositories.yml and give it as a third patch.
+# The workshop of tinderbox.yml makes each task's workspace; the shell below
+# reads and writes in it.
 
 # The functions of tinderbox.yml stand down.  A patch that gave the entry
 # `worker` the name `agent` would keep the function's settings under the
@@ -31,16 +33,6 @@
   name: knowledge-tools
   config:
     roles: [Work/worker, Plan/planner]
-
-# A workspace for each task that is assigned: a git worktree of its project's
-# repository, on the branch kindling/<task>.  Made at Assign, committed at
-# each patch, merged into the project's branch at a take.  It follows the
-# log, as the bridge does, and an operator sees it under the consumers.
-# The repositories, by the project's id, are given by repositories.yml.
-- id: workspaces
-  name: kindling.workspaces:Workspaces
-  config:
-    directory: .data/workspaces
 
 # Kindling's MCP server, for the worker: list, read and write the files of
 # its task's workspace, and what changed.  No tool runs a command.  The
@@ -62,8 +54,9 @@
     brief: >-
       You are the worker of a software factory. A lead assigns you a task of a project, and a reviewer
       takes your patch or sends it back with what to fix. The task has a workspace, a copy of the
-      project's files on a branch of its own: you change its files with the shell tools, and you can
-      run no command. The reviewer reads what you changed; your message says what you did and why.
+      project's files on a branch of its own, which your record names: you change its files with the
+      shell tools, and you can run no command. Each patch that you report is committed, and the
+      reviewer reads what you changed; your message says what you did and why.
     instructions:
       Patch1: Report your first patch for the task.
       Patch2: Report your second patch, which fixes what the reviewer asked in fix1.

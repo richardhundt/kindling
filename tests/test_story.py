@@ -1,8 +1,10 @@
 """The story over HTTP, against the deployment with the function at the
 worker, as the page does it: the operator puts a project's makeup into the
 knowledge base, the lead reads it, plans a task about a component and
-assigns it, the worker patches, the reviewer takes or sends back, and the
-lead and the reviewer follow every message of the log."""
+assigns it to the workshop, which makes its workspace, the worker patches,
+the workshop commits each patch, the reviewer takes or sends back, the
+workshop merges a take, and the lead and the reviewer follow every message
+of the log."""
 
 from __future__ import annotations
 
@@ -48,7 +50,7 @@ async def test_the_story(deployment: Deployment) -> None:
         # 5. Rita sends it back once, then takes the second patch.
         answer = await rita.review("T-1", "Return1", {"fix1": "Show the state of each task"})
         assert answer.status_code == 201, answer.text
-        answer = await rita.review("T-1", "Take2", {"outcome": "done"})
+        answer = await rita.take("T-1", "Take2")
         assert answer.status_code == 201, answer.text
         assert await rita.turn("T-1") is None
         assert await outcome(olga, "T-1") == "done"
@@ -61,13 +63,13 @@ async def test_the_story(deployment: Deployment) -> None:
         assert (await olga.assign("T-2")).status_code == 201
         assert (await rita.review("T-2", "Return1", {"fix1": "No"})).status_code == 201
         assert (await rita.review("T-2", "Return2", {"fix2": "Still no"})).status_code == 201
-        assert (await rita.review("T-2", "Drop", {"fix3": "Not this way", "outcome": "not_done"})).status_code == 201
+        assert (await rita.review("T-2", "Drop", {"fix3": "Not this way"})).status_code == 201
         assert await outcome(olga, "T-2") == "not_done"
 
         # The lead's record has only what the protocol sends her; her stream has the rest.
         record = await olga.client.get("/record", params={"keys": json.dumps({"taskId": "T-2"})})
         assert record.status_code == 200, record.text
-        assert [message for cell in record.json()["cells"] for message in cell["messages"]] == ["Assign", "Drop"]
+        assert [message for cell in record.json()["cells"] for message in cell["messages"]] == ["Assign", "Dropped"]
 
         # The operator: nothing parked, and the bridge at the end of the log.
         parked = await oscar.client.get("/parked")
@@ -83,15 +85,16 @@ async def test_the_story(deployment: Deployment) -> None:
 
 async def test_the_lead_and_the_reviewer_follow_every_message(deployment: Deployment) -> None:
     """6. The stream of the lead and the stream of the reviewer each carry
-    every message of a task, and each its receipt: the patches and the
-    returns, which the protocol sends to neither of the two."""
+    every message of a task, and each its receipt: the workshop's, the
+    patches and the returns, which the protocol sends to neither of the
+    two or to one of them."""
     async with signed_in(deployment, "olga", "Work/lead") as olga, signed_in(deployment, "rita") as rita:
         await olga.client.put("/entities/Project/P-1", json={"project_id": "P-1", "name": "Kindling"})
         await olga.plan("P-1", "T-1", "One", "One thing")
         assert (await olga.assign("T-1")).status_code == 201
         assert (await rita.review("T-1", "Return1", {"fix1": "Again"})).status_code == 201
-        assert (await rita.review("T-1", "Take2", {"outcome": "done"})).status_code == 201
-        every = ["Assign", "Patch1", "Return1", "Patch2", "Take2"]
+        assert (await rita.take("T-1", "Take2")).status_code == 201
+        every = ["Assign", "Ready", "Patch1", "Sealed1", "Return1", "Patch2", "Sealed2", "Take2", "Merged"]
         for person in (olga, rita):
             entries = await person.entries(2 * len(every), task="T-1")
             assert sent(entries) == every, person.name
@@ -120,8 +123,9 @@ async def test_a_second_tab(deployment: Deployment) -> None:
         turn = await until(lambda: rita.turn("T-1"), "rita's turn")
         take = next(template for template in turn["templates"] if template["message"] == "Take1")
         back = next(template for template in turn["templates"] if template["message"] == "Return1")
-        assert (await rita.send(take, {"outcome": "done"})).status_code == 201
-        assert (await rita.send(take, {"outcome": "done"})).status_code == 200
+        taken = {"taken": take["in"]["commit1"]}
+        assert (await rita.send(take, taken)).status_code == 201
+        assert (await rita.send(take, taken)).status_code == 200
         assert (await rita.send(back, {"fix1": "Too late"})).status_code == 409
         assert await outcome(olga, "T-1") == "done"
         assert "fix1" not in await olga.task("T-1")

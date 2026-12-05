@@ -11,6 +11,9 @@ import type { Event } from "./live";
  * protocol, and the page knows the two protocols by their messages. */
 const PLAN = new Set(["Ask", "Propose", "Accept", "Decline", "Finish"]);
 
+/** The workshop's messages that end a task as not done. */
+const ENDED = new Set(["Unavailable", "MergeFailed", "Dropped"]);
+
 export interface Happening {
   offset: number;
   kind: "message" | "parked" | "released";
@@ -19,6 +22,8 @@ export interface Happening {
   /** The role that sent it, and who when a person did. */
   who: string;
   text: string;
+  /** The commit's id of a patch that the workshop sealed. */
+  commit?: string;
 }
 
 export interface Proposal {
@@ -55,7 +60,7 @@ export class Story {
     if (entry.form === "host.entry/1" && entry.kind === "sent") {
       const message = entry.message as { message: string; keys: Json; in: Json; out: Json };
       if (PLAN.has(message.message)) this.planned(event.offset, message, who(entry));
-      else this.worked(String(message.keys.taskId), { offset: event.offset, kind: "message", what: message.message, who: who(entry), text: said(message.message, message.out) });
+      else this.worked(String(message.keys.taskId), { offset: event.offset, kind: "message", what: message.message, who: who(entry), text: said(message.message, message.out), commit: commitOf(message.message, message.out) });
     }
     if (entry.form === "host.turn/1") {
       const keys = entry.keys as Json;
@@ -114,11 +119,18 @@ export class Story {
     return parkedIn(this.of(task));
   }
 
-  /** The outcome of a task when it has ended. */
+  /** The outcome of a task when it has ended: the workshop's last message
+   * says it, Merged or one of the three that end a task as not done. */
   outcome(task: string): "done" | "not_done" | undefined {
-    const last = this.messages(task).at(-1);
-    if (last === undefined || !(last.what.startsWith("Take") || last.what === "Drop")) return undefined;
-    return last.what === "Drop" ? "not_done" : "done";
+    const last = this.messages(task).at(-1)?.what;
+    if (last === "Merged") return "done";
+    return last !== undefined && ENDED.has(last) ? "not_done" : undefined;
+  }
+
+  /** The commit of the last patch that the workshop sealed, as its message
+   * gives it: what the reviewer reads and takes. */
+  sealed(task: string): string | undefined {
+    return this.messages(task).filter((one) => one.commit !== undefined).at(-1)?.commit;
   }
 
   /** The plans of a project, the last asked first. */
@@ -149,8 +161,22 @@ function who(entry: Json): string {
 }
 
 function said(message: string, out: Json): string {
-  if (message === "Assign") return `by ${out.assignedBy}`;
-  if (message.startsWith("Take")) return "taken: done";
-  if (message === "Drop") return `sent back, the task ends as not done: ${out.fix3}`;
+  if (message === "Assign") return `of ${out.projectId}, by ${out.assignedBy}`;
+  if (message === "Ready") return `the workspace is ready, on the branch ${out.workspace}`;
+  if (message === "Unavailable") return `no workspace, and the task ends as not done: ${out.reason}`;
+  if (message.startsWith("Sealed")) return `the patch is committed as ${short(out[`commit${message.slice(-1)}`])}`;
+  if (message.startsWith("Take")) return `taken: ${short(out.taken)}`;
+  if (message === "Drop") return `sent back for the last time: ${out.fix3}`;
+  if (message === "Merged") return `merged into the project's branch as ${short(out.merge)}: done`;
+  if (message === "MergeFailed") return `not merged, and the task ends as not done: ${out.reason}`;
+  if (message === "Dropped") return "the workspace has ended, and the task ends as not done";
   return Object.values(out).map(String).join("; ");
+}
+
+function commitOf(message: string, out: Json): string | undefined {
+  return message.startsWith("Sealed") ? String(out[`commit${message.slice(-1)}`]) : undefined;
+}
+
+function short(commit: unknown): string {
+  return String(commit).slice(0, 12);
 }

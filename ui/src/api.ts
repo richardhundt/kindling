@@ -111,9 +111,9 @@ export interface Change {
   task: boolean | null;
 }
 
-/** The patch of a task, as Kindling's plugin of the workspaces gives it
- * (GET /workspaces/{task}/patch): what the task's branch changed since the
- * commit that its workspace began from, as git computes it. */
+/** The patch of a task, as Kindling's workshop gives it
+ * (GET /workspaces/{task}/patch?commit=): what the task's branch changed from
+ * the commit that its workspace began from up to a commit, as git computes it. */
 export interface Patch {
   task: string;
   project: string;
@@ -184,7 +184,7 @@ export const api = {
   retry: (name: string) => call<Json>("POST", `/consumers/${encodeURIComponent(name)}/retry`),
 
   parts: () => call<Parts>("GET", "/parts"),
-  patch: (task: string) => call<Patch>("GET", `/workspaces/${encodeURIComponent(task)}/patch`),
+  patch: (task: string, commit?: string) => call<Patch>("GET", `/workspaces/${encodeURIComponent(task)}/patch` + (commit === undefined ? "" : query({ commit }))),
 };
 
 /** Whether *error* is the answer to a route that is not there now: the

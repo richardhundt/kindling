@@ -7,7 +7,7 @@
 import { api, type Entity } from "./api";
 import type { Story } from "./story";
 
-export type State = "blocked" | "ready" | "with the worker" | "parked" | "in review" | "done" | "not done";
+export type State = "blocked" | "ready" | "with the workshop" | "with the worker" | "parked" | "in review" | "done" | "not done";
 
 export interface Task {
   id: string;
@@ -57,7 +57,8 @@ export class Board {
     const last = story.messages(task.id).at(-1);
     if (last === undefined) return this.ready(task, story) ? "ready" : "blocked";
     if (story.parked(task.id) !== undefined) return "parked";
-    return last.what.startsWith("Patch") ? "in review" : "with the worker";
+    if (last.what.startsWith("Sealed")) return "in review";
+    return last.what === "Ready" || last.what.startsWith("Return") ? "with the worker" : "with the workshop";
   }
 
   /** Open, and no open task that it depends on blocks it.  Only the page

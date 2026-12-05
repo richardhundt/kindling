@@ -30,6 +30,7 @@ const ROLES = [LEAD, PLAN_LEAD, REVIEWER, OPERATOR];
 const TAGS: Record<State, string> = {
   blocked: "neutral",
   ready: "brand",
+  "with the workshop": "warning",
   "with the worker": "warning",
   parked: "danger",
   "in review": "warning",
@@ -312,18 +313,21 @@ export class KindlingApp extends LitElement {
     });
   }
 
-  private assign(task: Task): Promise<void> {
+  /** The assignment goes to the workshop, with the task's project. */
+  private assign(board: Board, task: Task): Promise<void> {
     const opening = this.opening;
     if (opening === null) return Promise.resolve();
-    return this.act(() => api.send(opening, { taskId: task.id, title: task.title, brief: task.brief, assignedBy: this.me?.principal ?? "" }));
+    return this.act(() => api.send(opening, { taskId: task.id, projectId: board.project, title: task.title, brief: task.brief, assignedBy: this.me?.principal ?? "" }));
   }
 
   // -- the reviewer's actions -------------------------------------------------------
 
+  /** A take names the commit that it takes, as the workshop sealed it: the
+   * page copies it from the template, and nobody types it. */
   private review(template: Template): Promise<void> {
     const values: Record<string, string> = {};
     for (const name of template.supply) {
-      if (name === "outcome") values[name] = template.message === "Drop" ? "not_done" : "done";
+      if (name === "taken") values[name] = String(template.in[`commit${template.message.slice(-1)}`]);
       else values[name] = this.draft.fix.trim();
     }
     return this.act(async () => {
@@ -490,7 +494,7 @@ export class KindlingApp extends LitElement {
               </ol>`}
           ${this.me?.role === LEAD || this.me?.role === REVIEWER
             ? html`<h3>The patch</h3>
-                <kindling-patch .task=${task.id} .heard=${this.story.messages(task.id).length}></kindling-patch>`
+                <kindling-patch .task=${task.id} .commit=${this.story.sealed(task.id)} .heard=${this.story.messages(task.id).length}></kindling-patch>`
             : nothing}
           <h3>What the worker's agent did</h3>
           <kindling-trajectory .role=${WORKER} .keys=${{ taskId: task.id }}></kindling-trajectory>
@@ -514,7 +518,7 @@ export class KindlingApp extends LitElement {
         <wa-button ?disabled=${this.draft.after === ""} @click=${() => this.dependOn(task, this.draft.after)}>Add</wa-button>
       </div>`;
       if (state === "ready" && this.opening !== null) {
-        return html`<wa-button variant="brand" @click=${() => this.assign(task)}>Assign to the worker</wa-button> ${depend}`;
+        return html`<wa-button variant="brand" @click=${() => this.assign(board, task)}>Assign</wa-button> ${depend}`;
       }
       return html`<p class="muted">Nothing: ${state === "blocked" ? "a task that it depends on is open" : "the task is not open to assign"}.</p>
         ${unassigned(state) ? depend : nothing}`;
@@ -529,7 +533,7 @@ export class KindlingApp extends LitElement {
     const back = turn.templates.find((template) => !template.message.startsWith("Take"));
     return html`
       <div class="stack">
-        ${take ? html`<wa-button variant="success" @click=${() => this.review(take)}>Take the patch</wa-button>` : nothing}
+        ${take ? html`<wa-button variant="success" @click=${() => this.review(take)}>Take the patch, ${String(take.in[`commit${take.message.slice(-1)}`]).slice(0, 12)}</wa-button>` : nothing}
         ${back
           ? html`
               <wa-textarea label="What to fix" .value=${this.draft.fix} @input=${(event: Event) => (this.draft = { ...this.draft, fix: valueOf(event) })}></wa-textarea>

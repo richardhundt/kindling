@@ -1,52 +1,97 @@
 roleType User
-/// The work on one task: the lead assigns it, the worker reports a patch,
-/// the reviewer takes the patch or sends it back with what to fix.  At most
-/// three passes.  Public: what every enactment ends by binding, `outcome`
-/// from a take or, after the third pass, the drop.  Private: what one
-/// branch alone binds.
+roleType Service
+/// The work on one task: the lead assigns it to the workshop, which makes
+/// the task's workspace and tells the worker that it is ready; the worker
+/// reports a patch to the workshop, which commits it and passes it on to
+/// the reviewer with the commit's id; the reviewer takes that commit or
+/// sends it back with what to fix, at most three passes; a take goes to the
+/// workshop, which merges it.  Each effect of the workshop has its message,
+/// and so has each way it can fail: the workspace cannot be made, the merge
+/// cannot be made.  Public: what every enactment ends by binding, `outcome`
+/// among it, which only the workshop binds.  Private: what one branch alone
+/// binds.
 protocol Work {
   roles {
     lead: User;
+    workshop: Service;
     worker: Agent;
     reviewer: User;
   }
 
   bindings {
     taskId: String @key;
+    projectId: String;
     title: String;
     brief: String;
     assignedBy: String;
-    patch1: String;
     outcome: "done" | "not_done";
+    workspace: String @private;
+    reason: String @private;
+    patch1: String @private;
+    commit1: String @private;
     fix1: String @private;
     patch2: String @private;
+    commit2: String @private;
     fix2: String @private;
     patch3: String @private;
+    commit3: String @private;
     fix3: String @private;
+    taken: String @private;
+    merge: String @private;
   }
 
   messages {
-    /// Assign a task that is ready to the worker.
-    lead -> worker.Assign {
+    /// Assign a task that is ready, of a project, to the workshop.
+    lead -> workshop.Assign {
       out taskId;
+      out projectId;
       out title;
       out brief;
       out assignedBy;
     }
 
-    /// Report the first patch.
-    worker -> reviewer.Patch1 {
+    /// The task's workspace is made: its reference is the task's branch.
+    workshop -> worker.Ready {
       in taskId;
       in title;
       in brief;
+      out workspace;
+      nil reason;
+    }
+
+    /// The task's workspace cannot be made, and why: the task ends as not done.
+    workshop -> lead.Unavailable {
+      in taskId;
+      in projectId;
+      out reason;
+      out outcome;
+      nil workspace;
+    }
+
+    /// Report the first patch: what was changed in the workspace.
+    worker -> workshop.Patch1 {
+      in taskId;
+      in title;
+      in brief;
+      in workspace;
       out patch1;
     }
 
-    /// Take the first patch: the task is done.
-    reviewer -> lead.Take1 {
+    /// The first patch, committed: the commit's id.
+    workshop -> reviewer.Sealed1 {
+      in taskId;
+      in title;
+      in brief;
+      in patch1;
+      out commit1;
+    }
+
+    /// Take the first commit, by its id.
+    reviewer -> workshop.Take1 {
       in taskId;
       in patch1;
-      out outcome;
+      in commit1;
+      out taken;
       nil fix1;
     }
 
@@ -54,24 +99,34 @@ protocol Work {
     reviewer -> worker.Return1 {
       in taskId;
       in patch1;
+      in commit1;
       out fix1;
-      nil outcome;
+      nil taken;
     }
 
     /// Report the second patch.
-    worker -> reviewer.Patch2 {
+    worker -> workshop.Patch2 {
       in taskId;
       in title;
       in brief;
+      in workspace;
       in fix1;
       out patch2;
     }
 
-    /// Take the second patch: the task is done.
-    reviewer -> lead.Take2 {
+    /// The second patch, committed.
+    workshop -> reviewer.Sealed2 {
       in taskId;
       in patch2;
-      out outcome;
+      out commit2;
+    }
+
+    /// Take the second commit.
+    reviewer -> workshop.Take2 {
+      in taskId;
+      in patch2;
+      in commit2;
+      out taken;
       nil fix2;
     }
 
@@ -79,32 +134,66 @@ protocol Work {
     reviewer -> worker.Return2 {
       in taskId;
       in patch2;
+      in commit2;
       out fix2;
-      nil outcome;
+      nil taken;
     }
 
     /// Report the third and last patch.
-    worker -> reviewer.Patch3 {
+    worker -> workshop.Patch3 {
       in taskId;
       in title;
       in brief;
+      in workspace;
       in fix2;
       out patch3;
     }
 
-    /// Take the third patch: the task is done.
-    reviewer -> lead.Take3 {
+    /// The third patch, committed.
+    workshop -> reviewer.Sealed3 {
       in taskId;
       in patch3;
-      out outcome;
+      out commit3;
+    }
+
+    /// Take the third commit.
+    reviewer -> workshop.Take3 {
+      in taskId;
+      in patch3;
+      in commit3;
+      out taken;
       nil fix3;
     }
 
     /// Send the third patch back: the task ends as not done.
-    reviewer -> lead.Drop {
+    reviewer -> workshop.Drop {
       in taskId;
       in patch3;
+      in commit3;
       out fix3;
+      nil taken;
+    }
+
+    /// The taken commit is merged into the project's branch: the task is done.
+    workshop -> lead.Merged {
+      in taskId;
+      in taken;
+      out merge;
+      out outcome;
+    }
+
+    /// The taken commit cannot be merged, and why: the task ends as not done.
+    workshop -> lead.MergeFailed {
+      in taskId;
+      in taken;
+      out reason;
+      out outcome;
+    }
+
+    /// The third patch was sent back: the workspace is ended, and the task with it.
+    workshop -> lead.Dropped {
+      in taskId;
+      in fix3;
       out outcome;
     }
   }

@@ -53,11 +53,17 @@ def port_free(port: int) -> int:
     return port
 
 
+PROJECTS = ("small", "P-1", "p")
+"""The projects of the tests that have a repository: each the one
+repository of the deployment.  Another project has none."""
+
+
 class Deployment:
     """``setup.sh``, then ``python -m firebox run tinderbox.yml``
     with the *patches*, and last a patch that moves what it keeps to *data*
-    and its port to *port*.  A plugin of the tests' own is found by its
-    module in ``tests/``."""
+    and its port to *port*, and gives the projects of ``PROJECTS`` the
+    repository ``repository`` beside *data*, which the test makes.  A plugin
+    of the tests' own is found by its module in ``tests/``."""
 
     def __init__(self, data: Path, port: int, patches: tuple[Path, ...] = ()) -> None:
         self.data = data
@@ -66,7 +72,12 @@ class Deployment:
         self.url = f"http://127.0.0.1:{port}"
         self.process: subprocess.Popen[bytes] | None = None
 
+    @property
+    def repository(self) -> Path:
+        return self.data.parent / "repository"
+
     def setup(self) -> None:
+        repository(self.repository)
         environment = {**os.environ, "KINDLING_DATA": str(self.data), "PYTHON": str(PYTHON)}
         subprocess.run([str(APP / "setup.sh")], env=environment, check=True, capture_output=True, timeout=120)
 
@@ -80,7 +91,7 @@ class Deployment:
                     f"- {{id: trajectory, config: {{file: {self.data / 'work.trajectories'}}}}}",
                     f"- {{id: knowledge, config: {{directory: {self.data / 'kb'}}}}}",
                     f"- {{id: webserver, config: {{port: {self.port}}}}}",
-                    "",
+                    workshop(self.data, {project: self.repository for project in PROJECTS}),
                 ]
             ),
             encoding="utf-8",
@@ -172,27 +183,25 @@ SCRIPTED = """\
 """What the tests' patch over ``agent.yml`` has besides the worker."""
 
 
-def workspaces(data: Path, repositories: dict[str, Path] | None = None) -> str:
-    """The lines of a patch that keep the workspaces in *data*, for the
-    plugin and for the MCP server, which the plugin ``mcp`` starts and
-    which inherits no variable of the deployment's (``docs/mcp.md``,
-    MCP-7); and that give the projects of *repositories* their
-    repository, on ``main``."""
-    given = ", ".join(f"{project}: {{path: {path}, branch: main}}" for project, path in (repositories or {}).items())
-    return "\n".join(
-        [
-            f"- {{id: workspaces, config: {{directory: {data / 'workspaces'}, repositories: {{{given}}}}}}}",
-            f"- {{id: shell, config: {{env: {{KINDLING_WORKSPACES: {data / 'workspaces'}}}}}}}",
-            "",
-        ]
-    )
+def workshop(data: Path, repositories: dict[str, Path]) -> str:
+    """The line of a patch that keeps the workspaces in *data* and gives
+    the projects of *repositories* their repository, on ``main``."""
+    given = ", ".join(f"{project}: {{path: {path}, branch: main}}" for project, path in repositories.items())
+    return f"- {{id: workshop, config: {{directory: {data / 'workspaces'}, repositories: {{{given}}}}}}}\n"
+
+
+def shell(data: Path) -> str:
+    """The line of a patch over ``agent.yml`` that tells the MCP server,
+    which the plugin ``mcp`` starts and which inherits no variable of the
+    deployment's (``docs/mcp.md``, MCP-7), where the workspaces are."""
+    return f"- {{id: shell, config: {{env: {{KINDLING_WORKSPACES: {data / 'workspaces'}}}}}}}\n"
 
 
 @pytest.fixture
 async def with_agent(tmp_path: Path) -> AsyncIterator[Deployment]:
     """The deployment of ``agent.yml``, with the script's model."""
     patch = tmp_path / "scripted.yml"
-    patch.write_text(scripted() + workspaces(tmp_path / "data"), encoding="utf-8")
+    patch.write_text(scripted() + shell(tmp_path / "data"), encoding="utf-8")
     async with deployed(tmp_path / "data", APP / "agent.yml", patch) as made:
         yield made
 
@@ -214,10 +223,9 @@ def repository(path: Path) -> Path:
 @pytest.fixture
 async def with_shell(tmp_path: Path) -> AsyncIterator[Deployment]:
     """The deployment of ``agent.yml`` with the shell's script at the
-    worker, and a repository of the test's own for the project ``small``,
-    at ``repository`` beside the deployment's data."""
+    worker."""
     patch = tmp_path / "scripted.yml"
-    patch.write_text(scripted("ShellWorker") + workspaces(tmp_path / "data", {"small": repository(tmp_path / "repository")}), encoding="utf-8")
+    patch.write_text(scripted("ShellWorker") + shell(tmp_path / "data"), encoding="utf-8")
     async with deployed(tmp_path / "data", APP / "agent.yml", patch) as made:
         yield made
 

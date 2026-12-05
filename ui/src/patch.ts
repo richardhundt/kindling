@@ -1,9 +1,9 @@
 // The patch of a task, for whoever takes part in it: the files that its
 // branch changed and the difference, as git computes it, from Kindling's
-// plugin of the workspaces.  It is read when the task's page opens and
-// each time a message of the task is heard.  The plugin follows the log at
-// its own pace, so a patch that was just reported may not be committed yet
-// when the message is heard: "Read again" reads it once more.
+// workshop, up to the commit of the last patch that the workshop sealed.
+// That commit is in the workshop's message, so the patch is there when the
+// message is heard.  It is read when the task's page opens and each time a
+// message of the task is heard; "Read again" reads it once more.
 
 import { LitElement, css, html, nothing, type PropertyValues, type TemplateResult } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
@@ -14,6 +14,8 @@ import { api, Refused, type Patch } from "./api";
 export class KindlingPatch extends LitElement {
   /** The task's id. */
   @property() task = "";
+  /** The commit of the last sealed patch; with none, the branch's last commit. */
+  @property() commit: string | undefined = undefined;
   /** How many messages of the task the page has heard: a change reads the patch again. */
   @property({ type: Number }) heard = 0;
 
@@ -45,16 +47,16 @@ export class KindlingPatch extends LitElement {
   `;
 
   protected updated(changed: PropertyValues<this>): void {
-    if (changed.has("task") || changed.has("heard")) void this.read();
+    if (changed.has("task") || changed.has("commit") || changed.has("heard")) void this.read();
   }
 
   private async read(): Promise<void> {
     try {
-      this.patch = await api.patch(this.task);
+      this.patch = await api.patch(this.task, this.commit);
       this.said = "";
     } catch (error) {
       this.patch = null;
-      if (error instanceof Refused && error.status === 404) this.said = "No workspace: the task is not assigned, or its project has no repository.";
+      if (error instanceof Refused && error.status === 404) this.said = "No workspace: the task is not assigned, or the workshop could not make one.";
       else if (error instanceof Refused && error.status === 403) this.said = "Only the roles of Work that take part in the task read its patch.";
       else this.said = String(error);
     }

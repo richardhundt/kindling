@@ -40,7 +40,7 @@ async def test_the_agent_reads_the_component_and_reports_a_patch(with_agent: Dep
         assert [one["event"]["toolCallName"] for one in run["events"] if one["event"]["type"] == "TOOL_CALL_START"] == ["knowledge_neighbours"] * 3
         assert run["turn"]["role"] == "worker" and run["turn"]["keys"] == {"taskId": "T-1"}
         assert (await rita.client.get("/trajectories", params=asked)).json() == [run]
-        assert (await rita.review("T-1", "Take1", {"outcome": "done"})).status_code == 201
+        assert (await rita.take("T-1", "Take1")).status_code == 201
         assert await outcome(olga, "T-1") == "done"
 
 
@@ -63,7 +63,7 @@ async def test_a_parked_turn_is_seen_by_the_lead_and_released_by_the_operator(wi
 
         turn = await until(parked, "the worker's parked turn")
         assert (turn["role"], turn["error"], turn["reason"], turn["attempts"]) == ("Work/worker", "NoMessage", "exhausted", 2)
-        entries = await olga.entries(3, task="T-1")
+        entries = await olga.entries(5, task="T-1")
         assert [(entry["form"], entry["kind"]) for entry in entries][-1] == ("host.turn/1", "parked")
         assert entries[-1]["why"] == turn["why"]
 
@@ -78,9 +78,9 @@ async def test_a_parked_turn_is_seen_by_the_lead_and_released_by_the_operator(wi
         [patch] = {template["in"]["patch1"] for template in turn["templates"]}
         assert patch.startswith("In The stream: ")
         assert await parked() is None
-        entries = await rita.entries(6, task="T-1")
-        assert [(entry["form"], entry["kind"]) for entry in entries][2:4] == [("host.turn/1", "parked"), ("host.turn/1", "released")]
-        assert sent(entries) == ["Assign", "Patch1"]
+        entries = await rita.entries(10, task="T-1")
+        assert [(entry["form"], entry["kind"]) for entry in entries][4:6] == [("host.turn/1", "parked"), ("host.turn/1", "released")]
+        assert sent(entries) == ["Assign", "Ready", "Patch1", "Sealed1"]
         assert {of_task(entry) for entry in entries} == {"T-1"}
 
 
@@ -154,7 +154,7 @@ def test_the_agent_s_deployment_is_planned() -> None:
     assert "planner-agent: AgentRole, needs Runtime, Toolsets, provides nothing" in lines
     assert "knowledge-tools: KnowledgeToolsFor, needs KnowledgeService, Toolsets, provides nothing" in lines
     assert "trajectory: TrajectoryFile, needs Runtime, provides Recorder" in lines
-    # Iteration 5: the workspaces, and Kindling's MCP server for the worker, started by the plugin mcp.
-    assert "workspaces: Workspaces, needs Log, Runtime, KnowledgeService, RestApp, provides nothing" in lines
+    # Iteration 6: the workshop at its role; iteration 5: Kindling's MCP server for the worker, started by the plugin mcp.
+    assert "workshop: Workshop, needs Runtime, RestApp, provides nothing" in lines
     assert "shell: McpTools, needs Toolsets, provides nothing" in lines and "    module: kindling.shell" in lines
     assert not any(line.startswith(("worker:", "planner:")) for line in lines)

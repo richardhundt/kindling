@@ -70,11 +70,13 @@ class Person:
         return properties
 
     async def assign(self, task: str) -> httpx.Response:
+        """Assign *task* to the workshop, with the project that it is of."""
         opening = await self.client.get("/opening")
         assert opening.status_code == 200, opening.text
         [template] = opening.json()["templates"]
         properties = await self.task(task)
-        return await self.send(template, {"taskId": task, "title": properties["title"], "brief": properties.get("brief", ""), "assignedBy": self.name})
+        [project] = [link["target"]["id"] for link in await self.links(type="of_project", source_type="Task", source_id=task)]
+        return await self.send(template, {"taskId": task, "projectId": project, "title": properties["title"], "brief": properties.get("brief", ""), "assignedBy": self.name})
 
     async def turn(self, task: str) -> Json | None:
         """The turn of this person's role in the work on *task*, when it
@@ -101,6 +103,21 @@ class Person:
             return found
 
         return await self.send(await until(look, f"{message} in a turn of {self.name} for {task}"), values)
+
+    async def take(self, task: str, message: str) -> httpx.Response:
+        """Take the sealed patch of *task* that *message* takes, ``Take2``
+        say, by its commit, as the page does: the id is copied from the
+        template, and nobody types it."""
+        number = message.removeprefix("Take")
+
+        async def look() -> Json | None:
+            turn = await self.turn(task)
+            templates = [] if turn is None else turn["templates"]
+            found: Json | None = next((template for template in templates if template["message"] == message), None)
+            return found
+
+        template = await until(look, f"{message} in a turn of {self.name} for {task}")
+        return await self.send(template, {"taken": template["in"][f"commit{number}"]})
 
     async def ask(self, plan: str, project: str, goal: str) -> httpx.Response:
         """Ask for a plan of *goal*, as the lead of ``Plan``: the page mints

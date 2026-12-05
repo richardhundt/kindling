@@ -43,6 +43,21 @@
     role: Work/worker
     function: "kindling.worker:worker"
 
+# The workshop, of the role type Service: Kindling's own actor at
+# Work/workshop.  It makes a task's workspace, a git worktree of its
+# project's repository on the branch kindling/<task>, commits each patch and
+# merges a take, each in its own turn, and says what came of it in a message
+# of Work: Ready or Unavailable, SealedN, Merged or MergeFailed, Dropped.
+# Before each ask of the worker it puts the task's workspace back to its
+# last commit.  A project's repository is this machine's own: copy
+# repositories.example.yml to repositories.yml and give it as a patch.  With
+# none, each assigned task is Unavailable, and ends as not done.
+- id: workshop
+  name: kindling.workshop:Workshop
+  config:
+    role: Work/workshop
+    directory: .data/workspaces
+
 # The planner is a function here too: a task for each component that the
 # goal names, and then the finish.  agent.yml lays an agent over it.
 - id: planner
@@ -75,24 +90,26 @@
       Work:
         Assign:
           - {entity: Task, id: taskId, set: {assigned_by: assignedBy}}
+        Unavailable:
+          - {entity: Task, id: taskId, set: {reason: reason, outcome: outcome}}
         Patch1:
           - {entity: Task, id: taskId, set: {patch1: patch1}}
-        Take1:
-          - {entity: Task, id: taskId, set: {outcome: outcome}}
         Return1:
           - {entity: Task, id: taskId, set: {fix1: fix1}}
         Patch2:
           - {entity: Task, id: taskId, set: {patch2: patch2}}
-        Take2:
-          - {entity: Task, id: taskId, set: {outcome: outcome}}
         Return2:
           - {entity: Task, id: taskId, set: {fix2: fix2}}
         Patch3:
           - {entity: Task, id: taskId, set: {patch3: patch3}}
-        Take3:
-          - {entity: Task, id: taskId, set: {outcome: outcome}}
         Drop:
-          - {entity: Task, id: taskId, set: {fix3: fix3, outcome: outcome}}
+          - {entity: Task, id: taskId, set: {fix3: fix3}}
+        Merged:
+          - {entity: Task, id: taskId, set: {merge: merge, outcome: outcome}}
+        MergeFailed:
+          - {entity: Task, id: taskId, set: {reason: reason, outcome: outcome}}
+        Dropped:
+          - {entity: Task, id: taskId, set: {outcome: outcome}}
 
 # The HTTP surface: sign-in, the knowledge base, the runtime, the stream of
 # the log, what the agents did, and a session cookie for the page at localhost:5188.
