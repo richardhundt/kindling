@@ -1,0 +1,8 @@
+# 027 A turn that is asked again finds what the failed ask wrote, and the server cannot tell the two asks apart
+
+class:      surprise
+doing:      the fourth question of iteration 5: when a turn fails and is asked again, what does the worker find in its workspace?
+expected:   `docs/host.md`, DISP-15 ("Each ask is of the same turn and names the same cause") and "Choices": a turn that waits to be asked again "is in the dispatcher, not in the log"; `docs/actors.md`, "When a turn fails"; `docs/mcp.md`, MCP-3.
+got:        the documents answer for the log: a failed ask wrote nothing there, and the next ask is "a first ask". They are silent on what a failed ask did outside the log, which is everything that an MCP tool does: the files that the agent wrote before it failed to give a message stay in the workspace, and the next ask finds them. `_meta` carries the protocol, the role and the keys, and not the cause or the attempt, so the server cannot know that a call is of a second ask of the same turn, and cannot put the workspace back to where the first began. The trajectory knows (`attempt` in `RUN_FINISHED`); the server is not told.
+workaround: none needed for this iteration. The server does nothing about it: what an ask wrote stays, the worker's prompt says that whatever it wrote before is still there, and `shell_changes` shows it. The patch that the reviewer reads is what is committed at the worker's message, so it has the last ask's files and the failed ask's, together. Not shown by a test: a failed ask with writes.
+easier if:  `_meta` carried the attempt and the cause of the turn, so a server could tell a new ask of the same turn from a new turn.

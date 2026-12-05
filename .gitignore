@@ -5,3 +5,5 @@ ui/node_modules/
 ui/dist/
 # This machine's model for the agent at the worker: copy model.example.yml.
 model.yml
+# This machine's repositories of the projects: copy repositories.example.yml.
+repositories.yml

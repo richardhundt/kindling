@@ -10,6 +10,9 @@
 #
 #   _venv/bin/python -m firebox plan apps/kindling/tinderbox.yml --patch apps/kindling/agent.yml --patch apps/kindling/model.yml
 #   _venv/bin/python -m firebox run  apps/kindling/tinderbox.yml --patch apps/kindling/agent.yml --patch apps/kindling/model.yml
+#
+# A project's repository is this machine's own too: copy
+# repositories.example.yml to repositories.yml and give it as a third patch.
 
 # The functions of tinderbox.yml stand down.  A patch that gave the entry
 # `worker` the name `agent` would keep the function's settings under the
@@ -29,6 +32,28 @@
   config:
     roles: [Work/worker, Plan/planner]
 
+# A workspace for each task that is assigned: a git worktree of its project's
+# repository, on the branch kindling/<task>.  Made at Assign, committed at
+# each patch, merged into the project's branch at a take.  It follows the
+# log, as the bridge does, and an operator sees it under the consumers.
+# The repositories, by the project's id, are given by repositories.yml.
+- id: workspaces
+  name: kindling.workspaces:Workspaces
+  config:
+    directory: .data/workspaces
+
+# Kindling's MCP server, for the worker: list, read and write the files of
+# its task's workspace, and what changed.  No tool runs a command.  The
+# server finds the task in each call's _meta, and does not inherit this
+# process's environment: what it needs is given under env.
+- id: shell
+  name: mcp
+  config:
+    roles: [Work/worker]
+    module: kindling.shell
+    prefix: shell
+    env: {KINDLING_WORKSPACES: .data/workspaces}
+
 - id: worker-agent
   name: agent
   config:
@@ -36,15 +61,16 @@
     prompts: prompts/worker            # Kindling's own words, where Tinderbox lets a deployment replace them
     brief: >-
       You are the worker of a software factory. A lead assigns you a task of a project, and a reviewer
-      takes your patch or sends it back with what to fix. You have no shell and change no file: a patch
-      is a text that says what would change, in which part of the project, and on which document it rests.
+      takes your patch or sends it back with what to fix. The task has a workspace, a copy of the
+      project's files on a branch of its own: you change its files with the shell tools, and you can
+      run no command. The reviewer reads what you changed; your message says what you did and why.
     instructions:
       Patch1: Report your first patch for the task.
       Patch2: Report your second patch, which fixes what the reviewer asked in fix1.
       Patch3: Report your third and last patch, which fixes what the reviewer asked in fix2.
-      patch1: What would change, where, and the document and section it rests on.
-      patch2: What would change now, where, and the document and section it rests on.
-      patch3: What would change now, where, and the document and section it rests on.
+      patch1: What you changed in the workspace, in which files, and the document and section it rests on.
+      patch2: What you changed now, in which files, and how it answers fix1.
+      patch3: What you changed now, in which files, and how it answers fix2.
     limits: {request_limit: 10}
     attempts: 3
     settings: {temperature: 0.0, timeout: 120, parallel_tool_calls: false}

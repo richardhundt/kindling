@@ -111,6 +111,19 @@ export interface Change {
   task: boolean | null;
 }
 
+/** The patch of a task, as Kindling's plugin of the workspaces gives it
+ * (GET /workspaces/{task}/patch): what the task's branch changed since the
+ * commit that its workspace began from, as git computes it. */
+export interface Patch {
+  task: string;
+  project: string;
+  base: string;
+  head: string;
+  ended: boolean;
+  files: string[];
+  diff: string;
+}
+
 /** What Tinderbox refused: its status, the name of its error and what it said. */
 export class Refused extends Error {
   constructor(
@@ -171,6 +184,7 @@ export const api = {
   retry: (name: string) => call<Json>("POST", `/consumers/${encodeURIComponent(name)}/retry`),
 
   parts: () => call<Parts>("GET", "/parts"),
+  patch: (task: string) => call<Patch>("GET", `/workspaces/${encodeURIComponent(task)}/patch`),
 };
 
 /** Whether *error* is the answer to a route that is not there now: the

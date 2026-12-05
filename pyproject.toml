@@ -10,7 +10,9 @@ description = "Kindling: a software factory on Tinderbox"
 # Kindling depends on Tinderbox, and Tinderbox does not know of Kindling.
 # Both are installed into the one environment of the checkout:
 #   _venv/bin/pip install -e . --no-deps && _venv/bin/pip install -e apps/kindling --no-deps
-dependencies = ["tinderbox", "httpx", "pyyaml"]   # the import of a makeup talks HTTP and reads YAML
+# The import of a makeup talks HTTP and reads YAML; the shell is an MCP server
+# written with fastmcp, which the plugin mcp of tinderbox[mcp] starts.
+dependencies = ["tinderbox[mcp]", "fastmcp", "httpx", "pyyaml"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

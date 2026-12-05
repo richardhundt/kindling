@@ -1,0 +1,8 @@
+# 028 A hand run with the page open did not end on an interrupt, and the cause was not found
+
+class:      surprise
+doing:      the hand run of iteration 5: `python -m firebox run tinderbox.yml --patch agent.yml --patch <a patch of the builder's>` with the shell's script at the worker, the page open in a browser as the reviewer, one task assigned, patched and taken; then `kill -INT` of the deployment's process.
+expected:   that the deployment ends within the grace, ten seconds by default (firebox's `docs/kernel.md`, "Starting and stopping"), as note 018 says it does with a stream open.
+got:        uvicorn waited out its grace for the page's two open streams (`Cancel 2 running task(s), timeout graceful shutdown exceeded`), said `Finished server process`, and then the process did not end: 20 seconds later, and after a second `SIGINT`, it ran on, with the MCP server `kindling.shell` still beside it. `SIGTERM` ended both. Four probes afterwards, without a browser and each with `--grace 3`, did not show it: idle, after a task was taken, with `GET /events` and `GET /trajectories/events` open, and with both and a read of the patch; each ended in 1.2 to 4.4 seconds with code 0. What differed in the hand run: the default grace, a browser whose `EventSource` kept connecting, and the page's dev server stopped at the same moment. No stack was taken (no sampler is installed), so whether it is Kindling's plugin, the `mcp` plugin or the web server is not known.
+workaround: none: the hand run was ended by `SIGTERM`, by its process id.
+easier if:  `python -m firebox run` said which plugin or task it still waits for, when a stop takes longer than the grace.

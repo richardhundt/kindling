@@ -13,6 +13,7 @@ import { Makeup, sections, type Component, type Document, type Section } from ".
 import { PLAN_LEAD } from "./plans";
 import { Story } from "./story";
 import "./parts";
+import "./patch";
 import "./plans";
 import "./trajectory";
 
@@ -487,6 +488,10 @@ export class KindlingApp extends LitElement {
             : html`<ol class="history">
                 ${happened.map((step) => html`<li><strong>${step.kind === "message" ? step.what : step.kind}</strong> <span class="muted">${step.who}</span>: ${step.text}</li>`)}
               </ol>`}
+          ${this.me?.role === LEAD || this.me?.role === REVIEWER
+            ? html`<h3>The patch</h3>
+                <kindling-patch .task=${task.id} .heard=${this.story.messages(task.id).length}></kindling-patch>`
+            : nothing}
           <h3>What the worker's agent did</h3>
           <kindling-trajectory .role=${WORKER} .keys=${{ taskId: task.id }}></kindling-trajectory>
           <h3>What you may do now</h3>

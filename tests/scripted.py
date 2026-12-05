@@ -21,7 +21,7 @@ import json
 import re
 from typing import Any
 
-from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
+from pydantic_ai.messages import ModelMessage, ModelResponse, RetryPromptPart, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.models import Model
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
@@ -142,3 +142,88 @@ class ScriptedPlanner(AgentRole):
 
     def model(self) -> Model | str:
         return FunctionModel(PlanScript())
+
+
+VALUE = r'"{name}":\s*"((?:[^"\\]|\\.)*)"'
+LIST, CHANGES, CLOSED = "shell_list_files", "shell_changes", "shell_write_file"
+
+
+def said_of(said: str, name: str) -> str | None:
+    """The text value *name* as the turn's prompt shows it in JSON."""
+    found = re.findall(VALUE.format(name=name), said)
+    return json.loads(f'"{found[-1]}"') if found else None
+
+
+class ShellScript:
+    """The replies of the worker's model with the shell tools of
+    ``kindling.shell``.  What it writes is in the task: the brief of the
+    first pass, and the fix of the reviewer for a later one, each a list of
+    ``write PATH: TEXT``, divided by ``; ``.  In each pass it first lists
+    the workspace, then writes each file, then asks what changed.  While it
+    decides it tries one write more, of ``closed.txt``, which the closed
+    tools do not run.  Its patch says what it found and what each write
+    gave, a refusal too."""
+
+    def __call__(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        said = "\n".join(str(part.content) for message in messages for part in message.parts if isinstance(part, UserPromptPart))
+        got: dict[str, str] = {}
+        for message in messages:
+            for part in message.parts:
+                if isinstance(part, ToolReturnPart):
+                    # A tool that raised is a return marked to be tried again (docs/mcp.md, MCP-4).
+                    got[part.tool_call_id] = ("refused: " if part.outcome == "retried" else "") + self.text(part.content)
+                elif isinstance(part, RetryPromptPart) and part.tool_name is not None:
+                    got[part.tool_call_id] = f"refused: {part.content}"
+        writes = self.writes(said)
+        if info.model_request_parameters.output_object is None:
+            call = self.next(writes, got)
+            return ModelResponse(parts=[call] if call is not None else [TextPart("I have changed what the task asks.")])
+        if "closed" not in got:
+            return ModelResponse(parts=[ToolCallPart(CLOSED, {"path": "closed.txt", "text": "written while deciding"}, tool_call_id="closed")])
+        return self.decide(info, writes, got)
+
+    def text(self, content: Any) -> str:
+        """What a tool gave, as one text: a list as JSON, however the toolset handed it on."""
+        if isinstance(content, str) and content.startswith("["):
+            content = json.loads(content)
+        return content if isinstance(content, str) else json.dumps(content)
+
+    def writes(self, said: str) -> list[tuple[str, str]]:
+        fixes = [said_of(said, f"fix{number}") for number in (1, 2)]
+        asked = next((fix for fix in reversed(fixes) if fix is not None), None) or said_of(said, "brief") or ""
+        found: list[tuple[str, str]] = []
+        for one in asked.split("; "):
+            if one.startswith("write ") and ": " in one:
+                path, text = one.removeprefix("write ").split(": ", 1)
+                found.append((path, text))
+        return found
+
+    def next(self, writes: list[tuple[str, str]], got: dict[str, str]) -> ToolCallPart | None:
+        if "list" not in got:
+            return ToolCallPart(LIST, {}, tool_call_id="list")
+        for number, (path, text) in enumerate(writes):
+            if f"write-{number}" not in got:
+                return ToolCallPart("shell_write_file", {"path": path, "text": text}, tool_call_id=f"write-{number}")
+        if "changes" not in got:
+            return ToolCallPart(CHANGES, {}, tool_call_id="changes")
+        return None
+
+    def decide(self, info: AgentInfo, writes: list[tuple[str, str]], got: dict[str, str]) -> ModelResponse:
+        held = info.model_request_parameters.output_object
+        assert held is not None
+        several = "result" in held.json_schema["properties"]
+        offered = {one["properties"]["kind"]["const"]: one["properties"]["data"] for one in held.json_schema["properties"]["result"]["anyOf"]} if several else {held.json_schema["properties"]["message"]["const"]: held.json_schema}
+        message = next(name for name in offered if name.startswith("Patch"))
+        properties = offered[message]["properties"]
+        keys = {name: schema["const"] for name, schema in properties["keys"]["properties"].items()}
+        patch = "; ".join([f"found {got['list']}", *(got[f"write-{number}"] for number in range(len(writes)))])
+        data = {"protocol": properties["protocol"]["const"], "message": message, "keys": keys, "out": {message.lower(): patch}}
+        return ModelResponse(parts=[TextPart(json.dumps({"result": {"kind": message, "data": data}} if several else data))])
+
+
+class ShellWorker(AgentRole):
+    """The agent plugin at the worker, with the shell's script in place of
+    an endpoint."""
+
+    def model(self) -> Model | str:
+        return FunctionModel(ShellScript())

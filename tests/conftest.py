@@ -16,6 +16,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from kindling.workspace import Git
 
 HERE = Path(__file__).parent
 APP = HERE.parent
@@ -158,21 +159,66 @@ async def deployment(tmp_path: Path) -> AsyncIterator[Deployment]:
         yield made
 
 
+def scripted(worker: str = "ScriptedWorker") -> str:
+    """The tests' patch over ``agent.yml``: the script's model in place of
+    an endpoint, the worker's script *worker*, and a short retry."""
+    return f"- {{id: worker-agent, name: \"scripted:{worker}\", config: {{model: {{name: scripted}}}}}}\n" + SCRIPTED
+
+
 SCRIPTED = """\
-- {id: worker-agent, name: "scripted:ScriptedWorker", config: {model: {name: scripted}}}
 - {id: planner-agent, name: "scripted:ScriptedPlanner", config: {model: {name: scripted}}}
 - {id: runtime, config: {retry: {attempts: 2, delay: 0.1}}}
 """
-"""The tests' patch over ``agent.yml``: the script's model in place of an
-endpoint, and a short retry."""
+"""What the tests' patch over ``agent.yml`` has besides the worker."""
+
+
+def workspaces(data: Path, repositories: dict[str, Path] | None = None) -> str:
+    """The lines of a patch that keep the workspaces in *data*, for the
+    plugin and for the MCP server, which the plugin ``mcp`` starts and
+    which inherits no variable of the deployment's (``docs/mcp.md``,
+    MCP-7); and that give the projects of *repositories* their
+    repository, on ``main``."""
+    given = ", ".join(f"{project}: {{path: {path}, branch: main}}" for project, path in (repositories or {}).items())
+    return "\n".join(
+        [
+            f"- {{id: workspaces, config: {{directory: {data / 'workspaces'}, repositories: {{{given}}}}}}}",
+            f"- {{id: shell, config: {{env: {{KINDLING_WORKSPACES: {data / 'workspaces'}}}}}}}",
+            "",
+        ]
+    )
 
 
 @pytest.fixture
 async def with_agent(tmp_path: Path) -> AsyncIterator[Deployment]:
     """The deployment of ``agent.yml``, with the script's model."""
-    scripted = tmp_path / "scripted.yml"
-    scripted.write_text(SCRIPTED, encoding="utf-8")
-    async with deployed(tmp_path / "data", APP / "agent.yml", scripted) as made:
+    patch = tmp_path / "scripted.yml"
+    patch.write_text(scripted() + workspaces(tmp_path / "data"), encoding="utf-8")
+    async with deployed(tmp_path / "data", APP / "agent.yml", patch) as made:
+        yield made
+
+
+def repository(path: Path) -> Path:
+    """A git repository of the test's own at *path*, on ``main``, with
+    two files in one commit.  git names it on each command, and reads no
+    configuration of this machine's."""
+    path.mkdir(parents=True)
+    git = Git(path)
+    git.run("init", "-q", "-b", "main")
+    (path / "README.md").write_text("# Small\n", encoding="utf-8")
+    (path / "docs").mkdir()
+    (path / "docs" / "board.md").write_text("# The board\n", encoding="utf-8")
+    assert git.commit("The small project")
+    return path
+
+
+@pytest.fixture
+async def with_shell(tmp_path: Path) -> AsyncIterator[Deployment]:
+    """The deployment of ``agent.yml`` with the shell's script at the
+    worker, and a repository of the test's own for the project ``small``,
+    at ``repository`` beside the deployment's data."""
+    patch = tmp_path / "scripted.yml"
+    patch.write_text(scripted("ShellWorker") + workspaces(tmp_path / "data", {"small": repository(tmp_path / "repository")}), encoding="utf-8")
+    async with deployed(tmp_path / "data", APP / "agent.yml", patch) as made:
         yield made
 
 

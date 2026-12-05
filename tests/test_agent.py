@@ -154,4 +154,7 @@ def test_the_agent_s_deployment_is_planned() -> None:
     assert "planner-agent: AgentRole, needs Runtime, Toolsets, provides nothing" in lines
     assert "knowledge-tools: KnowledgeToolsFor, needs KnowledgeService, Toolsets, provides nothing" in lines
     assert "trajectory: TrajectoryFile, needs Runtime, provides Recorder" in lines
+    # Iteration 5: the workspaces, and Kindling's MCP server for the worker, started by the plugin mcp.
+    assert "workspaces: Workspaces, needs Log, Runtime, KnowledgeService, RestApp, provides nothing" in lines
+    assert "shell: McpTools, needs Toolsets, provides nothing" in lines and "    module: kindling.shell" in lines
     assert not any(line.startswith(("worker:", "planner:")) for line in lines)
