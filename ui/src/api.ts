@@ -124,6 +124,20 @@ export interface Patch {
   diff: string;
 }
 
+/** The project's check of a sealed commit, as Kindling's workshop kept it
+ * (GET /workspaces/{task}/check?commit=). */
+export interface Checked {
+  task: string;
+  commit: string;
+  /** The command, as the deployment names it. */
+  check: string;
+  result: "passed" | "failed";
+  /** The exit status; null when the check was ended at its time limit. */
+  status: number | null;
+  /** The status or the time limit, then the end of what the check printed. */
+  output: string;
+}
+
 /** What Tinderbox refused: its status, the name of its error and what it said. */
 export class Refused extends Error {
   constructor(
@@ -184,6 +198,7 @@ export const api = {
   retry: (name: string) => call<Json>("POST", `/consumers/${encodeURIComponent(name)}/retry`),
 
   parts: () => call<Parts>("GET", "/parts"),
+  check: (task: string, commit: string) => call<Checked>("GET", `/workspaces/${encodeURIComponent(task)}/check` + query({ commit })),
   patch: (task: string, commit?: string) => call<Patch>("GET", `/workspaces/${encodeURIComponent(task)}/patch` + (commit === undefined ? "" : query({ commit }))),
 };
 

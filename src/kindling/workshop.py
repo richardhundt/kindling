@@ -8,18 +8,27 @@ and says what came of it in a message of the protocol.
         role: Work/workshop
         directory: .data/workspaces
         repositories:
-          small: {path: /somewhere/small, branch: main}
+          small: {path: /somewhere/small, branch: main, check: "python3 -m pytest -q"}
 
 A project is given a repository by the deployment: a git repository on
 the machine, by the project's id, with the branch that a taken commit is
-merged into.  The workshop's turns:
+merged into, and the project's check, a shell command, if it has one.
+The workshop's turns:
 
     after Assign    makes the task's workspace, a worktree on the branch kindling/<task>:  Ready, with the branch's name
                     or cannot, and says why:                                                Unavailable, with the reason
-    after PatchN    commits what the worker changed:                                        SealedN, with the commit's id
+    after PatchN    commits what the worker changed, and runs the project's check on it:    SealedN, with the commit's id and the check's result
     after TakeN     merges the taken commit into the project's branch, ends the workspace:  Merged, with the merge's commit
                     or cannot, and says why; the project's branch has not moved:            MergeFailed, with the reason
     after Drop      ends the workspace; the branch stays:                                   Dropped
+
+The check runs in a worktree of its own at the sealed commit, under
+``checks/<task>/``, confined by ``kindling.sandbox`` as the worker's
+commands are, with a time limit.  Its result is ``passed`` when it exits
+with 0, ``failed`` otherwise and when it is ended at its limit, and
+``none`` when the project names no check.  Its output is kept by the
+commit's id.  The deployment names the check, never the model.  A machine
+without the sandbox fails the workshop's mount when a project names a check.
 
 Each way the work can fail in the domain is one of those messages.  Only a
 bug raises.  Each turn is safe to ask twice: a second ask finds the
@@ -32,13 +41,16 @@ gone.
 Its route:
 
     GET /workspaces/{task}/patch?commit=    the difference from the commit that the workspace began from up to a commit of the task's branch, for a role of Work whose record has the task
+    GET /workspaces/{task}/check?commit=    the check of a sealed commit, with its output, for the same roles
 """
 
 # No ``from __future__ import annotations``: FastAPI reads the annotations of a route as they are.
 
 import asyncio
+import json
 import logging
 import re
+import shutil
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -55,7 +67,8 @@ from tinderbox.rest import RestApp
 from tinderbox.rest.deps import Caller
 from tinderbox.runtime import Asking, RoleActor, RoleConfig, Runtime
 
-from kindling.workspace import Directory, Git, MergeRefused, NoRepository, NotOfTheBranch, NotOnBranch, Workspace, WorkspaceError
+from kindling.sandbox import PATH, NoSandbox, Place, Sandbox, user_home
+from kindling.workspace import Directory, Git, MergeRefused, NoRepository, NotOfTheBranch, NotOnBranch, Workspace, WorkspaceError, unlocked
 
 log = logging.getLogger(__name__)
 
@@ -68,6 +81,8 @@ class Repository(BaseModel):
     """The repository, taken from the deployment's directory."""
     branch: str = "main"
     """The project's branch: a take merges into it, and it must be the one that is checked out."""
+    check: str | None = None
+    """The project's check, a shell command that the workshop runs on each sealed commit; none when the project has no check."""
 
 
 class WorkshopConfig(RoleConfig):
@@ -77,6 +92,29 @@ class WorkshopConfig(RoleConfig):
     """The repository of each project, by the project's id."""
     worker: str = "Work/worker"
     """The role whose every ask begins at the last commit of its task's workspace."""
+    data: str = ".data"
+    """The deployment's data directory, which a check may not read, taken from the deployment's directory."""
+    readable: list[str] = []
+    """The paths that a check may read although they are under the home or the data directory: a toolchain, say."""
+    path: str = PATH
+    """The ``PATH`` of a check."""
+    limit: float = 120.0
+    """The seconds that a check may take."""
+
+
+class Checked(BaseModel):
+    """The project's check of one sealed commit, as the workshop keeps it."""
+
+    task: str
+    commit: str
+    check: str
+    """The command, as the deployment names it."""
+    result: str
+    """``passed`` or ``failed``."""
+    status: int | None
+    """The exit status; none when the check was ended at its time limit."""
+    output: str
+    """What the reviewer reads: the status or the time limit, then the end of what the check printed."""
 
 
 class NotARepository(RuntimeError):
@@ -96,10 +134,12 @@ class Bench:
     thing that a subclass might change: each kind of turn, and each piece
     of git work in it.  The git work runs in a thread."""
 
-    def __init__(self, directory: Directory, repositories: dict[str, Repository], root: Path) -> None:
+    def __init__(self, directory: Directory, repositories: dict[str, Repository], root: Path, sandbox: Sandbox, limit: float) -> None:
         self.directory = directory
         self.repositories = repositories
         self.root = root
+        self.sandbox = sandbox
+        self.limit = limit
 
     async def __call__(self, turn: Turn) -> Any:
         by: dict[str, Template] = {template["message"]: template for template in turn["templates"]}
@@ -111,7 +151,7 @@ class Bench:
             return await asyncio.to_thread(self.drop, by["Dropped"])
         sealed = [template for name, template in by.items() if name.startswith("Sealed")]
         if len(sealed) == 1:
-            return await asyncio.to_thread(self.seal, sealed[0])
+            return await self.seal(sealed[0])
         raise UnknownTurn(f"the workshop has no step for a turn with {sorted(by)}")
 
     # -- the turns --------------------------------------------------------------------
@@ -127,15 +167,16 @@ class Bench:
             return Engine.fill(unavailable, {"reason": str(error), "outcome": "not_done"})
         return Engine.fill(ready, {"workspace": workspace.branch})
 
-    def seal(self, sealed: Template) -> Any:
-        """Commit what the worker changed; ``SealedN`` with the commit's id.
-        With nothing changed, the commit is the branch's last one."""
+    async def seal(self, sealed: Template) -> Any:
+        """Commit what the worker changed and run the project's check on
+        it; ``SealedN`` with the commit's id and the check's result.  With
+        nothing changed, the commit is the branch's last one."""
         task: str = sealed["keys"]["taskId"]
         number = sealed["message"].removeprefix("Sealed")
-        tree = Git(Path(self.directory.open(task).tree))
-        if tree.commit(f"Patch{number} of {task}"):
-            log.info("committed Patch%s of %s", number, task)
-        return Engine.fill(sealed, {f"commit{number}": tree.head()})
+        workspace = self.directory.open(task)
+        commit = await asyncio.to_thread(self.committed, workspace, number)
+        result = await self.checked(workspace, commit)
+        return Engine.fill(sealed, {f"commit{number}": commit, f"check{number}": result})
 
     def merge(self, merged: Template, failed: Template) -> Any:
         """``Merged`` with the merge's commit, or ``MergeFailed`` with why
@@ -157,7 +198,68 @@ class Bench:
         self.ended(self.kept(dropped["keys"]["taskId"]))
         return Engine.fill(dropped, {"outcome": "not_done"})
 
+    # -- the check --------------------------------------------------------------------
+
+    async def checked(self, workspace: Workspace, commit: str) -> str:
+        """The result of the project's check on *commit*: the one kept, or
+        a new run of it in a worktree of its own at that commit."""
+        check = self.repositories[workspace.project].check
+        if check is None:
+            return "none"
+        kept = self.kept_check(workspace.task, commit)
+        if kept is not None:
+            return kept.result
+        place = await asyncio.to_thread(self.checkout, workspace, commit)
+        try:
+            ran = await self.sandbox.run(check, place, self.limit)
+        finally:
+            await asyncio.to_thread(self.cleared, workspace, place)
+        done = Checked(task=workspace.task, commit=commit, check=check, result="passed" if ran.status == 0 else "failed", status=ran.status, output=ran.said())
+        await asyncio.to_thread(self.keep_check, done)
+        log.info("the check of %s at %s: %s", workspace.task, commit[:12], done.result)
+        return done.result
+
+    def checkout(self, workspace: Workspace, commit: str) -> Place:
+        """A detached worktree at *commit* for the check, and a scratch
+        directory beside it, both new: what an ask before left is gone."""
+        place = Place(workspace=self.directory.checks(workspace.task) / commit, scratch=self.directory.checks(workspace.task) / f"{commit}.scratch", repository=Path(workspace.repository))
+        self.cleared(workspace, place)
+        place.workspace.parent.mkdir(parents=True, exist_ok=True)
+        Git(Path(workspace.repository)).run("worktree", "add", "-q", "--detach", str(place.workspace), commit)
+        return place
+
+    def cleared(self, workspace: Workspace, place: Place) -> None:
+        """Take the check's worktree and its scratch directory away."""
+        repository = Git(Path(workspace.repository))
+        if place.workspace.exists():
+            unlocked(place.workspace)
+            repository.run("worktree", "remove", "--force", str(place.workspace))
+        repository.run("worktree", "prune")
+        if place.scratch.exists():
+            unlocked(place.scratch)
+            shutil.rmtree(place.scratch)
+
+    def check_file(self, task: str, commit: str) -> Path:
+        return self.directory.checks(task) / f"{commit}.json"
+
+    def kept_check(self, task: str, commit: str) -> Checked | None:
+        file = self.check_file(task, commit)
+        return Checked.model_validate_json(file.read_text(encoding="utf-8")) if file.exists() else None
+
+    def keep_check(self, done: Checked) -> None:
+        file = self.check_file(done.task, done.commit)
+        written = file.with_suffix(".json.new")
+        written.write_text(json.dumps(done.model_dump(), indent=2), encoding="utf-8")
+        written.replace(file)
+
     # -- the git work -----------------------------------------------------------------
+
+    def committed(self, workspace: Workspace, number: str) -> str:
+        """Commit what is in the workspace; the id of the branch's last commit."""
+        tree = Git(Path(workspace.tree))
+        if tree.commit(f"Patch{number} of {workspace.task}"):
+            log.info("committed Patch%s of %s", number, workspace.task)
+        return tree.head()
 
     def made(self, task: str, project: str) -> Workspace:
         """The task's workspace: the one that is there, or a new worktree
@@ -228,7 +330,12 @@ class Bench:
         if workspace.ended:
             return
         if Path(workspace.tree).exists():
+            unlocked(Path(workspace.tree))
             Git(Path(workspace.repository)).run("worktree", "remove", "--force", workspace.tree)
+        scratch = self.directory.scratch(workspace.task)
+        if scratch.exists():
+            unlocked(scratch)
+            shutil.rmtree(scratch)
         self.directory.put(Workspace(**{**workspace.__dict__, "ended": True}))
 
     def reset(self, task: str) -> None:
@@ -270,6 +377,7 @@ class Workshop(RoleActor[WorkshopConfig]):
 
     async def mount(self, ctx: Context) -> None:
         await asyncio.to_thread(self.checked, ctx.root)
+        self.confined(self.sandbox(ctx))
         bench = self.bench(ctx)
         bench.directory.root.mkdir(parents=True, exist_ok=True)
         await super().mount(ctx)  # friction 031
@@ -279,8 +387,24 @@ class Workshop(RoleActor[WorkshopConfig]):
     def actor(self, ctx: Context, protocol: Protocol, role: str) -> Actor:
         return self.bench(ctx)
 
+    def directory(self, ctx: Context) -> Directory:
+        return Directory((ctx.root / self.config.directory).resolve())
+
     def bench(self, ctx: Context) -> Bench:
-        return Bench(Directory((ctx.root / self.config.directory).resolve()), self.config.repositories, ctx.root)
+        return Bench(self.directory(ctx), self.config.repositories, ctx.root, self.sandbox(ctx), self.config.limit)
+
+    def sandbox(self, ctx: Context) -> Sandbox:
+        """The sandbox of the checks: the user's home and the deployment's
+        data directory denied, with the workspaces."""
+        denied = [ctx.root / self.config.data, self.directory(ctx).root]
+        return Sandbox(home=user_home(), denied=denied, readable=[ctx.root / one for one in self.config.readable], path=self.config.path)
+
+    def confined(self, sandbox: Sandbox) -> None:
+        """A project that names a check needs the sandbox: without it the
+        workshop is not mounted, and no check runs unconfined."""
+        named = sorted(project for project, given in self.config.repositories.items() if given.check is not None)
+        if named and not sandbox.available():
+            raise NoSandbox(f"the projects {', '.join(named)} name a check, and {sandbox.program} is not on this machine")
 
     def checked(self, root: Path) -> None:
         """Each repository is the top of a git repository, has its branch,
@@ -325,7 +449,25 @@ class Workshop(RoleActor[WorkshopConfig]):
                 raise NotOfTheTask(f"{caller.role} has no record of the task {task} of {work}")
             return await asyncio.to_thread(self.patch, directory, task, commit)
 
+        @router.get("/workspaces/{task}/check", responses={403: {"description": "The caller's role is no role of Work with the task in its record"}, 404: {"description": "The commit has no check that was run: the project names none, or it is not a sealed commit of the task"}})
+        async def check(
+            task: Annotated[str, InPath(description="The task's id")],
+            caller: Caller,
+            commit: Annotated[str, Query(description="A sealed commit of the task, as a sealed patch names it")],
+        ) -> Checked:
+            """The project's check of a sealed commit of a task: its command,
+            its result and its output.  For the roles that read the patch."""
+            if not caller.role.startswith(f"{work}/") or runtime.acting(caller.role).record({"taskId": task}) is None:
+                raise NotOfTheTask(f"{caller.role} has no record of the task {task} of {work}")
+            return await asyncio.to_thread(self.check, directory, task, commit)
+
         return router
+
+    def check(self, directory: Directory, task: str, commit: str) -> Checked:
+        file = directory.checks(task) / f"{commit}.json" if COMMIT.fullmatch(commit) is not None else None
+        if file is None or not file.exists():
+            raise NoWorkspaceYet(f"no check was run on {commit!r} of the task {task}")
+        return Checked.model_validate_json(file.read_text(encoding="utf-8"))
 
     def patch(self, directory: Directory, task: str, commit: str | None) -> Patch:
         workspace = directory.get(task)

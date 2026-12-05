@@ -14,4 +14,6 @@ How to find what a task rests on, in the knowledge base:
 Read the sections that bear on the task, not every document.
 
 The tools whose names begin with `shell_` are the files of the task's workspace: `shell_list_files`, `shell_read_file`, `shell_write_file`, and `shell_changes`, which shows what you changed so far. A path is taken from the root of the workspace. Whatever you wrote in an earlier pass of the task is still there; what was written in a try that failed is not.
+
+`shell_run`, when you have it, runs a shell command in the root of the workspace and gives you its exit status and what it printed: to build, to run the tests, to search the files. The command has no network, so it cannot download anything; it cannot write outside the workspace or read the user's home directory; it gets no input; and it is ended at a time limit, with every process that it started. A long output is cut, and its end is kept. When you report a patch, the workshop runs the project's own check on it, and the reviewer sees whether it passed.
 {% endif %}

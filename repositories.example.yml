@@ -8,8 +8,19 @@
 # repository of its own, never the checkout that Kindling runs from (the
 # workshop refuses that one).  A project with no repository gets no
 # workspace: each of its tasks is Unavailable, and ends as not done.
+#
+# A project's check is a shell command that the workshop runs on each
+# sealed patch, in a worktree at that commit, confined by sandbox-exec as
+# the worker's commands are, with no network: a sealed patch says passed,
+# failed, or none when the project names no check.  It is this file's to
+# name, never the model's.  On a machine without sandbox-exec a project
+# with a check stops the workshop from starting.  `limit` is the seconds
+# that a check may take (120 when it is not given); `readable` and `path`
+# name a toolchain under the home, as KINDLING_READABLE and KINDLING_PATH
+# do for the shell in agent.yml.
 
 - id: workshop
   config:
+    limit: 120
     repositories:
-      small: {path: /ABSOLUTE/PATH/TO/A/REPOSITORY, branch: main}
+      small: {path: /ABSOLUTE/PATH/TO/A/REPOSITORY, branch: main, check: "python3 -m pytest -q"}

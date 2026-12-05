@@ -5,6 +5,7 @@ test runs at a time, and none while another deployment holds the port."""
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import signal
 import socket
@@ -56,19 +57,25 @@ def port_free(port: int) -> int:
 PROJECTS = ("small", "P-1", "p")
 """The projects of the tests that have a repository: each the one
 repository of the deployment.  Another project has none."""
+RUN_LIMIT = 2.0
+"""Seconds that a command of the worker's may take in the tests."""
+CHECK_LIMIT = 3.0
+"""Seconds that a project's check may take in the tests."""
 
 
 class Deployment:
     """``setup.sh``, then ``python -m firebox run tinderbox.yml``
     with the *patches*, and last a patch that moves what it keeps to *data*
     and its port to *port*, and gives the projects of ``PROJECTS`` the
-    repository ``repository`` beside *data*, which the test makes.  A plugin
-    of the tests' own is found by its module in ``tests/``."""
+    repository ``repository`` beside *data*, which the test makes, and the
+    projects of *checks* the same repository and their check.  A plugin of
+    the tests' own is found by its module in ``tests/``."""
 
-    def __init__(self, data: Path, port: int, patches: tuple[Path, ...] = ()) -> None:
+    def __init__(self, data: Path, port: int, patches: tuple[Path, ...] = (), checks: tuple[tuple[str, str], ...] = ()) -> None:
         self.data = data
         self.port = port
         self.patches = patches
+        self.checks = checks
         self.url = f"http://127.0.0.1:{port}"
         self.process: subprocess.Popen[bytes] | None = None
 
@@ -91,7 +98,7 @@ class Deployment:
                     f"- {{id: trajectory, config: {{file: {self.data / 'work.trajectories'}}}}}",
                     f"- {{id: knowledge, config: {{directory: {self.data / 'kb'}}}}}",
                     f"- {{id: webserver, config: {{port: {self.port}}}}}",
-                    workshop(self.data, {project: self.repository for project in PROJECTS}),
+                    workshop(self.data, {project: self.repository for project in PROJECTS}, dict(self.checks)),
                 ]
             ),
             encoding="utf-8",
@@ -153,8 +160,8 @@ class Deployment:
 
 
 @asynccontextmanager
-async def deployed(data: Path, *patches: Path) -> AsyncIterator[Deployment]:
-    made = Deployment(data, port_free(PORT), patches)
+async def deployed(data: Path, *patches: Path, checks: tuple[tuple[str, str], ...] = ()) -> AsyncIterator[Deployment]:
+    made = Deployment(data, port_free(PORT), patches, checks)
     made.setup()
     await made.start()
     try:
@@ -183,18 +190,22 @@ SCRIPTED = """\
 """What the tests' patch over ``agent.yml`` has besides the worker."""
 
 
-def workshop(data: Path, repositories: dict[str, Path]) -> str:
-    """The line of a patch that keeps the workspaces in *data* and gives
-    the projects of *repositories* their repository, on ``main``."""
-    given = ", ".join(f"{project}: {{path: {path}, branch: main}}" for project, path in repositories.items())
-    return f"- {{id: workshop, config: {{directory: {data / 'workspaces'}, repositories: {{{given}}}}}}}\n"
+def workshop(data: Path, repositories: dict[str, Path], checks: dict[str, str]) -> str:
+    """The line of a patch that keeps the workspaces in *data*, gives the
+    projects of *repositories* their repository, on ``main``, and the
+    projects of *checks* the first repository and their check."""
+    [first, *_] = repositories.values()
+    given = [f"{project}: {{path: {path}, branch: main}}" for project, path in repositories.items()]
+    given += [f"{project}: {{path: {first}, branch: main, check: {json.dumps(check)}}}" for project, check in checks.items()]
+    return f"- {{id: workshop, config: {{directory: {data / 'workspaces'}, data: {data}, limit: {CHECK_LIMIT}, repositories: {{{', '.join(given)}}}}}}}\n"
 
 
 def shell(data: Path) -> str:
     """The line of a patch over ``agent.yml`` that tells the MCP server,
     which the plugin ``mcp`` starts and which inherits no variable of the
-    deployment's (``docs/mcp.md``, MCP-7), where the workspaces are."""
-    return f"- {{id: shell, config: {{env: {{KINDLING_WORKSPACES: {data / 'workspaces'}}}}}}}\n"
+    deployment's (``docs/mcp.md``, MCP-7), where the workspaces are, which
+    data directory a command may not read, and the time limit of a command."""
+    return f"- {{id: shell, config: {{env: {{KINDLING_WORKSPACES: {data / 'workspaces'}, KINDLING_DATA: {data}, KINDLING_RUN_LIMIT: '{RUN_LIMIT}'}}}}}}\n"
 
 
 @pytest.fixture

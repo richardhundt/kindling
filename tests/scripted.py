@@ -145,7 +145,7 @@ class ScriptedPlanner(AgentRole):
 
 
 VALUE = r'"{name}":\s*"((?:[^"\\]|\\.)*)"'
-LIST, CHANGES, CLOSED = "shell_list_files", "shell_changes", "shell_write_file"
+LIST, CHANGES, CLOSED, RUN = "shell_list_files", "shell_changes", "shell_write_file", "shell_run"
 
 
 def said_of(said: str, name: str) -> str | None:
@@ -156,13 +156,14 @@ def said_of(said: str, name: str) -> str | None:
 
 class ShellScript:
     """The replies of the worker's model with the shell tools of
-    ``kindling.shell``.  What it writes is in the task: the brief of the
+    ``kindling.shell``.  What it does is in the task: the brief of the
     first pass, and the fix of the reviewer for a later one, each a list of
-    ``write PATH: TEXT``, divided by ``; ``.  In each pass it first lists
-    the workspace, then writes each file, then asks what changed.  While it
+    ``write PATH: TEXT`` and ``run COMMAND``, divided by ``; ``.  In each
+    pass it first lists the workspace, then writes each file and runs each
+    command in that order, then asks what changed.  While it
     decides it tries one write more, of ``closed.txt``, which the closed
     tools do not run.  Its patch says which workspace its record names,
-    what it found and what each write gave, a refusal too.
+    what it found and what each write and each command gave, a refusal too.
 
     A brief that has ``fail once`` among its parts: the first ask of the
     task writes as the brief says and then gives no message, so the turn
@@ -188,15 +189,15 @@ class ShellScript:
                     got[part.tool_call_id] = ("refused: " if part.outcome == "retried" else "") + self.text(part.content)
                 elif isinstance(part, RetryPromptPart) and part.tool_name is not None:
                     got[part.tool_call_id] = f"refused: {part.content}"
-        writes = self.writes(said)
+        steps = self.steps(said)
         if info.model_request_parameters.output_object is None:
-            call = self.next(writes, got)
+            call = self.next(steps, got)
             return ModelResponse(parts=[call] if call is not None else [TextPart("I have changed what the task asks.")])
         if self.FAIL in (said_of(said, "brief") or "").split("; ") and self.asks[task.group(1)] == 1:
             return ModelResponse(parts=[TextPart("I wrote the files, and I give no message this time.")])
         if "closed" not in got:
             return ModelResponse(parts=[ToolCallPart(CLOSED, {"path": "closed.txt", "text": "written while deciding"}, tool_call_id="closed")])
-        return self.decide(info, said_of(said, "workspace"), writes, got)
+        return self.decide(info, said_of(said, "workspace"), steps, got)
 
     def text(self, content: Any) -> str:
         """What a tool gave, as one text: a list as JSON, however the toolset handed it on."""
@@ -204,27 +205,30 @@ class ShellScript:
             content = json.loads(content)
         return content if isinstance(content, str) else json.dumps(content)
 
-    def writes(self, said: str) -> list[tuple[str, str]]:
+    def steps(self, said: str) -> list[tuple[str, dict[str, str]]]:
+        """Each tool to call, and its arguments, in the order of the task."""
         fixes = [said_of(said, f"fix{number}") for number in (1, 2)]
         asked = next((fix for fix in reversed(fixes) if fix is not None), None) or said_of(said, "brief") or ""
-        found: list[tuple[str, str]] = []
+        found: list[tuple[str, dict[str, str]]] = []
         for one in asked.split("; "):
             if one.startswith("write ") and ": " in one:
                 path, text = one.removeprefix("write ").split(": ", 1)
-                found.append((path, text))
+                found.append((CLOSED, {"path": path, "text": text}))
+            elif one.startswith("run "):
+                found.append((RUN, {"command": one.removeprefix("run ")}))
         return found
 
-    def next(self, writes: list[tuple[str, str]], got: dict[str, str]) -> ToolCallPart | None:
+    def next(self, steps: list[tuple[str, dict[str, str]]], got: dict[str, str]) -> ToolCallPart | None:
         if "list" not in got:
             return ToolCallPart(LIST, {}, tool_call_id="list")
-        for number, (path, text) in enumerate(writes):
-            if f"write-{number}" not in got:
-                return ToolCallPart("shell_write_file", {"path": path, "text": text}, tool_call_id=f"write-{number}")
+        for number, (tool, arguments) in enumerate(steps):
+            if f"step-{number}" not in got:
+                return ToolCallPart(tool, arguments, tool_call_id=f"step-{number}")
         if "changes" not in got:
             return ToolCallPart(CHANGES, {}, tool_call_id="changes")
         return None
 
-    def decide(self, info: AgentInfo, workspace: str | None, writes: list[tuple[str, str]], got: dict[str, str]) -> ModelResponse:
+    def decide(self, info: AgentInfo, workspace: str | None, steps: list[tuple[str, dict[str, str]]], got: dict[str, str]) -> ModelResponse:
         held = info.model_request_parameters.output_object
         assert held is not None
         several = "result" in held.json_schema["properties"]
@@ -232,7 +236,7 @@ class ShellScript:
         message = next(name for name in offered if name.startswith("Patch"))
         properties = offered[message]["properties"]
         keys = {name: schema["const"] for name, schema in properties["keys"]["properties"].items()}
-        patch = "; ".join([f"in {workspace}", f"found {got['list']}", *(got[f"write-{number}"] for number in range(len(writes)))])
+        patch = "; ".join([f"in {workspace}", f"found {got['list']}", *(got[f"step-{number}"] for number in range(len(steps)))])
         data = {"protocol": properties["protocol"]["const"], "message": message, "keys": keys, "out": {message.lower(): patch}}
         return ModelResponse(parts=[TextPart(json.dumps({"result": {"kind": message, "data": data}} if several else data))])
 

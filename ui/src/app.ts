@@ -494,7 +494,7 @@ export class KindlingApp extends LitElement {
               </ol>`}
           ${this.me?.role === LEAD || this.me?.role === REVIEWER
             ? html`<h3>The patch</h3>
-                <kindling-patch .task=${task.id} .commit=${this.story.sealed(task.id)} .heard=${this.story.messages(task.id).length}></kindling-patch>`
+                <kindling-patch .task=${task.id} .commit=${this.story.sealed(task.id)} .check=${this.story.checked(task.id)} .heard=${this.story.messages(task.id).length}></kindling-patch>`
             : nothing}
           <h3>What the worker's agent did</h3>
           <kindling-trajectory .role=${WORKER} .keys=${{ taskId: task.id }}></kindling-trajectory>

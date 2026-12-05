@@ -3,6 +3,8 @@ branch of its own, under a directory of the deployment's.
 
     <directory>/tasks/<task>.json     what the workspace is: its project, repository, branch, base
     <directory>/trees/<task>/         the worktree itself
+    <directory>/scratch/<task>/       the home and the temporary directory of the task's commands
+    <directory>/checks/<task>/        the project's check of each sealed commit: its output, by the commit's id
 
 The workshop, ``kindling.workshop``, makes a workspace, commits in it,
 merges it and ends it, each in a turn of the role ``Work/workshop``; the
@@ -61,6 +63,25 @@ class MergeRefused(WorkspaceError):
     """git did not merge the taken commit: a conflict, or a working tree that is in the way."""
 
 
+def unlocked(path: Path) -> None:
+    """Give the owner back the right to read, write and enter each file and
+    directory under *path*, which a command in the sandbox may have taken
+    away, so that git can clean the worktree and remove it.  A directory is
+    opened before it is walked into; a link is not followed."""
+    if not path.is_dir() or path.is_symlink():
+        return
+    path.chmod(path.stat().st_mode | 0o700)
+    for directory, directories, files in os.walk(path):
+        for one in directories:
+            inner = Path(directory) / one
+            if not inner.is_symlink():
+                inner.chmod(inner.stat().st_mode | 0o700)
+        for one in files:
+            inner = Path(directory) / one
+            if not inner.is_symlink():
+                inner.chmod(inner.stat().st_mode | 0o600)
+
+
 class Git:
     """git in one repository or worktree, with no configuration of the
     machine's (``GIT_CONFIG_GLOBAL``, ``GIT_CONFIG_NOSYSTEM``) and no
@@ -109,6 +130,7 @@ class Git:
     def reset(self) -> None:
         """Put the worktree back to its last commit: what was changed is
         undone, and what is not committed, ignored files too, is removed."""
+        unlocked(self.path)
         self.run("reset", "-q", "--hard", "HEAD")
         self.run("clean", "-q", "-f", "-d", "-x")
 
@@ -148,6 +170,12 @@ class Directory:
 
     def tree(self, task: str) -> Path:
         return self.root / "trees" / self.name(task)
+
+    def scratch(self, task: str) -> Path:
+        return self.root / "scratch" / self.name(task)
+
+    def checks(self, task: str) -> Path:
+        return self.root / "checks" / self.name(task)
 
     def branch(self, task: str) -> str:
         return f"kindling/{self.name(task)}"

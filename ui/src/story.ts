@@ -24,6 +24,8 @@ export interface Happening {
   text: string;
   /** The commit's id of a patch that the workshop sealed. */
   commit?: string;
+  /** What the project's check said of that commit: passed, failed, or none when the project has no check. */
+  check?: string;
 }
 
 export interface Proposal {
@@ -60,7 +62,7 @@ export class Story {
     if (entry.form === "host.entry/1" && entry.kind === "sent") {
       const message = entry.message as { message: string; keys: Json; in: Json; out: Json };
       if (PLAN.has(message.message)) this.planned(event.offset, message, who(entry));
-      else this.worked(String(message.keys.taskId), { offset: event.offset, kind: "message", what: message.message, who: who(entry), text: said(message.message, message.out), commit: commitOf(message.message, message.out) });
+      else this.worked(String(message.keys.taskId), { offset: event.offset, kind: "message", what: message.message, who: who(entry), text: said(message.message, message.out), commit: commitOf(message.message, message.out), check: checkOf(message.message, message.out) });
     }
     if (entry.form === "host.turn/1") {
       const keys = entry.keys as Json;
@@ -133,6 +135,11 @@ export class Story {
     return this.messages(task).filter((one) => one.commit !== undefined).at(-1)?.commit;
   }
 
+  /** What the project's check said of the last patch that the workshop sealed. */
+  checked(task: string): string | undefined {
+    return this.messages(task).filter((one) => one.commit !== undefined).at(-1)?.check;
+  }
+
   /** The plans of a project, the last asked first. */
   plansOf(project: string): Plan[] {
     return [...this.plans.values()].filter((plan) => plan.project === project).reverse();
@@ -164,7 +171,7 @@ function said(message: string, out: Json): string {
   if (message === "Assign") return `of ${out.projectId}, by ${out.assignedBy}`;
   if (message === "Ready") return `the workspace is ready, on the branch ${out.workspace}`;
   if (message === "Unavailable") return `no workspace, and the task ends as not done: ${out.reason}`;
-  if (message.startsWith("Sealed")) return `the patch is committed as ${short(out[`commit${message.slice(-1)}`])}`;
+  if (message.startsWith("Sealed")) return `the patch is committed as ${short(out[`commit${message.slice(-1)}`])}; ${checkSaid(String(out[`check${message.slice(-1)}`]))}`;
   if (message.startsWith("Take")) return `taken: ${short(out.taken)}`;
   if (message === "Drop") return `sent back for the last time: ${out.fix3}`;
   if (message === "Merged") return `merged into the project's branch as ${short(out.merge)}: done`;
@@ -175,6 +182,17 @@ function said(message: string, out: Json): string {
 
 function commitOf(message: string, out: Json): string | undefined {
   return message.startsWith("Sealed") ? String(out[`commit${message.slice(-1)}`]) : undefined;
+}
+
+function checkOf(message: string, out: Json): string | undefined {
+  return message.startsWith("Sealed") ? String(out[`check${message.slice(-1)}`]) : undefined;
+}
+
+/** What a sealed patch says of the project's check, in words. */
+export function checkSaid(check: string): string {
+  if (check === "passed") return "the project's check passed";
+  if (check === "failed") return "the project's check failed";
+  return "the project names no check";
 }
 
 function short(commit: unknown): string {

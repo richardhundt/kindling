@@ -24,6 +24,7 @@ from tinderbox.log import SqliteLog
 from tinderbox.runtime import protocol_of
 
 from conftest import APP, HERE, Deployment, repository, until
+from kindling.sandbox import Place, Ran, Sandbox, user_home
 from kindling.workshop import Bench, Repository
 from kindling.workspace import Directory, Git
 from people import Json, Person, of_task, outcome, sent, signed_in
@@ -273,6 +274,16 @@ async def test_an_ask_that_failed_leaves_nothing_for_the_next(with_shell: Deploy
 # -- the workshop's actor, asked twice -----------------------------------------------
 
 
+class Counted(Sandbox):
+    """The sandbox, counting the commands that it ran."""
+
+    runs = 0
+
+    async def run(self, command: str, place: Place, limit: float) -> Ran:
+        self.runs += 1
+        return await super().run(command, place, limit)
+
+
 def word(submitted: Submitted) -> str:
     said: str = submitted["outcome"]["outcome"]
     return said
@@ -285,7 +296,8 @@ async def test_the_workshop_asked_twice_for_a_turn_does_its_work_once(tmp_path: 
     message."""
     project = repository(tmp_path / "repository")
     git = Git(project)
-    bench = Bench(Directory(tmp_path / "workspaces"), {"small": Repository(path=str(project))}, tmp_path)
+    sandbox = Counted(home=user_home(), denied=[tmp_path / "workspaces"])
+    bench = Bench(Directory(tmp_path / "workspaces"), {"small": Repository(path=str(project), check="test -f notes.md")}, tmp_path, sandbox, 10.0)
     host = Host(SqliteLog.create(tmp_path / "work.log"), [(WORK, role) for role in ("lead", "workshop", "worker", "reviewer")], MemoryState())
     hash = WORK.content_hash
     keys = {"taskId": "T-1"}
@@ -314,6 +326,9 @@ async def test_the_workshop_asked_twice_for_a_turn_does_its_work_once(tmp_path: 
     sealed = await twice("workshop")
     assert sealed["out"]["commit1"] == git.head("kindling/T-1")
     assert git.out("rev-list", "--count", "main..kindling/T-1").strip() == "1"
+    # The check ran once, on the sealed commit, and its worktree is gone.
+    assert (sealed["out"]["check1"], sandbox.runs) == ("passed", 1)
+    assert [line.split()[0] for line in git.out("worktree", "list").splitlines()][1:] == [str((tmp_path / "workspaces" / "trees" / "T-1").resolve())]
 
     send("reviewer", "Take1", {"taken": sealed["out"]["commit1"]})
     merged = await twice("workshop")

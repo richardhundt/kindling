@@ -18,6 +18,7 @@
       },
       {
         "in": [
+          "check3",
           "commit3",
           "patch3",
           "taskId"
@@ -138,6 +139,7 @@
       },
       {
         "in": [
+          "check1",
           "commit1",
           "patch1",
           "taskId"
@@ -154,6 +156,7 @@
       },
       {
         "in": [
+          "check2",
           "commit2",
           "patch2",
           "taskId"
@@ -178,6 +181,7 @@
         "name": "Sealed1",
         "nil": [],
         "out": [
+          "check1",
           "commit1"
         ],
         "receiver": "reviewer",
@@ -191,6 +195,7 @@
         "name": "Sealed2",
         "nil": [],
         "out": [
+          "check2",
           "commit2"
         ],
         "receiver": "reviewer",
@@ -204,6 +209,7 @@
         "name": "Sealed3",
         "nil": [],
         "out": [
+          "check3",
           "commit3"
         ],
         "receiver": "reviewer",
@@ -211,6 +217,7 @@
       },
       {
         "in": [
+          "check1",
           "commit1",
           "patch1",
           "taskId"
@@ -227,6 +234,7 @@
       },
       {
         "in": [
+          "check2",
           "commit2",
           "patch2",
           "taskId"
@@ -243,6 +251,7 @@
       },
       {
         "in": [
+          "check3",
           "commit3",
           "patch3",
           "taskId"
@@ -292,6 +301,48 @@
         "type": {
           "name": "String",
           "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "check1",
+        "private": true,
+        "type": {
+          "type": "enum",
+          "values": [
+            "passed",
+            "failed",
+            "none"
+          ]
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "check2",
+        "private": true,
+        "type": {
+          "type": "enum",
+          "values": [
+            "passed",
+            "failed",
+            "none"
+          ]
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "check3",
+        "private": true,
+        "type": {
+          "type": "enum",
+          "values": [
+            "passed",
+            "failed",
+            "none"
+          ]
         }
       },
       {
@@ -494,7 +545,7 @@
     ]
   },
   "head": {
-    "hash": "sha256:9712eca1d1e818a30f2529088880d412ad34df6963afc34ace9c1de72bb4bec8",
+    "hash": "sha256:69d03564ca20ec613aa14133c70fa61425612e8f3050a5faa785c6b183f74e3e",
     "instructions": {
       "Assign": "Assign a task that is ready, of a project, to the workshop.",
       "Drop": "Send the third patch back: the task ends as not done.",
@@ -507,9 +558,9 @@
       "Ready": "The task's workspace is made: its reference is the task's branch.",
       "Return1": "Send the first patch back with what to fix.",
       "Return2": "Send the second patch back with what to fix.",
-      "Sealed1": "The first patch, committed: the commit's id.",
-      "Sealed2": "The second patch, committed.",
-      "Sealed3": "The third patch, committed.",
+      "Sealed1": "The first patch, committed and checked: the commit's id, and the\nresult of the project's check on it.",
+      "Sealed2": "The second patch, committed and checked.",
+      "Sealed3": "The third patch, committed and checked.",
       "Take1": "Take the first commit, by its id.",
       "Take2": "Take the second commit.",
       "Take3": "Take the third commit.",
@@ -524,7 +575,7 @@
           ],
           "verdict": "proved"
         },
-        "protocol": "sha256:9712eca1d1e818a30f2529088880d412ad34df6963afc34ace9c1de72bb4bec8",
+        "protocol": "sha256:69d03564ca20ec613aa14133c70fa61425612e8f3050a5faa785c6b183f74e3e",
         "safe": {
           "by": [
             "transfer"
