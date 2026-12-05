@@ -26,7 +26,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, Query
 from fastapi.sse import EventSourceResponse, ServerSentEvent
-from firebox import Context, Group, Plugin, PluginChanged, PluginConfig, PluginFailed, PluginRemoved, Standing
+from firebox import Context, Group, Plugin, PluginChanged, PluginConfig, PluginFailed, PluginRemoved, Status
 from pydantic import BaseModel
 
 from tinderbox.gate import Gate
@@ -54,9 +54,9 @@ class Part(BaseModel):
     kind: str
     """Its class."""
     state: str
-    """``pending``, ``active`` or ``failed``."""
+    """``inactive``, ``loading``, ``active``, ``unloading`` or ``failed``."""
     waits: list[str]
-    """The services that a pending part waits for."""
+    """The services that an inactive part waits for."""
     error: PartError | None
     """What a failed part failed with."""
 
@@ -178,11 +178,11 @@ class Parts(Plugin[PluginConfig]):
 
     def parts(self, home: Group) -> Iterator[Part]:
         """Each plugin of the group, in the order of its entries."""
-        for id, standing in home.states().items():
-            yield self.part(id, type(home.plugins[id]).__name__, standing)  # friction 021
+        for id, status in home.states().items():
+            yield self.part(id, type(home.plugins[id]).__name__, status)  # friction 021
 
-    def part(self, id: str, kind: str, standing: Standing) -> Part:
-        return Part(id=id, kind=kind, state=str(standing.state), waits=[service.__name__ for service in standing.waits], error=error_of(standing.error))  # friction 021
+    def part(self, id: str, kind: str, status: Status) -> Part:
+        return Part(id=id, kind=kind, state=str(status.state), waits=[service.__name__ for service in status.waits], error=error_of(status.error))  # friction 021
 
     def router(self, home: Group, gate: Gate, changes: Changes) -> APIRouter:
         router = APIRouter(tags=["parts"])
@@ -203,7 +203,7 @@ class Parts(Plugin[PluginConfig]):
         @router.get("/parts", dependencies=allowed_only)
         async def listed() -> PartsAnswer:
             """Each part of the deployment: its id, its class and its state,
-            with what a pending part waits for and what a failed part
+            with what an inactive part waits for and what a failed part
             failed with; and the number of the next change."""
             return PartsAnswer(at=changes.next, parts=list(self.parts(home)))
 

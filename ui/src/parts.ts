@@ -1,5 +1,5 @@
 // The operator's parts: each plugin of the deployment with its class and its
-// state, what a pending part waits for and what a failed part failed with,
+// state, what an inactive part waits for and what a failed part failed with,
 // and each change as it comes on the stream of Kindling's own plugin
 // (GET /parts, GET /parts/events).  The list is read once, and again at
 // each change that the stream brings; no timer.
@@ -11,7 +11,9 @@ import { API, api, type Change, type Part } from "./api";
 
 const VARIANTS: Record<Part["state"], string> = {
   active: "success",
-  pending: "warning",
+  inactive: "warning",
+  loading: "neutral",
+  unloading: "neutral",
   failed: "danger",
 };
 

@@ -90,7 +90,7 @@ export interface PartError {
 export interface Part {
   id: string;
   kind: string;
-  state: "pending" | "active" | "failed";
+  state: "inactive" | "loading" | "active" | "unloading" | "failed";
   waits: string[];
   error: PartError | null;
 }
