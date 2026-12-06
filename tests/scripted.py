@@ -71,14 +71,14 @@ class Script:
         # friction 011
         several = "result" in held.json_schema["properties"]
         offered = {one["properties"]["kind"]["const"]: one["properties"]["data"] for one in held.json_schema["properties"]["result"]["anyOf"]} if several else {held.json_schema["properties"]["message"]["const"]: held.json_schema}
-        message = next(name for name in offered if name.startswith("Patch"))
+        message = next(name for name in offered if name == "Patch")
         properties = offered[message]["properties"]
         keys = {name: schema["const"] for name, schema in properties["keys"]["properties"].items()}
         component = read["about"][0]["properties"]["name"]
         document = read["documents"][0]["properties"]["path"]
         section = max(read["sections"], key=lambda one: one["properties"]["position"])["properties"]["heading"]
         patch = f"In {component}: what the task asks, resting on {document}, section '{section}'"
-        data = {"protocol": properties["protocol"]["const"], "message": message, "keys": keys, "out": {message.lower(): patch}}
+        data = {"protocol": properties["protocol"]["const"], "message": message, "keys": keys, "out": {"patch": patch}}
         return ModelResponse(parts=[TextPart(json.dumps({"result": {"kind": message, "data": data}} if several else data))])
 
 
@@ -144,6 +144,7 @@ class ScriptedPlanner(AgentRole):
         return FunctionModel(PlanScript())
 
 
+PASS = re.compile(r'"passId":\s*"([^"]+)"')
 VALUE = r'"{name}":\s*"((?:[^"\\]|\\.)*)"'
 LIST, CHANGES, CLOSED, RUN = "shell_list_files", "shell_changes", "shell_write_file", "shell_run"
 
@@ -177,10 +178,10 @@ class ShellScript:
 
     def __call__(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         said = "\n".join(str(part.content) for message in messages for part in message.parts if isinstance(part, UserPromptPart))
-        task = TASK.search(said)
-        assert task is not None, "the turn names no taskId"
+        found_pass = PASS.search(said)
+        assert found_pass is not None, "the turn names no passId"
         if len(messages) == 1 and info.model_request_parameters.output_object is None:
-            self.asks[task.group(1)] = self.asks.get(task.group(1), 0) + 1
+            self.asks[found_pass.group(1)] = self.asks.get(found_pass.group(1), 0) + 1
         got: dict[str, str] = {}
         for message in messages:
             for part in message.parts:
@@ -193,7 +194,7 @@ class ShellScript:
         if info.model_request_parameters.output_object is None:
             call = self.next(steps, got)
             return ModelResponse(parts=[call] if call is not None else [TextPart("I have changed what the task asks.")])
-        if self.FAIL in (said_of(said, "brief") or "").split("; ") and self.asks[task.group(1)] == 1:
+        if self.FAIL in (said_of(said, "brief") or "").split("; ") and self.asks[found_pass.group(1)] == 1:
             return ModelResponse(parts=[TextPart("I wrote the files, and I give no message this time.")])
         if "closed" not in got:
             return ModelResponse(parts=[ToolCallPart(CLOSED, {"path": "closed.txt", "text": "written while deciding"}, tool_call_id="closed")])
@@ -206,9 +207,10 @@ class ShellScript:
         return content if isinstance(content, str) else json.dumps(content)
 
     def steps(self, said: str) -> list[tuple[str, dict[str, str]]]:
-        """Each tool to call, and its arguments, in the order of the task."""
-        fixes = [said_of(said, f"fix{number}") for number in (1, 2)]
-        asked = next((fix for fix in reversed(fixes) if fix is not None), None) or said_of(said, "brief") or ""
+        """Each tool to call, and its arguments, in the order of the task:
+        ``priorFix`` when non-empty on follow-up passes, else ``brief``."""
+        prior = said_of(said, "priorFix")
+        asked = prior if prior else (said_of(said, "brief") or "")
         found: list[tuple[str, dict[str, str]]] = []
         for one in asked.split("; "):
             if one.startswith("write ") and ": " in one:
@@ -233,11 +235,11 @@ class ShellScript:
         assert held is not None
         several = "result" in held.json_schema["properties"]
         offered = {one["properties"]["kind"]["const"]: one["properties"]["data"] for one in held.json_schema["properties"]["result"]["anyOf"]} if several else {held.json_schema["properties"]["message"]["const"]: held.json_schema}
-        message = next(name for name in offered if name.startswith("Patch"))
+        message = next(name for name in offered if name == "Patch")
         properties = offered[message]["properties"]
         keys = {name: schema["const"] for name, schema in properties["keys"]["properties"].items()}
         patch = "; ".join([f"in {workspace}", f"found {got['list']}", *(got[f"step-{number}"] for number in range(len(steps)))])
-        data = {"protocol": properties["protocol"]["const"], "message": message, "keys": keys, "out": {message.lower(): patch}}
+        data = {"protocol": properties["protocol"]["const"], "message": message, "keys": keys, "out": {"patch": patch}}
         return ModelResponse(parts=[TextPart(json.dumps({"result": {"kind": message, "data": data}} if several else data))])
 
 
@@ -247,3 +249,111 @@ class ShellWorker(AgentRole):
 
     def model(self) -> Model | str:
         return FunctionModel(ShellScript())
+
+
+REVIEW_CHECK = "review_check"
+REVIEW_DIFF = "review_diff"
+REVIEW_LIST = "review_list_files"
+REVIEW_READ = "review_read_file"
+REVIEW_GREP = "review_grep"
+REVIEW_LOG = "review_log"
+
+
+class ReviewScript:
+    """The replies of the reviewer's model with the read-only git review
+    tools of ``kindling.review``.  Inspects the sealed commit via
+    ``review_check``, ``review_diff``, ``review_log``, ``review_list_files``
+    (and ``review_read_file`` + ``review_grep`` on ``calc.py`` when present),
+    then decides ``Take`` when the recorded check passed or ``Return`` with
+    the fix when the check failed."""
+
+    FIX = "write calc.py: def add(a, b): return a + b\n; run python3 -c 'assert __import__(\"calc\").add(2, 3) == 5'"
+
+    def __call__(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        said = "\n".join(str(part.content) for message in messages for part in message.parts if isinstance(part, UserPromptPart))
+        commit = said_of(said, "commit")
+        assert commit is not None, "the reviewer turn names no commit"
+        got: dict[str, str] = {}
+        for message in messages:
+            for part in message.parts:
+                if isinstance(part, ToolReturnPart):
+                    got[part.tool_call_id] = self.text(part.content)
+                elif isinstance(part, RetryPromptPart) and part.tool_name is not None:
+                    got[part.tool_call_id] = f"refused: {part.content}"
+        if info.model_request_parameters.output_object is None:
+            call = self.next(commit, got)
+            return ModelResponse(parts=[call] if call is not None else [TextPart("I have inspected the sealed commit.")])
+        return self.decide(info, commit, got)
+
+    def text(self, content: Any) -> str:
+        if isinstance(content, str) and content.startswith("["):
+            content = json.loads(content)
+        return content if isinstance(content, str) else json.dumps(content)
+
+    def next(self, commit: str, got: dict[str, str]) -> ToolCallPart | None:
+        if "check" not in got:
+            return ToolCallPart(REVIEW_CHECK, {"commit": commit}, tool_call_id="check")
+        if "diff" not in got:
+            return ToolCallPart(REVIEW_DIFF, {"commit": commit}, tool_call_id="diff")
+        if "log" not in got:
+            return ToolCallPart(REVIEW_LOG, {"commit": commit}, tool_call_id="log")
+        if "list" not in got:
+            return ToolCallPart(REVIEW_LIST, {"commit": commit}, tool_call_id="list")
+        if "calc.py" in got["list"] and "read" not in got:
+            return ToolCallPart(REVIEW_READ, {"commit": commit, "path": "calc.py"}, tool_call_id="read")
+        if "calc.py" in got["list"] and "grep" not in got:
+            return ToolCallPart(REVIEW_GREP, {"commit": commit, "pattern": "def add", "path": "calc.py"}, tool_call_id="grep")
+        return None
+
+    def choice(self, commit: str, got: dict[str, str]) -> tuple[str, dict[str, str]]:
+        if "result: passed" in got.get("check", ""):
+            return "Take", {"taken": commit}
+        return "Return", {"fix": self.FIX}
+
+    def decide(self, info: AgentInfo, commit: str, got: dict[str, str]) -> ModelResponse:
+        held = info.model_request_parameters.output_object
+        assert held is not None
+        offered = {one["properties"]["kind"]["const"]: one["properties"]["data"] for one in held.json_schema["properties"]["result"]["anyOf"]}
+        message, out = self.choice(commit, got)
+        properties = offered[message]["properties"]
+        keys = {name: schema["const"] for name, schema in properties["keys"]["properties"].items()}
+        data = {"protocol": properties["protocol"]["const"], "message": message, "keys": keys, "out": out}
+        return ModelResponse(parts=[TextPart(json.dumps({"result": {"kind": message, "data": data}}))])
+
+
+class AlwaysReturnScript(ReviewScript):
+    """Reviewer script that inspects ``review_check`` and ``review_diff`` and
+    always returns the patch."""
+
+    def choice(self, commit: str, got: dict[str, str]) -> tuple[str, dict[str, str]]:
+        return "Return", {"fix": "write note.txt: needs another pass"}
+
+
+class DropScript(ReviewScript):
+    """Reviewer script that inspects ``review_check`` and ``review_diff`` and
+    drops the task immediately."""
+
+    def choice(self, commit: str, got: dict[str, str]) -> tuple[str, dict[str, str]]:
+        return "Drop", {"dropReason": "Specification is contradictory"}
+
+
+class ScriptedReviewer(AgentRole):
+    """The agent plugin at ``Work/reviewer``, with ``ReviewScript`` in place
+    of an endpoint."""
+
+    def model(self) -> Model | str:
+        return FunctionModel(ReviewScript())
+
+
+class AlwaysReturnReviewer(AgentRole):
+    """The agent plugin at ``Work/reviewer`` that always returns patches."""
+
+    def model(self) -> Model | str:
+        return FunctionModel(AlwaysReturnScript())
+
+
+class DropReviewer(AgentRole):
+    """The agent plugin at ``Work/reviewer`` that drops tasks immediately."""
+
+    def model(self) -> Model | str:
+        return FunctionModel(DropScript())

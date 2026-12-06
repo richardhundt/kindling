@@ -1,14 +1,14 @@
 """Kindling's MCP server: the files of one task's workspace, for the
-worker's agent.  ``python -m kindling.shell``, which the deployment's
-``mcp`` entry starts (``agent.yml``):
+worker's agent.  ``python -m kindling.shell``, which Kindling's ``ShellMcp``
+plugin starts (``agent.yml``):
 
     - id: shell
-      name: mcp
+      name: kindling.shell:ShellMcp
       config:
         roles: [Work/worker]
         module: kindling.shell
         prefix: shell
-        env: {KINDLING_WORKSPACES: .data/workspaces, KINDLING_DOCKER: docker}
+        run_limit: 30
 
 Its tools list, read and write the files of a workspace and show what
 changed since the workspace began; ``run`` runs a shell command in the
@@ -16,19 +16,16 @@ container of the ask, which the workshop started before the ask began
 (``kindling.sandbox``), with ``docker exec``.  It finds the container by
 its name, made from the directory of the workspaces and the task.  On a
 machine without Docker there is no ``run``, and nothing else runs a
-command.  No tool names a
-task: which task a call is for is in the call's ``_meta``, where
-Tinderbox's ``mcp`` plugin puts the turn's protocol, role and keys
-(``docs/mcp.md``, MCP-3).  A path is taken from the root of the workspace,
-and one that leaves it, or reaches into git's own files, is refused.
+command.  No tool names a task: which task a call is for is in the call's
+``_meta``, where Tinderbox's ``mcp`` plugin puts the turn's protocol, role
+and keys (``docs/mcp.md``, MCP-3); ``passId`` is parsed into ``(task, attempt)``.
+A path is taken from the root of the workspace, and one that leaves it, or
+reaches into git's own files, is refused.
 
-The server does not inherit the deployment's environment (MCP-7):
-``KINDLING_WORKSPACES`` is the directory of the workspaces, given under
-``env``, and taken from the directory that the server runs in, which is the
-deployment's.  ``KINDLING_DOCKER`` is the ``docker`` program, a name on
-the server's ``PATH`` or a path, as the workshop's ``docker`` names it; and
-``KINDLING_RUN_LIMIT`` the seconds that a command may take, which must be
-fewer than the ``mcp`` entry's ``timeout``.
+``ShellMcp`` subclasses ``tinderbox.mcp.McpTools``, depends on
+``WorkshopInfo``, and passes ``KINDLING_WORKSPACES``, ``KINDLING_DOCKER``,
+and ``KINDLING_RUN_LIMIT`` to the stdio server automatically so those
+settings are never duplicated in deployment YAML.
 """
 
 from __future__ import annotations
@@ -37,13 +34,19 @@ import os
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
-from fastmcp import Context, FastMCP
+from fastmcp import Context as McpContext, FastMCP
 from fastmcp.exceptions import ToolError
+from firebox import Context as PluginContext
+from pydantic import Field, model_validator
+
+from tinderbox.mcp import McpConfig, McpTools
+from tinderbox.runtime import Toolsets
 
 from kindling.sandbox import DOCKER, Containers, NotStarted, deployment_of
-from kindling.workspace import Directory, Git, Workspace, WorkspaceError
+from kindling.workshop import WorkshopInfo
+from kindling.workspace import Directory, Git, Workspace, WorkspaceError, parse_pass_id
 
 VARIABLE = "KINDLING_WORKSPACES"
 PROGRAM = "KINDLING_DOCKER"
@@ -60,7 +63,7 @@ class Refused(ToolError):
 
 
 class NotATurnOfWork(Refused):
-    """A call whose ``_meta`` names no task of ``Work``."""
+    """A call whose ``_meta`` names no pass of ``Work``."""
 
 
 class OutsideWorkspace(Refused):
@@ -75,6 +78,36 @@ class NoDirectory(RuntimeError):
     """The server was started with no directory of workspaces."""
 
 
+class ShellMcpConfig(McpConfig):
+    """Settings of ``ShellMcp``: adds ``run_limit`` and requires it to be
+    strictly less than the MCP call ``timeout``."""
+
+    run_limit: float = Field(default=LIMIT, gt=0)
+
+    @model_validator(mode="after")
+    def limit_within_timeout(self) -> Self:
+        if self.run_limit >= self.timeout:
+            raise ValueError(f"run_limit ({self.run_limit:g}s) must be less than timeout ({self.timeout:g}s)")
+        return self
+
+
+class ShellMcp(McpTools[ShellMcpConfig]):
+    """Tinderbox's ``McpTools`` wired to Kindling's ``Workshop``: reads the
+    workspaces directory and ``docker`` program from ``WorkshopInfo`` and
+    passes ``run_limit`` as ``KINDLING_RUN_LIMIT``."""
+
+    needs = (Toolsets, WorkshopInfo)
+
+    def env(self, ctx: PluginContext) -> dict[str, str]:
+        workshop = ctx.get(WorkshopInfo)
+        return {
+            **super().env(ctx),
+            VARIABLE: str(workshop.directory),
+            PROGRAM: workshop.docker,
+            RUN_LIMIT: str(self.config.run_limit),
+        }
+
+
 class Shell:
     """The tools, over the workspaces under one directory.  One step for
     each thing that a subclass might change: which workspace a call is for,
@@ -85,16 +118,17 @@ class Shell:
         self.containers = containers
         self.limit = limit
 
-    def workspace(self, ctx: Context) -> Workspace:
-        """The workspace of the task whose turn makes the call."""
+    def workspace(self, ctx: McpContext) -> Workspace:
+        """The workspace of the task whose pass turn makes the call."""
         # A plain dict in fastmcp 4, as tests/mcp/notes_server.py reads it.
         # friction 023
         meta = ctx.request_context.meta if ctx.request_context is not None else None
         turn: dict[str, Any] = dict((meta or {}).get("tinderbox") or {})
-        task = (turn.get("keys") or {}).get("taskId")
-        if turn.get("protocol") != "Work" or not isinstance(task, str):
+        given = (turn.get("keys") or {}).get("passId")
+        if turn.get("protocol") != "Work" or not isinstance(given, str):
             raise NotATurnOfWork(f"this call is not made in a turn of a task of Work: its _meta says {turn or 'nothing'}")
         try:
+            task, _ = parse_pass_id(given)
             return self.directory.open(task)
         except WorkspaceError as error:
             raise Refused(str(error)) from None
@@ -111,7 +145,7 @@ class Shell:
             raise OutsideWorkspace(f"'{given}' is git's own: the workspace's files are everything else")
         return target
 
-    def list_files(self, ctx: Context, path: str = ".") -> list[str]:
+    def list_files(self, ctx: McpContext, path: str = ".") -> list[str]:
         """The files of the workspace under *path*, each by its path from the root of the workspace."""
         workspace = self.workspace(ctx)
         root = Path(workspace.tree).resolve()
@@ -124,14 +158,14 @@ class Shell:
                 break
         return found[:LISTED]
 
-    def read_file(self, ctx: Context, path: str) -> str:
+    def read_file(self, ctx: McpContext, path: str) -> str:
         """The text of one file of the workspace."""
         target = self.path(self.workspace(ctx), path)
         if not target.is_file():
             raise NotAFile(f"'{path}' is no file of the workspace")
         return target.read_text(encoding="utf-8", errors="replace")
 
-    def write_file(self, ctx: Context, path: str, text: str) -> str:
+    def write_file(self, ctx: McpContext, path: str, text: str) -> str:
         """Write *text* to one file of the workspace, in place of what it had; the directories that it needs are made."""
         target = self.path(self.workspace(ctx), path)
         if target.is_dir():
@@ -140,7 +174,7 @@ class Shell:
         target.write_text(text, encoding="utf-8")
         return f"wrote {len(text)} characters to {path}"
 
-    def changes(self, ctx: Context) -> str:
+    def changes(self, ctx: McpContext) -> str:
         """What changed in the workspace since it began, as a diff: the files that were written, added and removed."""
         workspace = self.workspace(ctx)
         tree = Git(Path(workspace.tree))
@@ -150,7 +184,7 @@ class Shell:
             tree.run("add", "-A", extra=index)
             return tree.out("diff", "--cached", workspace.base, extra=index) or "nothing changed"
 
-    async def run(self, ctx: Context, command: str) -> str:
+    async def run(self, ctx: McpContext, command: str) -> str:
         """Run a shell command in the workspace, with /bin/sh, and get its exit status and what it printed.
 
         The command runs in a Linux container of this task, in the root of the workspace, as a user that is
@@ -189,8 +223,6 @@ def required(name: str) -> Path:
 
 
 def main() -> None:
-    # The program and the directory come as variables, and the workshop has its own copy in its entry.
-    # friction 033
     directory = Directory(required(VARIABLE))
     containers = Containers(deployment_of(directory.root), os.environ.get(PROGRAM, DOCKER))
     server(directory, containers, float(os.environ.get(RUN_LIMIT, LIMIT))).run(show_banner=False)

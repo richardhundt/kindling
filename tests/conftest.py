@@ -223,19 +223,18 @@ def workshop(data: Path, repositories: dict[str, Path], checks: dict[str, str], 
     return f"- {{id: workshop, config: {{directory: {data / 'workspaces'}, docker: {DOCKER}, image: {IMAGE}, limit: {CHECK_LIMIT}{more}, repositories: {{{', '.join(given)}}}}}}}\n"
 
 
-def shell(data: Path) -> str:
-    """The line of a patch over ``agent.yml`` that tells the MCP server,
-    which the plugin ``mcp`` starts and which inherits no variable of the
-    deployment's (``docs/mcp.md``, MCP-7), where the workspaces are, which
-    ``docker`` program runs a command, and the time limit of a command."""
-    return f"- {{id: shell, config: {{env: {{KINDLING_WORKSPACES: {data / 'workspaces'}, KINDLING_DOCKER: {DOCKER}, KINDLING_RUN_LIMIT: '{RUN_LIMIT}'}}}}}}\n"
+def shell() -> str:
+    """The line of a patch over ``agent.yml`` that gives ``ShellMcp`` a short
+    command limit for the tests.  ``KINDLING_WORKSPACES`` and
+    ``KINDLING_DOCKER`` come from ``WorkshopInfo`` with no duplication."""
+    return f"- {{id: shell, config: {{run_limit: {RUN_LIMIT}}}}}\n"
 
 
 @pytest.fixture
 async def with_agent(tmp_path: Path) -> AsyncIterator[Deployment]:
     """The deployment of ``agent.yml``, with the script's model."""
     patch = tmp_path / "scripted.yml"
-    patch.write_text(scripted() + shell(tmp_path / "data"), encoding="utf-8")
+    patch.write_text(scripted() + shell(), encoding="utf-8")
     async with deployed(tmp_path / "data", APP / "agent.yml", patch) as made:
         yield made
 
@@ -259,7 +258,7 @@ async def with_shell(tmp_path: Path) -> AsyncIterator[Deployment]:
     """The deployment of ``agent.yml`` with the shell's script at the
     worker."""
     patch = tmp_path / "scripted.yml"
-    patch.write_text(scripted("ShellWorker") + shell(tmp_path / "data"), encoding="utf-8")
+    patch.write_text(scripted("ShellWorker") + shell(), encoding="utf-8")
     async with deployed(tmp_path / "data", APP / "agent.yml", patch) as made:
         yield made
 

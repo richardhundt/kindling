@@ -18,6 +18,7 @@ from pathlib import Path
 
 from conftest import APP, IMAGE, Deployment, deployed, scripted, shell, until
 from kindling.sandbox import Containers, Place
+from kindling.workspace import parse_pass_id
 from people import Json, Person, signed_in
 from test_workshop import SMALL, sealed, trees
 
@@ -29,7 +30,7 @@ async def with_workers(tmp_path: Path, **settings: str) -> AsyncIterator[Deploym
     """The deployment of ``agent.yml`` with the shell's script at the
     worker, the route of the open asks, and the workshop's *settings*."""
     patch = tmp_path / "scripted.yml"
-    patch.write_text(scripted("ShellWorker") + shell(tmp_path / "data") + OPENED, encoding="utf-8")
+    patch.write_text(scripted("ShellWorker") + shell() + OPENED, encoding="utf-8")
     async with deployed(tmp_path / "data", APP / "agent.yml", patch, settings=settings) as made:
         made.makeup(SMALL, "small", "Small")
         yield made
@@ -59,7 +60,7 @@ async def watching(deployment: Deployment, person: Person) -> AsyncIterator[Watc
     async def sample() -> None:
         while True:
             opened = (await person.client.get("/opened")).json()
-            asks = [{"task": ask["keys"]["taskId"], "begun": ask["begun"]} for ask in opened if ask["role"] == "Work/worker"]
+            asks = [{"task": parse_pass_id(ask["keys"]["passId"])[0], "begun": ask["begun"]} for ask in opened if ask["role"] == "Work/worker"]
             watched.samples.append(Sample(asks, await deployment.containers.names()))
             await asyncio.sleep(0.05)
 
@@ -91,7 +92,7 @@ async def test_two_workers_work_at_once_each_in_its_own_container(tmp_path: Path
             both = [sample for sample in watched.samples if sorted((ask["task"], ask["begun"]) for ask in sample.asks) == [("T-1", True), ("T-2", True)]]
             names = sorted(deployment.containers.name("work", task) for task in briefs)
             assert any(sample.containers == names for sample in both), "the two workers were never at work at once, each with its container"
-            said = {task: take["in"]["patch1"].split("; ") for task, take in takes.items()}
+            said = {task: take["in"]["patch"].split("; ") for task, take in takes.items()}
             # Each saw its own workspace among the trees, and not the other's.
             assert said["T-1"][2].startswith("exit status 1\nT-1\ncat: "), said["T-1"]
             assert said["T-2"][2].startswith("exit status 1\nT-2\ncat: "), said["T-2"]
@@ -181,7 +182,7 @@ async def test_a_container_that_is_not_started_is_asked_again_and_then_parked(tm
                 async def parked() -> Json | None:
                     answer = await oscar.client.get("/parked")
                     assert answer.status_code == 200, answer.text
-                    found: Json | None = next((turn for turn in answer.json() if turn["keys"] == {"taskId": "T-1"}), None)
+                    found: Json | None = next((turn for turn in answer.json() if turn["keys"] == {"passId": "T-1.p1"}), None)
                     return found
 
                 turn = await until(parked, "the worker's parked turn")
@@ -190,10 +191,10 @@ async def test_a_container_that_is_not_started_is_asked_again_and_then_parked(tm
                 # The listener removed nothing of another label's, also after the asks that failed.
                 assert await blocker.names() == [name]
                 await blocker.remove(name)
-                release = {"role": "Work/worker", "keys": {"taskId": "T-1"}}
+                release = {"role": "Work/worker", "keys": {"passId": "T-1.p1"}}
                 assert (await oscar.client.post("/parked/release", json=release)).status_code == 204
                 take = await sealed(rita, "T-1")
-                assert take["in"]["patch1"].split("; ")[2] == "exit status 0\nran\n", take
+                assert take["in"]["patch"].split("; ")[2] == "exit status 0\nran\n", take
         finally:
             await blocker.remove_left()
         assert await deployment.containers.names() == []

@@ -22,13 +22,13 @@ async def test_the_agent_reads_the_component_and_reports_a_patch(with_agent: Dep
     async with signed_in(with_agent, "olga", "Work/lead") as olga, signed_in(with_agent, "rita") as rita:
         await olga.plan("small", "T-1", "The board", "Show the state of each task", about="small:board")
         assert (await olga.assign("T-1")).status_code == 201
-        turn = await until(lambda: rita.turn("T-1"), "rita's turn after the agent's patch")
-        [patch] = {template["in"]["patch1"] for template in turn["templates"]}
+        turn = await until(lambda: rita.turn("T-1", attempt=1), "rita's turn after the agent's patch")
+        [patch] = {template["in"]["patch"] for template in turn["templates"]}
         assert patch == "In The board: what the task asks, resting on docs/board.md, section 'Readiness'"
 
         # What the agent did in that turn is kept beside the log: one run, with the three reads that
         # the patch rests on, which ended with the message.  The lead and the reviewer may read it.
-        asked = {"role": "Work/worker", "keys": json.dumps({"taskId": "T-1"})}
+        asked = {"role": "Work/worker", "keys": json.dumps({"passId": "T-1.p1"})}
 
         async def ended() -> Json | None:
             answer = await olga.client.get("/trajectories", params=asked)
@@ -38,9 +38,9 @@ async def test_the_agent_reads_the_component_and_reports_a_patch(with_agent: Dep
 
         run = await until(ended, "the end of the agent's run")
         assert [one["event"]["toolCallName"] for one in run["events"] if one["event"]["type"] == "TOOL_CALL_START"] == ["knowledge_neighbours"] * 3
-        assert run["turn"]["role"] == "worker" and run["turn"]["keys"] == {"taskId": "T-1"}
+        assert run["turn"]["role"] == "worker" and run["turn"]["keys"] == {"passId": "T-1.p1"}
         assert (await rita.client.get("/trajectories", params=asked)).json() == [run]
-        assert (await rita.take("T-1", "Take1")).status_code == 201
+        assert (await rita.take("T-1", attempt=1)).status_code == 201
         assert await outcome(olga, "T-1") == "done"
 
 
@@ -58,7 +58,7 @@ async def test_a_parked_turn_is_seen_by_the_lead_and_released_by_the_operator(wi
         async def parked() -> Json | None:
             answer = await olga.client.get("/parked")
             assert answer.status_code == 200, answer.text
-            found: Json | None = next((turn for turn in answer.json() if turn["keys"] == {"taskId": "T-1"}), None)
+            found: Json | None = next((turn for turn in answer.json() if turn["keys"] == {"passId": "T-1.p1"}), None)
             return found
 
         turn = await until(parked, "the worker's parked turn")
@@ -67,20 +67,20 @@ async def test_a_parked_turn_is_seen_by_the_lead_and_released_by_the_operator(wi
         assert [(entry["form"], entry["kind"]) for entry in entries][-1] == ("host.turn/1", "parked")
         assert entries[-1]["why"] == turn["why"]
 
-        release = {"role": "Work/worker", "keys": {"taskId": "T-1"}}
+        release = {"role": "Work/worker", "keys": {"passId": "T-1.p1"}}
         refused = await olga.client.post("/parked/release", json=release)
         assert refused.status_code == 403 and refused.json()["error"] == "PermissionDeniedError"
         assert await parked() is not None
 
         await olga.link("about", ("Task", "T-1"), ("Component", "small:stream"))
         assert (await oscar.client.post("/parked/release", json=release)).status_code == 204
-        turn = await until(lambda: rita.turn("T-1"), "rita's turn after the release")
-        [patch] = {template["in"]["patch1"] for template in turn["templates"]}
+        turn = await until(lambda: rita.turn("T-1", attempt=1), "rita's turn after the release")
+        [patch] = {template["in"]["patch"] for template in turn["templates"]}
         assert patch.startswith("In The stream: ")
         assert await parked() is None
         entries = await rita.entries(10, task="T-1")
         assert [(entry["form"], entry["kind"]) for entry in entries][4:6] == [("host.turn/1", "parked"), ("host.turn/1", "released")]
-        assert sent(entries) == ["Assign", "Ready", "Patch1", "Sealed1"]
+        assert sent(entries) == ["Assign", "Ready", "Patch", "Sealed"]
         assert {of_task(entry) for entry in entries} == {"T-1"}
 
 
@@ -122,19 +122,19 @@ async def test_the_agent_at_the_planner_proposes_two_tasks_and_finishes(with_age
 
         await until(made, "the accepted task")
         assert (await olga.assign("PL-1.agent1")).status_code == 201
-        turn = await until(lambda: rita.turn("PL-1.agent1"), "rita's turn after the agent's patch")
-        [patch] = {template["in"]["patch1"] for template in turn["templates"]}
+        turn = await until(lambda: rita.turn("PL-1.agent1", attempt=1), "rita's turn after the agent's patch")
+        [patch] = {template["in"]["patch"] for template in turn["templates"]}
         assert patch.startswith("In The board: ")
 
         # The lead, in either of her roles, and the reviewer read the runs of both turns.
-        work = {"role": "Work/worker", "keys": json.dumps({"taskId": "PL-1.agent1"})}
+        work = {"role": "Work/worker", "keys": json.dumps({"passId": "PL-1.agent1.p1"})}
         for person in (planning, olga, rita):
             for asked, count in ((plan, 3), (work, 1)):
                 answer = await person.client.get("/trajectories", params=asked)
                 assert answer.status_code == 200, (person.role, answer.text)
                 assert len(answer.json()) == count, person.role
         [worked] = (await rita.client.get("/trajectories", params=work)).json()
-        assert worked["events"][-1]["event"]["result"]["message"] == "Patch1"
+        assert worked["events"][-1]["event"]["result"]["message"] == "Patch"
 
 
 def test_the_agent_s_deployment_is_planned() -> None:
@@ -154,7 +154,8 @@ def test_the_agent_s_deployment_is_planned() -> None:
     assert "planner-agent: AgentRole, needs Runtime, Toolsets, provides nothing" in lines
     assert "knowledge-tools: KnowledgeToolsPlugin, needs KnowledgeService, Toolsets, provides nothing" in lines
     assert "trajectory: TrajectoryFile, needs Runtime, provides Recorder" in lines
-    # Iteration 6: the workshop at its role; iteration 5: Kindling's MCP server for the worker, started by the plugin mcp.
-    assert "workshop: Workshop, needs Runtime, RestApp, provides nothing" in lines
-    assert "shell: McpTools, needs Toolsets, provides nothing" in lines and "    module: kindling.shell" in lines
+    # Iteration 9: stock runtime, Workshop provides WorkshopInfo, ShellMcp needs Toolsets + WorkshopInfo.
+    assert "runtime: ProtocolRuntime, needs Log, StateStore, provides Runtime, Toolsets" in lines
+    assert "workshop: Workshop, needs Runtime, RestApp, provides WorkshopInfo" in lines
+    assert "shell: ShellMcp, needs Toolsets, WorkshopInfo, provides nothing" in lines and "    module: kindling.shell" in lines
     assert not any(line.startswith(("worker:", "planner:")) for line in lines)

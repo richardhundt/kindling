@@ -17,13 +17,13 @@
     file: .data/work.state
 
 # Two protocols: the plan of a goal, a task proposed in each round of it;
-# and the work on one task.  Who sees the parked turns and the consumers of
-# the log is who holds the scopes for it: setup.sh grants them to the role
-# `operator`.  Kindling's subclass of Tinderbox's runtime plugin: its retry
-# policy also asks again a turn whose container Docker did not start, and
-# then parks it (src/kindling/runtime.py).
+# and one pass of work on a task (`Work`).  Who sees the parked turns and
+# the consumers of the log is who holds the scopes for it: setup.sh grants
+# them to the role `operator`.  Stock Tinderbox `runtime`: `ContainerNotStarted`
+# subclasses `tinderbox.host.TransientError`, so every retry policy retries
+# and parks it automatically.
 - id: runtime
-  name: kindling.runtime:FactoryRuntime
+  name: runtime
   config:
     protocols: [protocols/plan.protocol.json, protocols/work.protocol.json]
     retry: {attempts: 3, delay: 1.0}
@@ -46,14 +46,18 @@
     function: "kindling.worker:worker"
 
 # The workshop, of the role type Service: Kindling's own actor at
-# Work/workshop.  It makes a task's workspace, a git worktree of its
-# project's repository on the branch kindling/<task>, commits each patch and
-# merges a take, each in its own turn, and says what came of it in a message
-# of Work: Ready or Unavailable, SealedN, Merged or MergeFailed, Dropped.
-# Before each ask of the worker it puts the task's workspace back to its
-# last commit.  A project's repository is this machine's own: copy
-# repositories.example.yml to repositories.yml and give it as a patch.  With
-# none, each assigned task is Unavailable, and ends as not done.
+# Work/workshop.  It makes or reuses a task's workspace, a git worktree of
+# its project's repository on the branch kindling/<task>, commits each patch
+# and merges a take, each in its own turn, and says what came of it in a
+# message of Work: Ready or Unavailable, Sealed, Merged or MergeFailed,
+# Returned, Dropped.  When a reviewer returns a patch and attempt < passes,
+# the workshop keeps the workspace alive (`Returned(outcome="fixes")`) and
+# opens the next pass automatically; at attempt >= passes it ends the
+# workspace (`Returned(outcome="not_done")`).  Before each ask of the worker
+# it puts the task's workspace back to its last commit.  It also provides
+# `WorkshopInfo` so `ShellMcp` shares `directory` and `docker` with no
+# duplication.  A project's repository is this machine's own: copy
+# repositories.example.yml to repositories.yml and give it as a patch.
 #
 # Each ask that runs commands has a Docker container of its own: each ask of
 # the worker, and each ask of the workshop that runs a project's check.  At
@@ -68,6 +72,7 @@
   config:
     role: Work/workshop
     directory: .data/workspaces
+    passes: 3
     containers: 2
     memory: 1g
     processes: 256
@@ -104,27 +109,21 @@
           - {link: about, from: {Task: taskId}, to: {Component: componentId}}
       Work:
         Assign:
-          - {entity: Task, id: taskId, set: {assigned_by: assignedBy}}
+          - {entity: Task, id: taskId, set: {pass_id: passId, attempt: attempt, assigned_by: assignedBy}}
         Unavailable:
           - {entity: Task, id: taskId, set: {reason: reason, outcome: outcome}}
-        Patch1:
-          - {entity: Task, id: taskId, set: {patch1: patch1}}
-        Return1:
-          - {entity: Task, id: taskId, set: {fix1: fix1}}
-        Patch2:
-          - {entity: Task, id: taskId, set: {patch2: patch2}}
-        Return2:
-          - {entity: Task, id: taskId, set: {fix2: fix2}}
-        Patch3:
-          - {entity: Task, id: taskId, set: {patch3: patch3}}
-        Drop:
-          - {entity: Task, id: taskId, set: {fix3: fix3}}
+        Patch:
+          - {entity: Task, id: taskId, set: {patch: patch}}
+        Sealed:
+          - {entity: Task, id: taskId, set: {commit: commit, check: check}}
+        Returned:
+          - {entity: Task, id: taskId, set: {fix: fix, outcome: outcome}}
+        Dropped:
+          - {entity: Task, id: taskId, set: {reason: dropReason, outcome: outcome}}
         Merged:
           - {entity: Task, id: taskId, set: {merge: merge, outcome: outcome}}
         MergeFailed:
           - {entity: Task, id: taskId, set: {reason: reason, outcome: outcome}}
-        Dropped:
-          - {entity: Task, id: taskId, set: {outcome: outcome}}
 
 # The HTTP surface: sign-in, the knowledge base, the runtime, the stream of
 # the log, what the agents did, and a session cookie for the page at localhost:5188.

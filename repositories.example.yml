@@ -19,8 +19,9 @@
 #
 # The image of the containers, which must be on this machine (it is never
 # pulled), and the `docker` program, by a name on PATH or a path; a project
-# can name an image of its own.  Give the shell of agent.yml the same
-# program as KINDLING_DOCKER.
+# can name an image of its own.  `ShellMcp` in agent.yml reads `directory`
+# and `docker` from the workshop's `WorkshopInfo` service automatically, so
+# neither setting is repeated here.
 
 - id: workshop
   config:
@@ -29,7 +30,3 @@
     image: python:3.13-slim
     repositories:
       small: {path: /ABSOLUTE/PATH/TO/A/REPOSITORY, branch: main, check: "python3 -m pytest -q"}
-
-- id: shell
-  config:
-    env: {KINDLING_WORKSPACES: .data/workspaces, KINDLING_DOCKER: ~/.docker/bin/docker}

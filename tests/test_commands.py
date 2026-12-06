@@ -60,7 +60,7 @@ async def test_the_worker_runs_commands_in_its_workspace(with_shell: Deployment)
         await olga.plan("small", "T-1", "The board", brief, about="small:board")
         assert (await olga.assign("T-1")).status_code == 201
         take = await sealed(rita, "T-1")
-        workspace, found, wrote, ran, ended = take["in"]["patch1"].split("; ")
+        workspace, found, wrote, ran, ended = take["in"]["patch"].split("; ")
         assert (workspace, wrote) == ("in kindling/T-1", "wrote 20 characters to docs/board.md")
         assert ran == "exit status 0\n# The board, changed\nREADME.md\ndocs\nran.txt\n", ran
         assert ended == f"ended: the command did not finish within {RUN_LIMIT:g} seconds, and it was ended with every process in its container\n", ended
@@ -69,11 +69,11 @@ async def test_the_worker_runs_commands_in_its_workspace(with_shell: Deployment)
         tree = trees(with_shell) / "T-1"
         assert (tree / "ran.txt").read_text(encoding="utf-8") == "ran\n"
         assert (tree / "waited.pid").exists()
-        assert take["in"]["check1"] == "none"
+        assert take["in"]["check"] == "none"
         assert await with_shell.containers.names() == []
 
         # Each call of run is in the trajectory, with the command and what it gave.
-        asked = {"role": "Work/worker", "keys": json.dumps({"taskId": "T-1"})}
+        asked = {"role": "Work/worker", "keys": json.dumps({"passId": "T-1.p1"})}
         [run] = (await rita.client.get("/trajectories", params=asked)).json()
         events = [one["event"] for one in run["events"]]
         calls = [event["toolCallName"] for event in events if event["type"] == "TOOL_CALL_START"]
@@ -120,27 +120,27 @@ async def test_a_sealed_patch_carries_the_result_of_the_project_s_check(with_che
         for project, task in tasks.items():
             take = await sealed(rita, task)
             said[project] = take["in"]
-        assert {project: given["check1"] for project, given in said.items()} == {"passing": "passed", "failing": "failed", "slow": "failed", "small": "none"}
+        assert {project: given["check"] for project, given in said.items()} == {"passing": "passed", "failing": "failed", "slow": "failed", "small": "none"}
         # The reviewer's record has the result beside the commit.
         held = values(await record(rita, "T-1"))
-        assert (held["commit1"], held["check1"]) == (said["passing"]["commit1"], "passed")
+        assert (held["commit"], held["check"]) == (said["passing"]["commit"], "passed")
 
-        passing = await checked(rita, "T-1", said["passing"]["commit1"])
+        passing = await checked(rita, "T-1", said["passing"]["commit"])
         assert (passing["result"], passing["status"], passing["check"]) == ("passed", 0, dict(CHECKS)["passing"])
         assert passing["output"] == "exit status 0\nthe board is there\n"
-        failing = await checked(rita, "T-2", said["failing"]["commit1"])
+        failing = await checked(rita, "T-2", said["failing"]["commit"])
         assert (failing["result"], failing["output"]) == ("failed", "exit status 1\nlooking for docs/missing.md\n")
-        slow = await checked(rita, "T-3", said["slow"]["commit1"])
+        slow = await checked(rita, "T-3", said["slow"]["commit"])
         assert (slow["result"], slow["status"]) == ("failed", None)
         assert slow["output"].startswith("ended: the command did not finish within 3 seconds") and slow["output"].endswith("begun\n"), slow
         # A project without a check has no output to read; the lead of Work reads one too; the others are refused.
-        assert (await rita.client.get("/workspaces/T-4/check", params={"commit": said["small"]["commit1"]})).status_code == 404
-        assert (await checked(olga, "T-1", said["passing"]["commit1"])) == passing
+        assert (await rita.client.get("/workspaces/T-4/check", params={"commit": said["small"]["commit"]})).status_code == 404
+        assert (await checked(olga, "T-1", said["passing"]["commit"])) == passing
         for person in (planning, oscar):
-            refusal = await person.client.get("/workspaces/T-1/check", params={"commit": said["passing"]["commit1"]})
+            refusal = await person.client.get("/workspaces/T-1/check", params={"commit": said["passing"]["commit"]})
             assert refusal.status_code == 403 and refusal.json()["error"] == "NotOfTheTask", (person.role, refusal.text)
         # Each check's worktree is gone; the task's own workspace is as the worker left it.
-        assert sorted(path.name for path in (with_checks.data / "workspaces" / "checks" / "T-1").iterdir()) == [f"{said['passing']['commit1']}.json"]
+        assert sorted(path.name for path in (with_checks.data / "workspaces" / "checks" / "T-1").iterdir()) == [f"{said['passing']['commit']}.json"]
 
 
 # -- the server and the workshop, without the mechanism ----------------------------------
@@ -157,7 +157,7 @@ def a_workspace(tmp_path: Path) -> Directory:
     return directory
 
 
-TURN = {"tinderbox": {"protocol": "Work", "role": "worker", "keys": {"taskId": "T-1"}}}
+TURN = {"tinderbox": {"protocol": "Work", "role": "worker", "keys": {"passId": "T-1.p1"}}}
 
 
 async def test_without_the_mechanism_the_server_has_no_run_tool(tmp_path: Path) -> None:

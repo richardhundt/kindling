@@ -1,7 +1,7 @@
 """The worker of the protocol ``Work``, as a function.
 
 It stands where an agent with a shell will stand, and answers at once:
-for each patch that its turn lets it report, a summary of what it would
+for each pass that its turn lets it report, a summary of what it would
 have done.  The deployment names it for the role ``Work/worker``:
 
     - id: worker
@@ -23,32 +23,25 @@ class Worker:
     """An actor of ``Work/worker``.  One step for each thing that a
     subclass might change: which template it answers, and what it says."""
 
-    PATCHES = ("Patch1", "Patch2", "Patch3")
-
     def __call__(self, turn: Turn) -> Any:
         template = self.chosen(turn["templates"])
         if template is None:
             return None
-        return Engine.fill(template, {self.supplied(template): self.summary(template)})
+        return Engine.fill(template, {"patch": self.summary(template)})
 
     def chosen(self, templates: list[Template]) -> Template | None:
-        """The template of a patch, when the turn has one."""
-        return next((template for template in templates if template["message"] in self.PATCHES), None)
-
-    def supplied(self, template: Template) -> str:
-        """The name of the patch that the template supplies: ``patch1`` for
-        ``Patch1``."""
-        return template["message"].lower()
+        """The template of ``Patch``, when the turn has one."""
+        return next((template for template in templates if template["message"] == "Patch"), None)
 
     def summary(self, template: Template) -> str:
         """What the worker says it did."""
         given: dict[str, Any] = template["in"]
-        number = template["message"][-1]
+        attempt: int = given["attempt"]
         title = given["title"]
-        fix = given.get(f"fix{int(number) - 1}")
-        if fix is None:
-            return f"Pass {number} of '{title}': did what the brief asks: {given['brief']}"
-        return f"Pass {number} of '{title}': fixed what the reviewer asked: {fix}"
+        fix = given.get("priorFix", "")
+        if not fix:
+            return f"Pass {attempt} of '{title}': did what the brief asks: {given['brief']}"
+        return f"Pass {attempt} of '{title}': fixed what the reviewer asked: {fix}"
 
 
 worker = Worker()

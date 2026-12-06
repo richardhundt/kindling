@@ -11,7 +11,7 @@ import { Board, type State, type Task } from "./board";
 import { Live, type Event as Heard } from "./live";
 import { Makeup, sections, type Component, type Document, type Section } from "./makeup";
 import { PLAN_LEAD } from "./plans";
-import { Story } from "./story";
+import { Story, parsePassId, passId } from "./story";
 import "./parts";
 import "./patch";
 import "./plans";
@@ -34,6 +34,7 @@ const TAGS: Record<State, string> = {
   "with the worker": "warning",
   parked: "danger",
   "in review": "warning",
+  fixes: "warning",
   done: "success",
   "not done": "danger",
 };
@@ -313,21 +314,34 @@ export class KindlingApp extends LitElement {
     });
   }
 
-  /** The assignment goes to the workshop, with the task's project. */
+  /** The assignment goes to the workshop, with the task's project, as pass 1. */
   private assign(board: Board, task: Task): Promise<void> {
     const opening = this.opening;
     if (opening === null) return Promise.resolve();
-    return this.act(() => api.send(opening, { taskId: task.id, projectId: board.project, title: task.title, brief: task.brief, assignedBy: this.me?.principal ?? "" }));
+    return this.act(() =>
+      api.send(opening, {
+        passId: passId(task.id, 1),
+        taskId: task.id,
+        projectId: board.project,
+        title: task.title,
+        brief: task.brief,
+        assignedBy: this.me?.principal ?? "",
+        attempt: 1,
+        priorCommit: "",
+        priorFix: "",
+      }),
+    );
   }
 
   // -- the reviewer's actions -------------------------------------------------------
 
   /** A take names the commit that it takes, as the workshop sealed it: the
-   * page copies it from the template, and nobody types it. */
+   * page copies it from the template, and nobody types it.  Return supplies
+   * `fix`, and Drop supplies `dropReason`. */
   private review(template: Template): Promise<void> {
     const values: Record<string, string> = {};
     for (const name of template.supply) {
-      if (name === "taken") values[name] = String(template.in[`commit${template.message.slice(-1)}`]);
+      if (name === "taken") values[name] = String(template.in.commit);
       else values[name] = this.draft.fix.trim();
     }
     return this.act(async () => {
@@ -490,14 +504,20 @@ export class KindlingApp extends LitElement {
           ${happened.length === 0
             ? html`<p class="muted">Nothing yet.</p>`
             : html`<ol class="history">
-                ${happened.map((step) => html`<li><strong>${step.kind === "message" ? step.what : step.kind}</strong> <span class="muted">${step.who}</span>: ${step.text}</li>`)}
+                ${happened.map(
+                  (step) =>
+                    html`<li>
+                      ${step.attempt !== undefined ? html`<span class="muted">[p${step.attempt}]</span> ` : nothing}<strong>${step.kind === "message" ? step.what : step.kind}</strong>
+                      <span class="muted">${step.who}</span>: ${step.text}
+                    </li>`,
+                )}
               </ol>`}
           ${this.me?.role === LEAD || this.me?.role === REVIEWER
             ? html`<h3>The patch</h3>
                 <kindling-patch .task=${task.id} .commit=${this.story.sealed(task.id)} .check=${this.story.checked(task.id)} .heard=${this.story.messages(task.id).length}></kindling-patch>`
             : nothing}
           <h3>What the worker's agent did</h3>
-          <kindling-trajectory .role=${WORKER} .keys=${{ taskId: task.id }}></kindling-trajectory>
+          ${this.renderTrajectories(task.id)}
           <h3>What you may do now</h3>
           ${this.renderActions(board, task)}
           <wa-button size="small" appearance="plain" @click=${() => (this.chosen = "")}>Back to what waits</wa-button>
@@ -524,26 +544,42 @@ export class KindlingApp extends LitElement {
         ${unassigned(state) ? depend : nothing}`;
     }
     if (role === OPERATOR) {
-      const parked = this.parked.find((turn) => turn.keys.taskId === task.id);
+      const parked = this.parked.find((turn) => parsePassId(turn.keys.passId)?.task === task.id);
       if (parked !== undefined) return html`<wa-button @click=${() => this.release(parked)}>Release the parked turn</wa-button>`;
     }
-    const turn = this.turns.find((one) => one.keys.taskId === task.id);
+    const turn = this.turns.find((one) => parsePassId(one.keys.passId)?.task === task.id);
     if (role !== REVIEWER || turn === undefined) return html`<p class="muted">Nothing.</p>`;
-    const take = turn.templates.find((template) => template.message.startsWith("Take"));
-    const back = turn.templates.find((template) => !template.message.startsWith("Take"));
+    const take = turn.templates.find((template) => template.message === "Take");
+    const ret = turn.templates.find((template) => template.message === "Return");
+    const drop = turn.templates.find((template) => template.message === "Drop");
     return html`
       <div class="stack">
-        ${take ? html`<wa-button variant="success" @click=${() => this.review(take)}>Take the patch, ${String(take.in[`commit${take.message.slice(-1)}`]).slice(0, 12)}</wa-button>` : nothing}
-        ${back
+        ${take ? html`<wa-button variant="success" @click=${() => this.review(take)}>Take the patch, ${String(take.in.commit).slice(0, 12)}</wa-button>` : nothing}
+        ${ret || drop
           ? html`
-              <wa-textarea label="What to fix" .value=${this.draft.fix} @input=${(event: Event) => (this.draft = { ...this.draft, fix: valueOf(event) })}></wa-textarea>
-              <wa-button variant=${back.message === "Drop" ? "danger" : "neutral"} ?disabled=${this.draft.fix.trim() === ""} @click=${() => this.review(back)}>
-                ${back.message === "Drop" ? "Send back: the task ends as not done" : "Send back"}
-              </wa-button>
+              <wa-textarea label="What to fix or why to drop" .value=${this.draft.fix} @input=${(event: Event) => (this.draft = { ...this.draft, fix: valueOf(event) })}></wa-textarea>
+              <div class="row">
+                ${ret ? html`<wa-button variant="neutral" ?disabled=${this.draft.fix.trim() === ""} @click=${() => this.review(ret)}>Send back</wa-button>` : nothing}
+                ${drop ? html`<wa-button variant="danger" ?disabled=${this.draft.fix.trim() === ""} @click=${() => this.review(drop)}>Drop: end as not done</wa-button>` : nothing}
+              </div>
             `
           : nothing}
       </div>
     `;
+  }
+
+  private renderTrajectories(task: string): TemplateResult {
+    const passes = this.story.passes(task);
+    if (passes.length <= 1) {
+      return html`<kindling-trajectory .role=${WORKER} .keys=${{ passId: passes[0] ?? passId(task, 1) }}></kindling-trajectory>`;
+    }
+    return html`${passes.map((id) => {
+      const attempt = parsePassId(id)?.attempt;
+      return html`<div class="stack">
+        <span class="muted">Pass ${attempt ?? id}</span>
+        <kindling-trajectory .role=${WORKER} .keys=${{ passId: id }}></kindling-trajectory>
+      </div>`;
+    })}`;
   }
 
   private renderWaiting(): TemplateResult {
@@ -554,8 +590,12 @@ export class KindlingApp extends LitElement {
         ? html`<p class="muted">Nothing waits for a review.</p>`
         : html`<ul>
             ${this.turns.map((turn) => {
-              const id = String(turn.keys.taskId);
-              return html`<li><a href="#" @click=${(event: Event) => (event.preventDefault(), (this.chosen = id))}>${this.board?.task(id)?.title ?? id}</a></li>`;
+              const parsed = parsePassId(turn.keys.passId);
+              const id = parsed?.task ?? String(turn.keys.passId);
+              return html`<li>
+                <a href="#" @click=${(event: Event) => (event.preventDefault(), (this.chosen = id))}>${this.board?.task(id)?.title ?? id}</a>
+                ${parsed !== undefined ? html` <span class="muted">(pass ${parsed.attempt})</span>` : nothing}
+              </li>`;
             })}
           </ul>`}
     `;

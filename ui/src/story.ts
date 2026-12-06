@@ -1,7 +1,8 @@
-// What happened to each task and to each plan, from the stream of the log
-// alone: each message that was sent, and each turn that was parked or
-// released.  The log is read from its start at each load of the page, and
-// the entries of each task and of each plan are kept here.
+// What happened to each task (grouped across all passes `<taskId>.p<n>`)
+// and to each plan, from the stream of the log alone: each message that was
+// sent, and each turn that was parked or released.  The log is read from its
+// start at each load of the page, and the entries of each task and of each
+// plan are kept here.
 // friction 012
 
 import type { Json } from "./api";
@@ -11,8 +12,24 @@ import type { Event } from "./live";
  * protocol, and the page knows the two protocols by their messages. */
 const PLAN = new Set(["Ask", "Propose", "Accept", "Decline", "Finish"]);
 
-/** The workshop's messages that end a task as not done. */
+/** The workshop's messages that always end a task as not done. */
 const ENDED = new Set(["Unavailable", "MergeFailed", "Dropped"]);
+
+/** Deterministic pass key for a task and 1-based attempt number. */
+export function passId(task: string, attempt: number): string {
+  return `${task}.p${attempt}`;
+}
+
+/** Parse `<taskId>.p<attempt>` (splitting on the last `.p`), or undefined. */
+export function parsePassId(given: unknown): { task: string; attempt: number } | undefined {
+  if (typeof given !== "string") return undefined;
+  const at = given.lastIndexOf(".p");
+  if (at <= 0) return undefined;
+  const task = given.slice(0, at);
+  const raw = given.slice(at + 2);
+  if (!/^[1-9][0-9]*$/.test(raw)) return undefined;
+  return { task, attempt: Number(raw) };
+}
 
 export interface Happening {
   offset: number;
@@ -22,6 +39,12 @@ export interface Happening {
   /** The role that sent it, and who when a person did. */
   who: string;
   text: string;
+  /** The pass key (`<taskId>.p<n>`) for entries of `Work`. */
+  passId?: string;
+  /** The 1-based attempt number for entries of `Work`. */
+  attempt?: number;
+  /** The outcome bound by a closing workshop message (`done`, `fixes`, `not_done`). */
+  outcome?: string;
   /** The commit's id of a patch that the workshop sealed. */
   commit?: string;
   /** What the project's check said of that commit: passed, failed, or none when the project has no check. */
@@ -61,16 +84,39 @@ export class Story {
     const entry = event.entry;
     if (entry.form === "host.entry/1" && entry.kind === "sent") {
       const message = entry.message as { message: string; keys: Json; in: Json; out: Json };
-      if (PLAN.has(message.message)) this.planned(event.offset, message, who(entry));
-      else this.worked(String(message.keys.taskId), { offset: event.offset, kind: "message", what: message.message, who: who(entry), text: said(message.message, message.out), commit: commitOf(message.message, message.out), check: checkOf(message.message, message.out) });
+      if (PLAN.has(message.message)) {
+        this.planned(event.offset, message, who(entry));
+      } else {
+        const pass = typeof message.keys.passId === "string" ? message.keys.passId : undefined;
+        const parsed = parsePassId(pass);
+        const task = parsed?.task ?? String(message.in.taskId ?? message.out.taskId ?? message.keys.taskId ?? "");
+        this.worked(task, {
+          offset: event.offset,
+          kind: "message",
+          what: message.message,
+          who: who(entry),
+          text: said(message.message, message.out),
+          passId: pass,
+          attempt: parsed?.attempt,
+          outcome: typeof message.out.outcome === "string" ? message.out.outcome : undefined,
+          commit: commitOf(message.message, message.out),
+          check: checkOf(message.message, message.out),
+        });
+      }
     }
     if (entry.form === "host.turn/1") {
       const keys = entry.keys as Json;
       const kind = entry.kind === "parked" ? "parked" : "released";
       const text = kind === "parked" ? `${entry.error}: ${entry.why} (${entry.reason}, after ${entry.attempts} asks)` : "asked again";
       const happening: Happening = { offset: event.offset, kind, what: String(entry.role), who: String(entry.role), text };
-      if (typeof keys.planId === "string") this.plans.get(keys.planId)?.happened.push(happening);
-      else this.worked(String(keys.taskId), happening);
+      if (typeof keys.planId === "string") {
+        this.plans.get(keys.planId)?.happened.push(happening);
+      } else {
+        const pass = typeof keys.passId === "string" ? keys.passId : undefined;
+        const parsed = parsePassId(pass);
+        const task = parsed?.task ?? String(keys.taskId ?? "");
+        this.worked(task, { ...happening, passId: pass, attempt: parsed?.attempt });
+      }
     }
     return true;
   }
@@ -111,9 +157,18 @@ export class Story {
     return this.tasks.get(task) ?? [];
   }
 
-  /** The messages of a task's work, in the order of the log. */
+  /** The messages of a task's work across all passes, in the order of the log. */
   messages(task: string): Happening[] {
     return this.of(task).filter((one) => one.kind === "message");
+  }
+
+  /** The distinct pass keys observed for a task, in the order they began. */
+  passes(task: string): string[] {
+    const seen: string[] = [];
+    for (const one of this.of(task)) {
+      if (one.passId !== undefined && !seen.includes(one.passId)) seen.push(one.passId);
+    }
+    return seen;
   }
 
   /** The turn of a task that is parked now, with why, or undefined. */
@@ -121,12 +176,17 @@ export class Story {
     return parkedIn(this.of(task));
   }
 
-  /** The outcome of a task when it has ended: the workshop's last message
-   * says it, Merged or one of the three that end a task as not done. */
-  outcome(task: string): "done" | "not_done" | undefined {
-    const last = this.messages(task).at(-1)?.what;
-    if (last === "Merged") return "done";
-    return last !== undefined && ENDED.has(last) ? "not_done" : undefined;
+  /** The outcome of a task from its latest closing workshop message:
+   * `done`, `not_done`, or `fixes` (between passes); undefined while a pass is open. */
+  outcome(task: string): "done" | "fixes" | "not_done" | undefined {
+    const last = this.messages(task).at(-1);
+    if (last === undefined) return undefined;
+    if (last.what === "Merged") return "done";
+    if (ENDED.has(last.what)) return "not_done";
+    if (last.what === "Returned") {
+      return last.outcome === "fixes" ? "fixes" : "not_done";
+    }
+    return undefined;
   }
 
   /** The commit of the last patch that the workshop sealed, as its message
@@ -168,24 +228,33 @@ function who(entry: Json): string {
 }
 
 function said(message: string, out: Json): string {
-  if (message === "Assign") return `of ${out.projectId}, by ${out.assignedBy}`;
+  if (message === "Assign") {
+    const base = `pass ${out.attempt} of ${out.projectId}, by ${out.assignedBy}`;
+    const fix = typeof out.priorFix === "string" && out.priorFix !== "" ? `; fixing: ${out.priorFix}` : "";
+    return base + fix;
+  }
   if (message === "Ready") return `the workspace is ready, on the branch ${out.workspace}`;
   if (message === "Unavailable") return `no workspace, and the task ends as not done: ${out.reason}`;
-  if (message.startsWith("Sealed")) return `the patch is committed as ${short(out[`commit${message.slice(-1)}`])}; ${checkSaid(String(out[`check${message.slice(-1)}`]))}`;
-  if (message.startsWith("Take")) return `taken: ${short(out.taken)}`;
-  if (message === "Drop") return `sent back for the last time: ${out.fix3}`;
+  if (message === "Patch") return String(out.patch);
+  if (message === "Sealed") return `the patch is committed as ${short(out.commit)}; ${checkSaid(String(out.check))}`;
+  if (message === "Take") return `taken: ${short(out.taken)}`;
+  if (message === "Return") return `sent back with fixes: ${out.fix}`;
+  if (message === "Drop") return `dropped: ${out.dropReason}`;
   if (message === "Merged") return `merged into the project's branch as ${short(out.merge)}: done`;
   if (message === "MergeFailed") return `not merged, and the task ends as not done: ${out.reason}`;
+  if (message === "Returned") {
+    return out.outcome === "fixes" ? "sent back for another pass" : "pass limit reached, and the task ends as not done";
+  }
   if (message === "Dropped") return "the workspace has ended, and the task ends as not done";
   return Object.values(out).map(String).join("; ");
 }
 
 function commitOf(message: string, out: Json): string | undefined {
-  return message.startsWith("Sealed") ? String(out[`commit${message.slice(-1)}`]) : undefined;
+  return message === "Sealed" ? String(out.commit) : undefined;
 }
 
 function checkOf(message: string, out: Json): string | undefined {
-  return message.startsWith("Sealed") ? String(out[`check${message.slice(-1)}`]) : undefined;
+  return message === "Sealed" ? String(out.check) : undefined;
 }
 
 /** What a sealed patch says of the project's check, in words. */

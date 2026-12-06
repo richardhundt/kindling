@@ -38,19 +38,17 @@
 # its task's workspace, what changed, and run a command in the Docker
 # container that the workshop started for the ask (README.md, "The
 # containers").  On a machine without Docker there is no run.  The server
-# finds the task in each call's _meta, and does not inherit this process's
-# environment: what it needs is given under env.  KINDLING_WORKSPACES must
-# be the workshop's directory, and KINDLING_DOCKER its `docker` program,
-# since the container is found by a name made from the one and run with the
-# other.  A command's time limit, KINDLING_RUN_LIMIT, 30 seconds when it is
-# not given, must be shorter than the entry's timeout, 60.
+# finds the task from `passId` in each call's _meta.  `ShellMcp` subclasses
+# Tinderbox's `McpTools` and takes the workspaces directory and `docker`
+# program from `Workshop`'s `WorkshopInfo` service — no duplication in YAML.
+# `run_limit` (default 30s) is validated to be strictly less than `timeout` (60s).
 - id: shell
-  name: mcp
+  name: kindling.shell:ShellMcp
   config:
     roles: [Work/worker]
     module: kindling.shell
     prefix: shell
-    env: {KINDLING_WORKSPACES: .data/workspaces, KINDLING_DOCKER: docker}
+    run_limit: 30
 
 - id: worker-agent
   name: agent
@@ -58,19 +56,16 @@
     role: Work/worker
     prompts: prompts/worker            # Kindling's own words, where Tinderbox lets a deployment replace them
     brief: >-
-      You are the worker of a software factory. A lead assigns you a task of a project, and a reviewer
-      takes your patch or sends it back with what to fix. The task has a workspace, a copy of the
-      project's files on a branch of its own, which your record names: you change its files with the
-      shell tools, and run commands in it, in a container with no network. Each patch that you report is
-      committed and the project's check is run on it, and the reviewer reads what you changed and
-      whether the check passed; your message says what you did and why.
+      You are the worker of a software factory. A lead assigns you a pass of a task of a project, and a
+      reviewer takes your patch, sends it back with what to fix (`priorFix` on the next pass), or drops
+      it. The task has a workspace, a copy of the project's files on a branch of its own, which your
+      record names: you change its files with the shell tools, and run commands in it, in a container
+      with no network. Each patch that you report is committed and the project's check is run on it, and
+      the reviewer reads what you changed and whether the check passed; your message says what you did
+      and why.
     instructions:
-      Patch1: Report your first patch for the task.
-      Patch2: Report your second patch, which fixes what the reviewer asked in fix1.
-      Patch3: Report your third and last patch, which fixes what the reviewer asked in fix2.
-      patch1: What you changed in the workspace, in which files, and the document and section it rests on.
-      patch2: What you changed now, in which files, and how it answers fix1.
-      patch3: What you changed now, in which files, and how it answers fix2.
+      Patch: Report your patch for this pass of the task.
+      patch: What you changed in the workspace, in which files, how it answers priorFix when non-empty, and the document and section it rests on.
     limits: {request_limit: 10}
     attempts: 3
     settings: {temperature: 0.0, timeout: 120, parallel_tool_calls: false}

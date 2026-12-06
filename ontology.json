@@ -24,10 +24,14 @@
                     {"name": "title", "required": true},
                     {"name": "brief"},
                     {"name": "assigned_by"},
-                    {"name": "patch1"}, {"name": "fix1"},
-                    {"name": "patch2"}, {"name": "fix2"},
-                    {"name": "patch3"}, {"name": "fix3"},
-                    {"name": "merge"}, {"name": "reason"},
+                    {"name": "pass_id"},
+                    {"name": "attempt", "type": "integer"},
+                    {"name": "patch"},
+                    {"name": "commit"},
+                    {"name": "check"},
+                    {"name": "fix"},
+                    {"name": "merge"},
+                    {"name": "reason"},
                     {"name": "outcome", "type": "Outcome"}]}
   ],
   "relationships": [
@@ -40,7 +44,8 @@
   ],
   "enumerations": {
     "Outcome": [{"value": "done", "description": "The reviewer took a patch, and the workshop merged it."},
-                {"value": "not_done", "description": "The workspace could not be made, the taken patch could not be merged, or three patches were sent back."}],
+                {"value": "fixes", "description": "The reviewer sent the patch back for fixes, and another pass is opened."},
+                {"value": "not_done", "description": "The workspace could not be made, the taken patch could not be merged, the pass was dropped, or the pass budget was exhausted."}],
     "DocumentKind": [{"value": "document", "description": "A document of the project: what a part is and the rules it keeps."},
                      {"value": "decision", "description": "A decision record: what was decided, and why."}]
   }

@@ -43,7 +43,7 @@ def test_a_path_of_work_that_ends_without_outcome_is_refuted() -> None:
     and gives that path, so ``proved`` above says that every path binds
     it."""
     charter = (APP / "protocols" / "work.charter").read_text(encoding="utf-8")
-    dropped = "    workshop -> lead.Dropped {\n      in taskId;\n      in fix3;\n      out outcome;\n"
+    dropped = "    workshop -> lead.Dropped {\n      in passId;\n      in taskId;\n      in dropReason;\n      out outcome;\n"
     assert dropped in charter
     made = json.loads(json.dumps(compile_protocol(charter.replace(dropped, dropped.replace("out outcome", "out merge")))))
     completes = made["head"]["verdicts"][0]["completes"]

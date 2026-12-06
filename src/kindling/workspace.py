@@ -62,6 +62,25 @@ class MergeRefused(WorkspaceError):
     """git did not merge the taken commit: a conflict, or a working tree that is in the way."""
 
 
+class BadPassId(WorkspaceError):
+    """A pass id that is not of the form ``<task>.p<attempt>``."""
+
+
+def pass_id(task: str, attempt: int) -> str:
+    """The enactment key for 1-based *attempt* of *task*: ``<task>.p<attempt>``."""
+    if attempt < 1:
+        raise BadPassId(f"attempt must be 1 or more, got {attempt}")
+    return f"{task}.p{attempt}"
+
+
+def parse_pass_id(given: str) -> tuple[str, int]:
+    """Split ``<task>.p<attempt>`` on the last ``.p`` into ``(task, attempt)``."""
+    task, separator, raw = given.rpartition(".p")
+    if not separator or not task or not raw.isdigit() or raw.startswith("0"):
+        raise BadPassId(f"{given!r} is not a pass id of the form '<task>.p<attempt>'")
+    return task, int(raw)
+
+
 def unlocked(path: Path) -> None:
     """Give the owner back the right to read, write and enter each file and
     directory under *path*, which a command in a container may have taken
@@ -199,3 +218,15 @@ class Directory:
         if workspace.ended:
             raise NoWorkspace(f"the task {task} has ended, and its workspace with it")
         return workspace
+
+    def open_workspaces(self) -> list[Workspace]:
+        """Every workspace under ``tasks/`` that has not ended."""
+        tasks = self.root / "tasks"
+        if not tasks.exists():
+            return []
+        found: list[Workspace] = []
+        for file in sorted(tasks.glob("*.json")):
+            workspace = Workspace(**json.loads(file.read_text(encoding="utf-8")))
+            if not workspace.ended:
+                found.append(workspace)
+        return found

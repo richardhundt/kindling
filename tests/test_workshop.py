@@ -1,14 +1,14 @@
 """The workshop prepares a task's workspace, seals each patch and merges a
 take, each in a turn of the role ``Work/workshop``, and says each failure
-in a message of ``Work`` (iteration 6).
+in a message of ``Work`` (iterations 6 and 9).
 
 Most tests run the deployment of ``agent.yml`` with the shell's script at
 the worker (``scripted.ShellWorker``) and the repository that the test
 makes for the projects of ``conftest.PROJECTS``.  The worker's agent lists
-and writes files through Kindling's MCP server, which finds its task in
-each call's ``_meta``.  One test asks the workshop's actor itself, on a
-host of the test's own.  No test reaches a model, and no git command
-reaches a repository that the test did not make.
+and writes files through Kindling's MCP server, which finds its task from
+``passId`` in each call's ``_meta``.  One test asks the workshop's actor
+itself, on a host of the test's own.  No test reaches a model, and no git
+command reaches a repository that the test did not make.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from tinderbox.runtime import load_protocol
 from conftest import APP, DOCKER, HERE, IMAGE, Deployment, repository, until
 from kindling.sandbox import Containers, Ran, deployment_of
 from kindling.workshop import Bench, Repository
-from kindling.workspace import Directory, Git
+from kindling.workspace import Directory, Git, pass_id
 from people import Json, Person, of_task, outcome, sent, signed_in
 
 SMALL = HERE / "small" / "makeup.yaml"
@@ -37,22 +37,22 @@ def trees(deployment: Deployment) -> Path:
     return deployment.data / "workspaces" / "trees"
 
 
-async def sealed(rita: Person, task: str, number: int = 1) -> Json:
-    """The reviewer's turn of *task* once the workshop has sealed its patch
-    *number*: the template of ``TakeN``, whose ``in`` has the patch and the
-    commit's id."""
+async def sealed(rita: Person, task: str, attempt: int = 1) -> Json:
+    """The reviewer's turn of *task* pass *attempt* once the workshop has
+    sealed its patch: the template of ``Take``, whose ``in`` has ``patch``,
+    ``commit`` and ``check``."""
 
     async def look() -> Json | None:
-        turn = await rita.turn(task)
-        found: Json | None = next((template for template in turn["templates"] if template["message"] == f"Take{number}"), None) if turn is not None else None
+        turn = await rita.turn(task, attempt)
+        found: Json | None = next((template for template in turn["templates"] if template["message"] == "Take"), None) if turn is not None else None
         return found
 
-    return await until(look, f"Sealed{number} of {task} in rita's turn")
+    return await until(look, f"Sealed of {task} pass {attempt} in rita's turn")
 
 
-async def record(person: Person, task: str) -> list[Json]:
-    """The cells of *person*'s record of *task*."""
-    answer = await person.client.get("/record", params={"keys": json.dumps({"taskId": task})})
+async def record(person: Person, task: str, attempt: int = 1) -> list[Json]:
+    """The cells of *person*'s record of pass *attempt* of *task*."""
+    answer = await person.client.get("/record", params={"keys": json.dumps({"passId": pass_id(task, attempt)})})
     assert answer.status_code == 200, answer.text
     cells: list[Json] = answer.json()["cells"]
     return cells
@@ -66,14 +66,18 @@ def messages(cells: list[Json]) -> list[str]:
     return [message for cell in cells for message in cell["messages"]]
 
 
-async def ended(lead: Person, task: str, message: str) -> Json:
-    """The values of the lead's record of *task* once *message* of the workshop is in it."""
+async def ended(lead: Person, task: str, message: str, attempt: int = 1) -> Json:
+    """The values of the lead's record of pass *attempt* of *task* once
+    *message* of the workshop is in it."""
 
     async def look() -> Json | None:
-        cells = await record(lead, task)
+        answer = await lead.client.get("/record", params={"keys": json.dumps({"passId": pass_id(task, attempt)})})
+        if answer.status_code != 200:
+            return None
+        cells: list[Json] = answer.json()["cells"]
         return values(cells) if message in messages(cells) else None
 
-    return await until(look, f"{message} of {task} in the lead's record")
+    return await until(look, f"{message} of {task} pass {attempt} in the lead's record")
 
 
 async def test_the_worker_begins_after_ready_and_writes_in_its_workspace(with_shell: Deployment) -> None:
@@ -98,13 +102,13 @@ async def test_the_worker_begins_after_ready_and_writes_in_its_workspace(with_sh
         take = await sealed(rita, "T-1")
 
         # The worker was asked once, after Ready, and its record named the workspace: the script's patch says which.
-        workspace, found, wrote, refused = take["in"]["patch1"].split("; ")
+        workspace, found, wrote, refused = take["in"]["patch"].split("; ")
         assert workspace == "in kindling/T-1"
         assert json.loads(found.removeprefix("found ")) == ["README.md", "docs/board.md"]
         assert wrote == f"wrote {len(board)} characters to docs/board.md"
         assert refused.startswith("refused: ") and "'../outside.md' is outside the workspace" in refused
         entries = await olga.entries(8, task="T-1")
-        assert sent(entries) == ["Assign", "Ready", "Patch1", "Sealed1"]
+        assert sent(entries) == ["Assign", "Ready", "Patch", "Sealed"]
 
         # The file is in the workspace of T-1, and the project's own files are as they were.
         tree = trees(with_shell) / "T-1"
@@ -115,7 +119,7 @@ async def test_the_worker_begins_after_ready_and_writes_in_its_workspace(with_sh
         assert not (tree / "closed.txt").exists()
 
         # Each call of an MCP tool is in the turn's trajectory, with its arguments and its result; one run, one ask.
-        asked = {"role": "Work/worker", "keys": json.dumps({"taskId": "T-1"})}
+        asked = {"role": "Work/worker", "keys": json.dumps({"passId": "T-1.p1"})}
         [run] = (await rita.client.get("/trajectories", params=asked)).json()
         events = [one["event"] for one in run["events"]]
         calls = [event["toolCallName"] for event in events if event["type"] == "TOOL_CALL_START"]
@@ -127,9 +131,9 @@ async def test_the_worker_begins_after_ready_and_writes_in_its_workspace(with_sh
         assert "+Each task with its state." in results[3]
 
         # The reviewer's turn has the commit's id, and it is the last commit of the task's branch.
-        commit = take["in"]["commit1"]
+        commit = take["in"]["commit"]
         git = Git(with_shell.repository)
-        assert commit == git.head("kindling/T-1") and git.out("log", "-1", "--format=%s", commit).strip() == "Patch1 of T-1"
+        assert commit == git.head("kindling/T-1") and git.out("log", "-1", "--format=%s", commit).strip() == "Patch 1 of T-1"
         # The patch up to it: the one file, from the commit that the workspace began from.
         answer = await rita.client.get("/workspaces/T-1/patch", params={"commit": commit})
         assert answer.status_code == 200, answer.text
@@ -172,26 +176,26 @@ async def test_a_project_with_no_repository_and_a_task_that_names_no_branch_are_
 
 
 async def test_each_sealed_patch_is_a_commit_in_the_reviewer_s_record_and_a_take_is_merged(with_shell: Deployment) -> None:
-    """A patch sent back is worked on in the same workspace; each pass is a
-    commit, whose id the reviewer's record has, and the route gives the
-    difference up to each.  The take is merged into ``main``: ``Merged``,
-    with the merge's commit, and the workspace has ended."""
+    """A patch sent back is worked on in the same workspace in the next pass;
+    each pass is a commit, whose id the reviewer's record for that pass has,
+    and the route gives the difference up to each.  The take is merged into
+    ``main``: ``Merged``, with the merge's commit, and the workspace has ended."""
     with_shell.makeup(SMALL, "small", "Small")
     git = Git(with_shell.repository)
     began = git.head("main")
     async with signed_in(with_shell, "olga", "Work/lead") as olga, signed_in(with_shell, "rita") as rita:
         await olga.plan("small", "T-1", "The board", "write docs/states.md: open, done", about="small:board")
         assert (await olga.assign("T-1")).status_code == 201
-        await sealed(rita, "T-1")
-        assert (await rita.review("T-1", "Return1", {"fix1": "write docs/states.md: open, held, done; write docs/held.md: A held task waits."})).status_code == 201
+        await sealed(rita, "T-1", attempt=1)
+        assert (await rita.review("T-1", "Return", {"fix": "write docs/states.md: open, held, done; write docs/held.md: A held task waits."}, attempt=1)).status_code == 201
 
         # The second pass found what the first wrote.
-        take = await sealed(rita, "T-1", 2)
-        assert take["in"]["patch2"].startswith('in kindling/T-1; found ["README.md", "docs/board.md", "docs/states.md"]; '), take
-        # The reviewer's record has the commit of each sealed patch, and each is a commit of the branch.
-        held = values(await record(rita, "T-1"))
-        first, second = held["commit1"], held["commit2"]
-        assert git.out("log", "--format=%H %s", f"{began}..kindling/T-1").splitlines() == [f"{second} Patch2 of T-1", f"{first} Patch1 of T-1"]
+        take = await sealed(rita, "T-1", attempt=2)
+        assert take["in"]["patch"].startswith('in kindling/T-1; found ["README.md", "docs/board.md", "docs/states.md"]; '), take
+        # The reviewer's record for each pass has that pass's sealed commit, and each is a commit of the branch.
+        first = values(await record(rita, "T-1", attempt=1))["commit"]
+        second = values(await record(rita, "T-1", attempt=2))["commit"]
+        assert git.out("log", "--format=%H %s", f"{began}..kindling/T-1").splitlines() == [f"{second} Patch 2 of T-1", f"{first} Patch 1 of T-1"]
         for commit, files in ((first, ["docs/states.md"]), (second, ["docs/held.md", "docs/states.md"])):
             given = (await rita.client.get("/workspaces/T-1/patch", params={"commit": commit})).json()
             assert (given["head"], given["files"]) == (commit, files)
@@ -199,15 +203,16 @@ async def test_each_sealed_patch_is_a_commit_in_the_reviewer_s_record_and_a_take
         # The project's branch has not moved.
         assert git.head("main") == began
 
-        assert (await rita.take("T-1", "Take2")).status_code == 201
-        said = await ended(olga, "T-1", "Merged")
+        assert (await rita.take("T-1", attempt=2)).status_code == 201
+        said = await ended(olga, "T-1", "Merged", attempt=2)
         assert said["outcome"] == "done" and said["merge"] == git.head("main")
         assert await outcome(olga, "T-1") == "done"
         # The project's branch has the change, in its files too, by a merge of the taken commit.
         assert git.out("log", "-1", "--format=%s %P", "main").strip() == f"Take T-1 {began} {second}"
         assert git.out("show", "main:docs/states.md") == "open, held, done"
         assert (with_shell.repository / "docs" / "held.md").read_text(encoding="utf-8") == "A held task waits."
-        assert messages(await record(olga, "T-1")) == ["Assign", "Merged"]
+        assert messages(await record(olga, "T-1", attempt=1)) == ["Assign", "Returned"]
+        assert messages(await record(olga, "T-1", attempt=2)) == ["Assign", "Merged"]
         # The workspace has ended; its patch is still read.
         given = (await olga.client.get("/workspaces/T-1/patch")).json()
         assert (given["ended"], given["files"]) == (True, ["docs/held.md", "docs/states.md"])
@@ -229,18 +234,18 @@ async def test_two_tasks_write_one_file_and_the_second_take_cannot_be_merged(wit
         for task in ("T-1", "T-2"):
             take = await sealed(rita, task)
             # Each found only the project's files: not the other's notes.
-            assert take["in"]["patch1"].startswith(f'in kindling/{task}; found ["README.md", "docs/board.md"]; wrote 15 characters to notes.md'), take
+            assert take["in"]["patch"].startswith(f'in kindling/{task}; found ["README.md", "docs/board.md"]; wrote 15 characters to notes.md'), take
             assert (trees(with_shell) / task / "notes.md").read_text(encoding="utf-8") == f"written for {task}"
-            given = (await rita.client.get(f"/workspaces/{task}/patch", params={"commit": take["in"]["commit1"]})).json()
+            given = (await rita.client.get(f"/workspaces/{task}/patch", params={"commit": take["in"]["commit"]})).json()
             assert f"+written for {task}" in given["diff"]
         assert not (with_shell.repository / "notes.md").exists()
 
-        assert (await rita.take("T-1", "Take1")).status_code == 201
+        assert (await rita.take("T-1", attempt=1)).status_code == 201
         assert (await ended(olga, "T-1", "Merged"))["outcome"] == "done"
         merged = git.head("main")
         assert (with_shell.repository / "notes.md").read_text(encoding="utf-8") == "written for T-1"
 
-        assert (await rita.take("T-2", "Take1")).status_code == 201
+        assert (await rita.take("T-2", attempt=1)).status_code == 201
         said = await ended(olga, "T-2", "MergeFailed")
         assert said["outcome"] == "not_done" and "git did not merge" in said["reason"] and "notes.md" in said["reason"], said
         assert await outcome(olga, "T-2") == "not_done"
@@ -261,8 +266,8 @@ async def test_an_ask_that_failed_leaves_nothing_for_the_next(with_shell: Deploy
         assert (await olga.assign("T-1")).status_code == 201
         take = await sealed(rita, "T-1")
         # The second ask found the project's files and not the first ask's.
-        assert take["in"]["patch1"].startswith('in kindling/T-1; found ["README.md", "docs/board.md"]; wrote 4 characters to docs/kept.md'), take
-        asked = {"role": "Work/worker", "keys": json.dumps({"taskId": "T-1"})}
+        assert take["in"]["patch"].startswith('in kindling/T-1; found ["README.md", "docs/board.md"]; wrote 4 characters to docs/kept.md'), take
+        asked = {"role": "Work/worker", "keys": json.dumps({"passId": "T-1.p1"})}
         runs = (await rita.client.get("/trajectories", params=asked)).json()
         assert len(runs) == 2
         first = [str(event["event"]["content"]) for event in runs[0]["events"] if event["event"]["type"] == "TOOL_CALL_RESULT"]
@@ -297,10 +302,10 @@ async def test_the_workshop_asked_twice_for_a_turn_does_its_work_once(tmp_path: 
     project = repository(tmp_path / "repository")
     git = Git(project)
     containers = Counted(deployment_of(tmp_path / "workspaces"), DOCKER)
-    bench = Bench(Directory(tmp_path / "workspaces"), {"small": Repository(path=str(project), check="test -f notes.md")}, tmp_path, containers, 10.0, IMAGE)
+    bench = Bench(Directory(tmp_path / "workspaces"), {"small": Repository(path=str(project), check="test -f notes.md")}, tmp_path, containers, 10.0, IMAGE, passes=2)
     host = Host(SqliteLog.create(tmp_path / "work.log"), [(WORK, role) for role in ("lead", "workshop", "worker", "reviewer")], MemoryState())
     hash = WORK.content_hash
-    keys = {"taskId": "T-1"}
+    keys = {"passId": "T-1.p1"}
 
     async def twice(role: str) -> Any:
         turn = host.turn(hash, role, keys)
@@ -316,23 +321,27 @@ async def test_the_workshop_asked_twice_for_a_turn_does_its_work_once(tmp_path: 
         [template] = [template for template in turn["templates"] if template["message"] == message]
         assert word(host.submit(role, Engine.fill(template, values))) == "accepted"
 
-    send("lead", "Assign", {"taskId": "T-1", "projectId": "small", "title": "One", "brief": "One thing", "assignedBy": "olga"})
+    send(
+        "lead",
+        "Assign",
+        {"passId": "T-1.p1", "taskId": "T-1", "projectId": "small", "title": "One", "brief": "One thing", "assignedBy": "olga", "attempt": 1, "priorCommit": "", "priorFix": ""},
+    )
     ready = await twice("workshop")
     assert (ready["message"], ready["out"]) == ("Ready", {"workspace": "kindling/T-1"})
     assert git.out("worktree", "list").count("kindling/T-1") == 1
 
     (tmp_path / "workspaces" / "trees" / "T-1" / "notes.md").write_text("one", encoding="utf-8")
-    send("worker", "Patch1", {"patch1": "notes"})
-    sealed = await twice("workshop")
-    assert sealed["out"]["commit1"] == git.head("kindling/T-1")
+    send("worker", "Patch", {"patch": "notes"})
+    sealed_msg = await twice("workshop")
+    assert sealed_msg["out"]["commit"] == git.head("kindling/T-1")
     assert git.out("rev-list", "--count", "main..kindling/T-1").strip() == "1"
     # The check ran once, on the sealed commit, and its worktree is gone.
-    assert (sealed["out"]["check1"], containers.runs) == ("passed", 1)
+    assert (sealed_msg["out"]["check"], containers.runs) == ("passed", 1)
     # The check's container is gone with its ask.
     assert await containers.names() == []
     assert [line.split()[0] for line in git.out("worktree", "list").splitlines()][1:] == [str((tmp_path / "workspaces" / "trees" / "T-1").resolve())]
 
-    send("reviewer", "Take1", {"taken": sealed["out"]["commit1"]})
+    send("reviewer", "Take", {"taken": sealed_msg["out"]["commit"]})
     merged = await twice("workshop")
     assert (merged["message"], merged["out"]) == ("Merged", {"merge": git.head("main"), "outcome": "done"})
     assert git.out("rev-list", "--count", "--merges", "main").strip() == "1"

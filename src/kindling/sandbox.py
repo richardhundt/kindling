@@ -45,6 +45,8 @@ import subprocess
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from tinderbox.host import TransientError
+
 DOCKER = "docker"
 """The program, found on ``PATH`` unless the deployment names a path."""
 LABEL = "kindling.deployment"
@@ -100,10 +102,10 @@ class BadLimit(SandboxError):
     """A limit of the settings that Docker would not take."""
 
 
-class ContainerNotStarted(SandboxError):
-    """Docker did not start an ask's container.  A transient failure: the
-    runtime's policy asks the turn again, and then parks it
-    (``kindling.runtime``)."""
+class ContainerNotStarted(SandboxError, TransientError):
+    """Docker did not start an ask's container.  Subclasses Tinderbox's
+    ``TransientError`` so every ``RetryPolicy`` asks the turn again and
+    then parks it without a custom runtime plugin."""
 
 
 class NotStarted(SandboxError):

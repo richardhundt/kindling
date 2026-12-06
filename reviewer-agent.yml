@@ -1,0 +1,55 @@
+# Kindling with an autonomous agent at the reviewer (`Work/reviewer`):
+# a composable patch over tinderbox.yml (and optionally agent.yml).
+# Human-reviewer deployments simply omit this patch and keep Rita signing
+# in as `Work/reviewer`.
+#
+# Like agent.yml, this patch names no model: configure `reviewer-agent`'s
+# model in model.yml (see model.example.yml).  Then, from the root of the
+# checkout:
+#
+#   _venv/bin/python -m firebox plan apps/kindling/tinderbox.yml --patch apps/kindling/agent.yml --patch apps/kindling/reviewer-agent.yml --patch apps/kindling/model.yml
+#   _venv/bin/python -m firebox run  apps/kindling/tinderbox.yml --patch apps/kindling/agent.yml --patch apps/kindling/reviewer-agent.yml --patch apps/kindling/model.yml
+
+# Read-only Git review MCP server for `Work/reviewer`: inspects git's
+# object store at a validated commit SHA of the task's branch and reads
+# saved project check outputs—zero write tools, zero shell, zero
+# containers.  `ReviewMcp` subclasses Tinderbox's `McpTools` and takes the
+# workspaces directory from `Workshop`'s `WorkshopInfo` service with no
+# duplication in YAML.
+- id: review
+  name: kindling.review:ReviewMcp
+  config:
+    roles: [Work/reviewer]
+    module: kindling.review
+    prefix: review
+
+# Knowledge tools for `Work/reviewer`, added as its own entry so this
+# patch composes cleanly over `agent.yml` without overwriting
+# `knowledge-tools`'s role list.
+- id: reviewer-knowledge-tools
+  name: knowledge-tools
+  config:
+    roles: [Work/reviewer]
+
+- id: reviewer-agent
+  name: agent
+  config:
+    role: Work/reviewer
+    prompts: prompts/reviewer          # Kindling's own words for the reviewer
+    brief: >-
+      You are the reviewer of a software factory. After the workshop commits a worker's patch and runs
+      the project's check, you inspect the sealed commit using your read-only git review tools and the
+      knowledge base—never modifying any files—and decide whether to Take the exact commit for merge,
+      Return it with concrete actionable fixes for the next pass, or Drop the task if it cannot be
+      completed as specified.
+    instructions:
+      Take: Accept the sealed commit for merge into the project's branch.
+      Return: Send the sealed patch back to the worker with concrete instructions for the next pass.
+      Drop: Drop the task as not done only when it cannot be completed as specified.
+      taken: The exact commit SHA from Sealed that you inspected and approve.
+      fix: Concrete, actionable instructions describing what failed or is wrong and how to fix it.
+      dropReason: Why the task cannot be completed as specified.
+    limits: {request_limit: 10}
+    attempts: 3
+    settings: {temperature: 0.0, timeout: 120, parallel_tool_calls: false}
+    # model: in model.yml, this machine's own

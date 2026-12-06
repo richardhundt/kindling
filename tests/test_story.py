@@ -48,28 +48,30 @@ async def test_the_story(deployment: Deployment) -> None:
         assert (await olga.assign("T-1")).status_code == 201
 
         # 5. Rita sends it back once, then takes the second patch.
-        answer = await rita.review("T-1", "Return1", {"fix1": "Show the state of each task"})
+        answer = await rita.review("T-1", "Return", {"fix": "Show the state of each task"}, attempt=1)
         assert answer.status_code == 201, answer.text
-        answer = await rita.take("T-1", "Take2")
+        answer = await rita.take("T-1", attempt=2)
         assert answer.status_code == 201, answer.text
         assert await rita.turn("T-1") is None
         assert await outcome(olga, "T-1") == "done"
         facts = await olga.task("T-1")
         assert facts["assigned_by"] == "olga"
-        assert facts["fix1"] == "Show the state of each task"
-        assert "fixed what the reviewer asked: Show the state of each task" in facts["patch2"]
+        assert facts["pass_id"] == "T-1.p2"
+        assert facts["attempt"] == 2
+        assert facts["fix"] == "Show the state of each task"
+        assert "fixed what the reviewer asked: Show the state of each task" in facts["patch"]
 
-        # T-2 is ready now.  Three patches are sent back: it ends as not done.
+        # T-2 is ready now.  Three passes returned (default passes=3): it ends as not done.
         assert (await olga.assign("T-2")).status_code == 201
-        assert (await rita.review("T-2", "Return1", {"fix1": "No"})).status_code == 201
-        assert (await rita.review("T-2", "Return2", {"fix2": "Still no"})).status_code == 201
-        assert (await rita.review("T-2", "Drop", {"fix3": "Not this way"})).status_code == 201
+        assert (await rita.review("T-2", "Return", {"fix": "No"}, attempt=1)).status_code == 201
+        assert (await rita.review("T-2", "Return", {"fix": "Still no"}, attempt=2)).status_code == 201
+        assert (await rita.review("T-2", "Return", {"fix": "Not this way"}, attempt=3)).status_code == 201
         assert await outcome(olga, "T-2") == "not_done"
 
-        # The lead's record has only what the protocol sends her; her stream has the rest.
-        record = await olga.client.get("/record", params={"keys": json.dumps({"taskId": "T-2"})})
+        # The lead's record for pass 3 has only what the protocol sends her; her stream has the rest.
+        record = await olga.client.get("/record", params={"keys": json.dumps({"passId": "T-2.p3"})})
         assert record.status_code == 200, record.text
-        assert [message for cell in record.json()["cells"] for message in cell["messages"]] == ["Assign", "Dropped"]
+        assert [message for cell in record.json()["cells"] for message in cell["messages"]] == ["Assign", "Returned"]
 
         # The operator: nothing parked, and the bridge at the end of the log.
         parked = await oscar.client.get("/parked")
@@ -92,9 +94,9 @@ async def test_the_lead_and_the_reviewer_follow_every_message(deployment: Deploy
         await olga.client.put("/entities/Project/P-1", json={"project_id": "P-1", "name": "Kindling"})
         await olga.plan("P-1", "T-1", "One", "One thing")
         assert (await olga.assign("T-1")).status_code == 201
-        assert (await rita.review("T-1", "Return1", {"fix1": "Again"})).status_code == 201
-        assert (await rita.take("T-1", "Take2")).status_code == 201
-        every = ["Assign", "Ready", "Patch1", "Sealed1", "Return1", "Patch2", "Sealed2", "Take2", "Merged"]
+        assert (await rita.review("T-1", "Return", {"fix": "Again"}, attempt=1)).status_code == 201
+        assert (await rita.take("T-1", attempt=2)).status_code == 201
+        every = ["Assign", "Ready", "Patch", "Sealed", "Return", "Returned", "Assign", "Ready", "Patch", "Sealed", "Take", "Merged"]
         for person in (olga, rita):
             entries = await person.entries(2 * len(every), task="T-1")
             assert sent(entries) == every, person.name
@@ -108,7 +110,7 @@ async def test_the_lead_does_not_operate(deployment: Deployment) -> None:
         assert (await olga.client.get("/parked")).status_code == 200
         assert (await rita.client.get("/parked")).status_code == 403
         for person in (olga, rita):
-            release = await person.client.post("/parked/release", json={"role": "Work/worker", "keys": {"taskId": "T-1"}})
+            release = await person.client.post("/parked/release", json={"role": "Work/worker", "keys": {"passId": "T-1.p1"}})
             assert release.status_code == 403 and release.json()["error"] == "PermissionDeniedError"
             assert (await person.client.get("/consumers")).status_code == 403
 
@@ -120,15 +122,15 @@ async def test_a_second_tab(deployment: Deployment) -> None:
         await olga.client.put("/entities/Project/P-1", json={"project_id": "P-1", "name": "Kindling"})
         await olga.plan("P-1", "T-1", "One", "One thing")
         assert (await olga.assign("T-1")).status_code == 201
-        turn = await until(lambda: rita.turn("T-1"), "rita's turn")
-        take = next(template for template in turn["templates"] if template["message"] == "Take1")
-        back = next(template for template in turn["templates"] if template["message"] == "Return1")
-        taken = {"taken": take["in"]["commit1"]}
+        turn = await until(lambda: rita.turn("T-1", attempt=1), "rita's turn")
+        take = next(template for template in turn["templates"] if template["message"] == "Take")
+        back = next(template for template in turn["templates"] if template["message"] == "Return")
+        taken = {"taken": take["in"]["commit"]}
         assert (await rita.send(take, taken)).status_code == 201
         assert (await rita.send(take, taken)).status_code == 200
-        assert (await rita.send(back, {"fix1": "Too late"})).status_code == 409
+        assert (await rita.send(back, {"fix": "Too late"})).status_code == 409
         assert await outcome(olga, "T-1") == "done"
-        assert "fix1" not in await olga.task("T-1")
+        assert "fix" not in await olga.task("T-1")
 
 
 async def test_the_engine_takes_a_blocked_task(deployment: Deployment) -> None:

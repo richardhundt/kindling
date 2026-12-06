@@ -77,7 +77,7 @@ async def test_the_parts_are_the_operators(deployment: Deployment) -> None:
             "runtime-routes", "event-routes", "trajectory-routes", "session", "cors", "webserver", "parts", "supervisor",
         ]
         assert {part["state"] for part in listed["parts"]} == {"active"}
-        assert (found["runtime"]["kind"], found["worker"]["kind"], found["workshop"]["kind"], found["parts"]["kind"]) == ("FactoryRuntime", "FunctionRole", "Workshop", "Parts")
+        assert (found["runtime"]["kind"], found["worker"]["kind"], found["workshop"]["kind"], found["parts"]["kind"]) == ("ProtocolRuntime", "FunctionRole", "Workshop", "Parts")
         assert found["runtime"]["error"] is None
         refused = await olga.client.get("/parts")
         assert (refused.status_code, refused.json()["error"]) == (403, "PermissionDeniedError")
@@ -140,7 +140,7 @@ async def test_a_broken_worker_is_given_up_and_the_corrected_file_takes_the_task
             await until_true(active, "the worker active again")
             assert changes[-1] == {**changes[-1], "id": "worker", "state": "active"}
             # Olga's session holds, and the stream that she opened at the start goes on.
-            assert (await rita.take("T-1", "Take1")).status_code == 201
+            assert (await rita.take("T-1", attempt=1)).status_code == 201
             assert await outcome(olga, "T-1") == "done"
             assert deployment.process.poll() is None and deployment.process.pid == pid
             olgas.cancel()
@@ -150,7 +150,7 @@ async def test_a_broken_worker_is_given_up_and_the_corrected_file_takes_the_task
                     await task
                 except asyncio.CancelledError:
                     pass
-            assert "Patch1" in [entry["entry"]["message"]["message"] for entry in entries if entry["entry"]["form"] == "host.entry/1"]
+            assert "Patch" in [entry["entry"]["message"]["message"] for entry in entries if entry["entry"]["form"] == "host.entry/1"]
         said = deployment.said()
     assert "gives up on 'worker'" in said
     assert "the deployment file was applied: replaced worker" in said

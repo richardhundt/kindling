@@ -1,0 +1,8 @@
+# 036 `McpTools` is not generic over its config class and has no `env` hook
+
+class:      awkward
+doing:      Subclassing `tinderbox.mcp.McpTools` as `kindling.shell:ShellMcp` with a `run_limit` config field and injecting `KINDLING_WORKSPACES` and `KINDLING_DOCKER` from `Workshop`'s `WorkshopInfo` service.
+expected:   `McpTools` would take a config type parameter like `RoleActor[C: RoleConfig = RoleConfig]` (`firebox/docs/kernel.md`, "A plugin and its context") so `class ShellMcp(McpTools[ShellMcpConfig])` works, and a hook would let a subclass supply stdio environment variables cleanly.
+got:        `McpTools` is `class McpTools(Plugin[McpConfig])`. Subscripting `McpTools[ShellMcpConfig]` fails; inheriting `(McpTools, Plugin[ShellMcpConfig])` fails pyright (`Plugin[ShellMcpConfig]` incompatible with `Plugin[McpConfig]`); setting `Config = ShellMcpConfig` inside the class body is silently overwritten back to `McpConfig` by `Plugin.__init_subclass__` reading inherited `McpTools.__orig_bases__` (`BadEntry: Extra inputs are not permitted` on `run_limit`). In addition, `toolset(self, root: Path)` takes `root` rather than `ctx` and constructs `StdioTransport` directly from `self.config.env` with no `env()` hook.
+workaround: Assign `ShellMcp.Config = ShellMcpConfig` after class definition (and preserve it in `__init_subclass__`), stash `ctx.get(WorkshopInfo)` in `mount`, and temporarily replace `self.config` via `model_copy(update={"env": ...})` around `super().toolset(root)` in `src/kindling/shell.py` (`ShellMcp`).
+easier if:  `McpTools` were defined as `class McpTools[C: McpConfig = McpConfig](Plugin[C])` and exposed a subclass hook for the stdio server's environment.

@@ -7,7 +7,7 @@
 import { api, type Entity } from "./api";
 import type { Story } from "./story";
 
-export type State = "blocked" | "ready" | "with the workshop" | "with the worker" | "parked" | "in review" | "done" | "not done";
+export type State = "blocked" | "ready" | "with the workshop" | "with the worker" | "parked" | "in review" | "fixes" | "done" | "not done";
 
 export interface Task {
   id: string;
@@ -54,18 +54,25 @@ export class Board {
     const outcome = story.outcome(task.id);
     if (outcome === "done") return "done";
     if (outcome === "not_done") return "not done";
+    if (outcome === "fixes") return "fixes";
     const last = story.messages(task.id).at(-1);
     if (last === undefined) return this.ready(task, story) ? "ready" : "blocked";
     if (story.parked(task.id) !== undefined) return "parked";
-    if (last.what.startsWith("Sealed")) return "in review";
-    return last.what === "Ready" || last.what.startsWith("Return") ? "with the worker" : "with the workshop";
+    if (last.what === "Sealed") return "in review";
+    return last.what === "Ready" ? "with the worker" : "with the workshop";
   }
 
   /** Open, and no open task that it depends on blocks it.  Only the page
    * holds this: the engine takes an Assign of any task. */
   ready(task: Task, story: Story): boolean {
     // friction 004
-    return story.messages(task.id).length === 0 && task.after.every((id) => story.outcome(id) !== undefined);
+    return (
+      story.messages(task.id).length === 0 &&
+      task.after.every((id) => {
+        const outcome = story.outcome(id);
+        return outcome === "done" || outcome === "not_done";
+      })
+    );
   }
 }
 

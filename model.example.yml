@@ -23,3 +23,11 @@
       url: ENDPOINT
       name: MODEL
       key_env: KINDLING_MODEL_KEY
+
+# Optional: uncomment when composing with `--patch apps/kindling/reviewer-agent.yml`.
+# - id: reviewer-agent
+#   config:
+#     model:
+#       url: ENDPOINT
+#       name: MODEL
+#       key_env: KINDLING_MODEL_KEY

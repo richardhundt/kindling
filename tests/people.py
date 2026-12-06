@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 
 from conftest import Deployment, until
+from kindling.workspace import BadPassId, parse_pass_id, pass_id
 
 type Json = dict[str, Any]
 
@@ -69,22 +70,48 @@ class Person:
         properties: Json = answer.json()["properties"]
         return properties
 
-    async def assign(self, task: str) -> httpx.Response:
-        """Assign *task* to the workshop, with the project that it is of."""
+    async def assign(self, task: str, attempt: int = 1, prior_commit: str = "", prior_fix: str = "") -> httpx.Response:
+        """Assign *task* to the workshop, with the project that it is of, as pass *attempt*."""
         opening = await self.client.get("/opening")
         assert opening.status_code == 200, opening.text
         [template] = opening.json()["templates"]
         properties = await self.task(task)
         [project] = [link["target"]["id"] for link in await self.links(type="of_project", source_type="Task", source_id=task)]
-        return await self.send(template, {"taskId": task, "projectId": project, "title": properties["title"], "brief": properties.get("brief", ""), "assignedBy": self.name})
+        return await self.send(
+            template,
+            {
+                "passId": pass_id(task, attempt),
+                "taskId": task,
+                "projectId": project,
+                "title": properties["title"],
+                "brief": properties.get("brief", ""),
+                "assignedBy": self.name,
+                "attempt": attempt,
+                "priorCommit": prior_commit,
+                "priorFix": prior_fix,
+            },
+        )
 
-    async def turn(self, task: str) -> Json | None:
-        """The turn of this person's role in the work on *task*, when it
-        has one."""
+    async def turn(self, task: str, attempt: int | None = None) -> Json | None:
+        """The turn of this person's role in the work on *task* (optionally
+        pinned to *attempt*), when it has one."""
         answer = await self.client.get("/turns")
         assert answer.status_code == 200, answer.text
-        turn: Json | None = next((turn for turn in answer.json() if turn["keys"] == {"taskId": task}), None)
-        return turn
+        if attempt is not None:
+            wanted = {"passId": pass_id(task, attempt)}
+            found: Json | None = next((turn for turn in answer.json() if turn["keys"] == wanted), None)
+            return found
+        for turn in answer.json():
+            given = turn["keys"].get("passId")
+            if isinstance(given, str):
+                try:
+                    parsed_task, _ = parse_pass_id(given)
+                except BadPassId:
+                    continue
+                if parsed_task == task:
+                    matched: Json = turn
+                    return matched
+        return None
 
     async def send(self, template: Json, values: Json) -> httpx.Response:
         """A filled template, as ``docs/runtime.md`` gives it beside
@@ -92,32 +119,30 @@ class Person:
         transaction = {"protocol": template["protocol"], "message": template["message"], "keys": template["keys"], "out": values}
         return await self.client.post("/messages", json={"transaction": transaction})
 
-    async def review(self, task: str, message: str, values: Json) -> httpx.Response:
-        """Send *message* of the turn that the reviewer has for *task*, once
-        the worker's patch is there."""
+    async def review(self, task: str, message: str, values: Json, attempt: int | None = None) -> httpx.Response:
+        """Send *message* of the turn that the reviewer has for *task*
+        (pass *attempt*, if given), once the worker's patch is sealed."""
 
         async def look() -> Json | None:
-            turn = await self.turn(task)
+            turn = await self.turn(task, attempt)
             templates = [] if turn is None else turn["templates"]
             found: Json | None = next((template for template in templates if template["message"] == message), None)
             return found
 
         return await self.send(await until(look, f"{message} in a turn of {self.name} for {task}"), values)
 
-    async def take(self, task: str, message: str) -> httpx.Response:
-        """Take the sealed patch of *task* that *message* takes, ``Take2``
-        say, by its commit, as the page does: the id is copied from the
-        template, and nobody types it."""
-        number = message.removeprefix("Take")
+    async def take(self, task: str, attempt: int | None = None) -> httpx.Response:
+        """Take the sealed patch of *task* (pass *attempt*, if given) by its
+        commit, as the page does: the id is copied from the template."""
 
         async def look() -> Json | None:
-            turn = await self.turn(task)
+            turn = await self.turn(task, attempt)
             templates = [] if turn is None else turn["templates"]
-            found: Json | None = next((template for template in templates if template["message"] == message), None)
+            found: Json | None = next((template for template in templates if template["message"] == "Take"), None)
             return found
 
-        template = await until(look, f"{message} in a turn of {self.name} for {task}")
-        return await self.send(template, {"taken": template["in"][f"commit{number}"]})
+        template = await until(look, f"Take in a turn of {self.name} for {task}")
+        return await self.send(template, {"taken": template["in"]["commit"]})
 
     async def ask(self, plan: str, project: str, goal: str) -> httpx.Response:
         """Ask for a plan of *goal*, as the lead of ``Plan``: the page mints
@@ -174,8 +199,15 @@ def of_task(entry: Json) -> str | None:
     """The task of an entry of the log: of a message, or of a turn that was
     parked or released."""
     keys: Json = entry["message"]["keys"] if entry["form"] == "host.entry/1" else entry.get("keys", {})
-    task: str | None = keys.get("taskId")
-    return task
+    given = keys.get("passId")
+    if isinstance(given, str):
+        try:
+            task, _ = parse_pass_id(given)
+            return task
+        except BadPassId:
+            pass
+    fallback: str | None = keys.get("taskId")
+    return fallback
 
 
 def sent(entries: list[Json]) -> list[str]:
@@ -197,10 +229,11 @@ async def signed_in(deployment: Deployment, name: str, role: str | None = None) 
 
 
 async def outcome(person: Person, task: str) -> str:
-    """The outcome of *task*, once the bridge has written it."""
+    """The terminal outcome (``done`` or ``not_done``) of *task*, once the
+    bridge has written it."""
 
     async def look() -> str | None:
         found: str | None = (await person.task(task)).get("outcome")
-        return found
+        return found if found in ("done", "not_done") else None
 
     return await until(look, f"the outcome of {task}")
