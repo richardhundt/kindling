@@ -133,7 +133,7 @@ def evaluate(
     """Band a classification as ``("auto", reason)`` or ``("escalated", reason)``."""
     reasons: list[str] = []
     if confidence < config.min_confidence:
-        reasons.append(f"confidence {confidence:.2f} below min_confidence {config.min_confidence:.2f}")
+        reasons.append(f"confidence {confidence:.3f} below min_confidence {config.min_confidence:.3f}")
     if config.require_actionable and not actionable:
         reasons.append("task is not actionable")
     if risk not in config.auto_risks:

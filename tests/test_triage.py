@@ -261,7 +261,7 @@ async def test_triage_decision_model_over_http_and_in_band_confidence_banding(tm
                 # T-low has min probability 0.42 < policy min_confidence 0.80 -> escalated IN-BAND, zero parked turns!
                 low = await wait_triage_field(olga, "T-low", "triage_band", "escalated")
                 assert low["confidence"] == pytest.approx(0.42)
-                assert "confidence 0.42 below min_confidence 0.80" in low["triage_reason"]
+                assert "confidence 0.420 below min_confidence 0.800" in low["triage_reason"]
                 assert (await oscar.client.get("/parked")).json() == []
 
                 # Olga decides the low-confidence escalated task in-band.

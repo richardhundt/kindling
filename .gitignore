@@ -7,3 +7,5 @@ ui/dist/
 model.yml
 # This machine's repositories of the projects: copy repositories.example.yml.
 repositories.yml
+# This machine's Forgejo configuration: copy forge.example.yml.
+forge.yml
