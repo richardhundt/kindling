@@ -11,7 +11,7 @@ A programmer who builds an application on Tinderbox and has its documents. You d
 | | |
 |---|---|
 | **Write** | Only under `apps/kindling/`. |
-| **Read first** | Tinderbox's documents: `README.md`, `docs/plugins.md` and firebox's [kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), `docs/runtime.md`, `docs/host.md`, `docs/server.md`, `docs/gate.md`, `docs/knowledge.md`, `docs/bridge.md`, `docs/actors.md`, `docs/tools.md`, `docs/mcp.md`, `docs/trajectory.md`, and `examples/`. Firebox's checkout is beside this one, `~/Code/firebox`, to read. |
+| **Read first** | Tinderbox's documents: `README.md`, `docs/plugins.md` and firebox's [kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), `docs/runtime.md`, `docs/host.md`, `docs/server.md`, `docs/gate.md`, `docs/knowledge.md`, `docs/bridge.md`, `docs/actors.md`, `docs/tools.md`, `docs/mcp.md`, `docs/limits.md`, `docs/trajectory.md`, and `examples/`. Firebox's checkout is beside this one, `~/Code/firebox`, to read. |
 | **Read when the documents do not answer** | `src/tinderbox/` and `tests/`. Each time you had to, that is a note of the class `docs`. |
 | **Read as a picture of what a software factory does** | `~/Projects/agents/knap`, an application on another stack. Copy no code from it. **Never open its `secrets` directory.** |
 | **Do not touch** | Anything else in this checkout, `~/Code/flint-lang`, `~/Projects/flint-platform`. |
@@ -44,7 +44,13 @@ You do not design the change to Tinderbox. One sentence on what would have made 
 - **One test run at a time.** Every wait has a limit. Do not use `pkill` or `killall`; end only a process that you started, by its id. There is no `timeout` command on macOS. Do not write a loop that waits on `pgrep -f`, `tail -f` or `until … sleep`.
 - **Ports:** the API on `8765`, the page's dev server on `5188`. These belong to others and are not to be used or stopped: 7070 to 7072, 7080, 7095, 5173 to 5175, 7280, 7281, 8000.
 - **The network:** only to install the page's packages and to read public documentation. Put no name, path or detail of this project or its owner in any request.
-- Do not touch Docker, do not use SSH, do not change a setting of the system.
+- Do not use SSH, and do not change a setting of the system, of the Docker daemon or of Docker Desktop.
+- **Docker** (Richard withdrew "do not touch Docker" on 2026-12-05; these rules are Claude's). The program is `~/.docker/bin/docker` on this machine, and it may be missing from the `PATH` of your shell.
+  - **Images:** use only `python:3.13-slim` and `alpine:latest`, which are on this machine. Never pull, build, tag or remove an image. Start a container with `--pull never`.
+  - **Containers:** create only containers that carry a label of your own, and remove each when the test or the hand run that made it ends. Never stop, remove, change or read into a container, network or volume that you did not make. Other projects' containers run on this machine.
+  - **Limits:** every container that you start has a memory limit, a limit on processes and no network. Probe a limit only in a container that you gave a small limit. Never run a loop that forks or allocates without end.
+  - **Mounts:** mount only directories that the test made, under its temporary directory. Never mount the home directory, this checkout or the Docker socket.
+  - Before you report, list the containers with your label (`docker ps -a --filter label=…`) and say that there are none.
 
 ## The commands
 

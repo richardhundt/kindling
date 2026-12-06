@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -17,6 +18,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from kindling.sandbox import Containers, deployment_of
 from kindling.workspace import Git
 
 HERE = Path(__file__).parent
@@ -61,6 +63,10 @@ RUN_LIMIT = 2.0
 """Seconds that a command of the worker's may take in the tests."""
 CHECK_LIMIT = 3.0
 """Seconds that a project's check may take in the tests."""
+DOCKER = shutil.which("docker") or str(Path.home() / ".docker" / "bin" / "docker")
+"""The ``docker`` program: on ``PATH``, or where Docker Desktop puts it."""
+IMAGE = "python:3.13-slim"
+"""The image of the tests' containers, one of the two that the tests may use.  It is never pulled."""
 
 
 class Deployment:
@@ -68,14 +74,16 @@ class Deployment:
     with the *patches*, and last a patch that moves what it keeps to *data*
     and its port to *port*, and gives the projects of ``PROJECTS`` the
     repository ``repository`` beside *data*, which the test makes, and the
-    projects of *checks* the same repository and their check.  A plugin of
-    the tests' own is found by its module in ``tests/``."""
+    projects of *checks* the same repository and their check, and the
+    workshop the *settings* besides.  A plugin of the tests' own is found by
+    its module in ``tests/``."""
 
-    def __init__(self, data: Path, port: int, patches: tuple[Path, ...] = (), checks: tuple[tuple[str, str], ...] = ()) -> None:
+    def __init__(self, data: Path, port: int, patches: tuple[Path, ...] = (), checks: tuple[tuple[str, str], ...] = (), settings: dict[str, str] | None = None) -> None:
         self.data = data
         self.port = port
         self.patches = patches
         self.checks = checks
+        self.settings = settings or {}
         self.url = f"http://127.0.0.1:{port}"
         self.process: subprocess.Popen[bytes] | None = None
 
@@ -98,7 +106,7 @@ class Deployment:
                     f"- {{id: trajectory, config: {{file: {self.data / 'work.trajectories'}}}}}",
                     f"- {{id: knowledge, config: {{directory: {self.data / 'kb'}}}}}",
                     f"- {{id: webserver, config: {{port: {self.port}}}}}",
-                    workshop(self.data, {project: self.repository for project in PROJECTS}, dict(self.checks)),
+                    workshop(self.data, {project: self.repository for project in PROJECTS}, dict(self.checks), self.settings),
                 ]
             ),
             encoding="utf-8",
@@ -131,6 +139,17 @@ class Deployment:
     def said(self) -> str:
         return (self.data / "run.out").read_text(encoding="utf-8", errors="replace")
 
+    @property
+    def containers(self) -> Containers:
+        """The containers of this deployment, by its directory of workspaces."""
+        return Containers(deployment_of(self.data / "workspaces"), DOCKER)
+
+    def kill(self) -> None:
+        """End the process at once, as a crash would, by its id."""
+        assert self.process is not None
+        self.process.kill()
+        self.process.wait(STOP)
+
     def stop(self) -> int:
         """End the process by its id, and its code."""
         assert self.process is not None
@@ -160,14 +179,16 @@ class Deployment:
 
 
 @asynccontextmanager
-async def deployed(data: Path, *patches: Path, checks: tuple[tuple[str, str], ...] = ()) -> AsyncIterator[Deployment]:
-    made = Deployment(data, port_free(PORT), patches, checks)
+async def deployed(data: Path, *patches: Path, checks: tuple[tuple[str, str], ...] = (), settings: dict[str, str] | None = None) -> AsyncIterator[Deployment]:
+    made = Deployment(data, port_free(PORT), patches, checks, settings)
     made.setup()
     await made.start()
     try:
         yield made
     finally:
         made.stop()
+        # A test leaves no container of its own behind, whatever it ended with.
+        await made.containers.remove_left()
 
 
 @pytest.fixture
@@ -190,22 +211,24 @@ SCRIPTED = """\
 """What the tests' patch over ``agent.yml`` has besides the worker."""
 
 
-def workshop(data: Path, repositories: dict[str, Path], checks: dict[str, str]) -> str:
-    """The line of a patch that keeps the workspaces in *data*, gives the
-    projects of *repositories* their repository, on ``main``, and the
-    projects of *checks* the first repository and their check."""
+def workshop(data: Path, repositories: dict[str, Path], checks: dict[str, str], settings: dict[str, str] | None = None) -> str:
+    """The line of a patch that keeps the workspaces in *data*, names the
+    ``docker`` program and the image, gives the projects of *repositories*
+    their repository, on ``main``, the projects of *checks* the first
+    repository and their check, and the workshop the *settings* besides."""
     [first, *_] = repositories.values()
     given = [f"{project}: {{path: {path}, branch: main}}" for project, path in repositories.items()]
     given += [f"{project}: {{path: {first}, branch: main, check: {json.dumps(check)}}}" for project, check in checks.items()]
-    return f"- {{id: workshop, config: {{directory: {data / 'workspaces'}, data: {data}, limit: {CHECK_LIMIT}, repositories: {{{', '.join(given)}}}}}}}\n"
+    more = "".join(f", {name}: {value}" for name, value in (settings or {}).items())
+    return f"- {{id: workshop, config: {{directory: {data / 'workspaces'}, docker: {DOCKER}, image: {IMAGE}, limit: {CHECK_LIMIT}{more}, repositories: {{{', '.join(given)}}}}}}}\n"
 
 
 def shell(data: Path) -> str:
     """The line of a patch over ``agent.yml`` that tells the MCP server,
     which the plugin ``mcp`` starts and which inherits no variable of the
     deployment's (``docs/mcp.md``, MCP-7), where the workspaces are, which
-    data directory a command may not read, and the time limit of a command."""
-    return f"- {{id: shell, config: {{env: {{KINDLING_WORKSPACES: {data / 'workspaces'}, KINDLING_DATA: {data}, KINDLING_RUN_LIMIT: '{RUN_LIMIT}'}}}}}}\n"
+    ``docker`` program runs a command, and the time limit of a command."""
+    return f"- {{id: shell, config: {{env: {{KINDLING_WORKSPACES: {data / 'workspaces'}, KINDLING_DOCKER: {DOCKER}, KINDLING_RUN_LIMIT: '{RUN_LIMIT}'}}}}}}\n"
 
 
 @pytest.fixture

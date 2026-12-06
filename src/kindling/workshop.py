@@ -7,13 +7,16 @@ and says what came of it in a message of the protocol.
       config:
         role: Work/workshop
         directory: .data/workspaces
+        image: python:3.13-slim
+        containers: 2
         repositories:
           small: {path: /somewhere/small, branch: main, check: "python3 -m pytest -q"}
 
 A project is given a repository by the deployment: a git repository on
 the machine, by the project's id, with the branch that a taken commit is
-merged into, and the project's check, a shell command, if it has one.
-The workshop's turns:
+merged into, the project's check, a shell command, if it has one, and the
+image of its containers, when it is not the workshop's.  The workshop's
+turns:
 
     after Assign    makes the task's workspace, a worktree on the branch kindling/<task>:  Ready, with the branch's name
                     or cannot, and says why:                                                Unavailable, with the reason
@@ -23,12 +26,12 @@ The workshop's turns:
     after Drop      ends the workspace; the branch stays:                                   Dropped
 
 The check runs in a worktree of its own at the sealed commit, under
-``checks/<task>/``, confined by ``kindling.sandbox`` as the worker's
-commands are, with a time limit.  Its result is ``passed`` when it exits
-with 0, ``failed`` otherwise and when it is ended at its limit, and
-``none`` when the project names no check.  Its output is kept by the
-commit's id.  The deployment names the check, never the model.  A machine
-without the sandbox fails the workshop's mount when a project names a check.
+``checks/<task>/``, in a container of its own (``kindling.sandbox``), with
+a time limit.  Its result is ``passed`` when it exits with 0, ``failed``
+otherwise and when it is ended at its limit, and ``none`` when the project
+names no check.  Its output is kept by the commit's id.  The deployment
+names the check, never the model.  A machine without Docker, or without
+the image, fails the workshop's mount when a project names a check.
 
 Each way the work can fail in the domain is one of those messages.  Only a
 bug raises.  Each turn is safe to ask twice: a second ask finds the
@@ -37,6 +40,20 @@ worktree, the commit or the merge that the first made.
 Before each ask of the worker, the task's workspace is put back to its
 last commit, in the path of the ask, so that what a failed ask wrote is
 gone.
+
+The asks that run commands each have a container (iteration 8): each ask
+of the worker, in a container on its task's workspace, in which
+Kindling's MCP server runs the worker's commands; and each ask of the
+workshop that seals a patch of a project with a check, whose check runs in
+a container of its own.  The workshop's listener of ``Asking`` takes one of
+``containers`` slots for such an ask, waiting while none is free, starts
+the worker's container, goes on to the actor, and at the ask's end removes
+the container and gives the slot back.  So no more than ``containers``
+containers exist at once, and an ask does not begin without its container.
+A container that Docker does not start fails the ask with
+``ContainerNotStarted``, which ``kindling.runtime`` names as transient.  At
+its mount the workshop removes each container of its deployment that is
+left: what a killed deployment left behind.
 
 Its route:
 
@@ -50,7 +67,6 @@ import asyncio
 import json
 import logging
 import re
-import shutil
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -59,15 +75,16 @@ from firebox import Context, Next
 from flint.engine import Engine
 from flint.engine.types import Template
 from flint.model.protocol import Protocol
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from tinderbox.host import Actor, Turn
 from tinderbox.knowledge import NotFound
 from tinderbox.rest import RestApp
 from tinderbox.rest.deps import Caller
+from tinderbox.limits import Slots
 from tinderbox.runtime import Asking, RoleActor, RoleConfig, Runtime
 
-from kindling.sandbox import PATH, NoSandbox, Place, Sandbox, user_home
+from kindling.sandbox import DOCKER, Containers, NoImage, NoSandbox, Place, Rules, deployment_of
 from kindling.workspace import Directory, Git, MergeRefused, NoRepository, NotOfTheBranch, NotOnBranch, Workspace, WorkspaceError, unlocked
 
 log = logging.getLogger(__name__)
@@ -83,6 +100,8 @@ class Repository(BaseModel):
     """The project's branch: a take merges into it, and it must be the one that is checked out."""
     check: str | None = None
     """The project's check, a shell command that the workshop runs on each sealed commit; none when the project has no check."""
+    image: str | None = None
+    """The image of the project's containers; the workshop's ``image`` when none."""
 
 
 class WorkshopConfig(RoleConfig):
@@ -91,15 +110,21 @@ class WorkshopConfig(RoleConfig):
     repositories: dict[str, Repository] = {}
     """The repository of each project, by the project's id."""
     worker: str = "Work/worker"
-    """The role whose every ask begins at the last commit of its task's workspace."""
-    data: str = ".data"
-    """The deployment's data directory, which a check may not read, taken from the deployment's directory."""
-    readable: list[str] = []
-    """The paths that a check may read although they are under the home or the data directory: a toolchain, say."""
-    path: str = PATH
-    """The ``PATH`` of a check."""
+    """The role whose every ask begins at the last commit of its task's workspace, and runs in a container."""
     limit: float = 120.0
     """The seconds that a check may take."""
+    docker: str = DOCKER
+    """The ``docker`` program: a name on ``PATH``, or a path."""
+    image: str | None = None
+    """The image of every container, unless a project names its own.  It is never pulled."""
+    containers: int = Field(default=2, ge=1)
+    """How many containers exist at once."""
+    memory: str = "1g"
+    """The memory of one container, with no swap beyond it, in Docker's words."""
+    processes: int = Field(default=256, ge=1)
+    """The processes of one container."""
+    processors: float = Field(default=2.0, gt=0)
+    """The processors of one container."""
 
 
 class Checked(BaseModel):
@@ -134,12 +159,14 @@ class Bench:
     thing that a subclass might change: each kind of turn, and each piece
     of git work in it.  The git work runs in a thread."""
 
-    def __init__(self, directory: Directory, repositories: dict[str, Repository], root: Path, sandbox: Sandbox, limit: float) -> None:
+    def __init__(self, directory: Directory, repositories: dict[str, Repository], root: Path, containers: Containers, limit: float, image: str | None = None) -> None:
         self.directory = directory
         self.repositories = repositories
         self.root = root
-        self.sandbox = sandbox
+        self.containers = containers
         self.limit = limit
+        self.default = image
+        """The image of a project that names none."""
 
     async def __call__(self, turn: Turn) -> Any:
         by: dict[str, Template] = {template["message"]: template for template in turn["templates"]}
@@ -209,35 +236,43 @@ class Bench:
         kept = self.kept_check(workspace.task, commit)
         if kept is not None:
             return kept.result
+        image = self.image(workspace.project)
+        if image is None:
+            raise NoImage(f"the project {workspace.project} names a check and no image: the workshop's mount refuses that")
         place = await asyncio.to_thread(self.checkout, workspace, commit)
+        name = self.containers.name("check", workspace.task)
         try:
-            ran = await self.sandbox.run(check, place, self.limit)
+            await self.containers.start(name, image, place)
+            ran = await self.containers.run(name, check, place.workspace, self.limit)
         finally:
+            await self.containers.remove(name)
             await asyncio.to_thread(self.cleared, workspace, place)
         done = Checked(task=workspace.task, commit=commit, check=check, result="passed" if ran.status == 0 else "failed", status=ran.status, output=ran.said())
         await asyncio.to_thread(self.keep_check, done)
         log.info("the check of %s at %s: %s", workspace.task, commit[:12], done.result)
         return done.result
 
+    def image(self, project: str) -> str | None:
+        """The image of *project*'s containers, or ``None`` when neither the project nor the workshop names one."""
+        given = self.repositories.get(project)
+        return (given.image if given is not None else None) or self.default
+
     def checkout(self, workspace: Workspace, commit: str) -> Place:
-        """A detached worktree at *commit* for the check, and a scratch
-        directory beside it, both new: what an ask before left is gone."""
-        place = Place(workspace=self.directory.checks(workspace.task) / commit, scratch=self.directory.checks(workspace.task) / f"{commit}.scratch", repository=Path(workspace.repository))
+        """A detached worktree at *commit* for the check, new: what an ask
+        before left is gone."""
+        place = Place(workspace=self.directory.checks(workspace.task) / commit, repository=Path(workspace.repository))
         self.cleared(workspace, place)
         place.workspace.parent.mkdir(parents=True, exist_ok=True)
         Git(Path(workspace.repository)).run("worktree", "add", "-q", "--detach", str(place.workspace), commit)
         return place
 
     def cleared(self, workspace: Workspace, place: Place) -> None:
-        """Take the check's worktree and its scratch directory away."""
+        """Take the check's worktree away."""
         repository = Git(Path(workspace.repository))
         if place.workspace.exists():
             unlocked(place.workspace)
             repository.run("worktree", "remove", "--force", str(place.workspace))
         repository.run("worktree", "prune")
-        if place.scratch.exists():
-            unlocked(place.scratch)
-            shutil.rmtree(place.scratch)
 
     def check_file(self, task: str, commit: str) -> Path:
         return self.directory.checks(task) / f"{commit}.json"
@@ -332,10 +367,6 @@ class Bench:
         if Path(workspace.tree).exists():
             unlocked(Path(workspace.tree))
             Git(Path(workspace.repository)).run("worktree", "remove", "--force", workspace.tree)
-        scratch = self.directory.scratch(workspace.task)
-        if scratch.exists():
-            unlocked(scratch)
-            shutil.rmtree(scratch)
         self.directory.put(Workspace(**{**workspace.__dict__, "ended": True}))
 
     def reset(self, task: str) -> None:
@@ -367,21 +398,36 @@ class NotOfTheTask(PermissionError):
 
 class Workshop(RoleActor[WorkshopConfig]):
     """Gives ``Work/workshop`` its actor, puts a workspace back before each
-    ask of the worker, and gives each task's patch to the roles of ``Work``
+    ask of the worker, gives each ask that runs commands its container
+    under a limit, and gives each task's patch to the roles of ``Work``
     that take part in it.
 
     One step for each thing that a subclass might change: the actor, the
-    repositories that are checked, the reset before an ask, the routes."""
+    repositories that are checked, the containers, the reset before an
+    ask, the hold of an ask, the routes."""
 
     needs = (Runtime, RestApp)
+    slots: Slots
+    """The containers that may exist at once, counted."""
+    contained: bool
+    """Whether the asks that run commands have containers: this machine has Docker."""
 
     async def mount(self, ctx: Context) -> None:
         await asyncio.to_thread(self.checked, ctx.root)
-        self.confined(self.sandbox(ctx))
         bench = self.bench(ctx)
+        self.contained = await asyncio.to_thread(self.confined, bench.containers)
+        self.slots = Slots(self.config.containers)
         bench.directory.root.mkdir(parents=True, exist_ok=True)
+        if self.contained:
+            left = await bench.containers.remove_left()
+            if left:
+                log.info("removed the containers that a deployment before left: %s", ", ".join(left))
+            # A task that the kernel left behind may still have one.
+            ctx.defer(bench.containers.remove_left)
+        else:
+            log.warning("no containers: the program %r is not there or its daemon does not answer, so no command runs", self.config.docker)
         await super().mount(ctx)  # friction 031
-        ctx.on(Asking, lambda asking, next: self.begun(bench, asking, next))
+        ctx.on(Asking, lambda asking, next: self.held(bench, asking, next))
         await ctx.enter(ctx.get(RestApp).include(self.router(ctx.get(Runtime), bench.directory)))
 
     def actor(self, ctx: Context, protocol: Protocol, role: str) -> Actor:
@@ -391,20 +437,31 @@ class Workshop(RoleActor[WorkshopConfig]):
         return Directory((ctx.root / self.config.directory).resolve())
 
     def bench(self, ctx: Context) -> Bench:
-        return Bench(self.directory(ctx), self.config.repositories, ctx.root, self.sandbox(ctx), self.config.limit)
+        return Bench(self.directory(ctx), self.config.repositories, ctx.root, self.containers(ctx), self.config.limit, self.config.image)
 
-    def sandbox(self, ctx: Context) -> Sandbox:
-        """The sandbox of the checks: the user's home and the deployment's
-        data directory denied, with the workspaces."""
-        denied = [ctx.root / self.config.data, self.directory(ctx).root]
-        return Sandbox(home=user_home(), denied=denied, readable=[ctx.root / one for one in self.config.readable], path=self.config.path)
+    def containers(self, ctx: Context) -> Containers:
+        """The containers of this deployment, by its directory of workspaces, with the limits of the entry."""
+        rules = Rules(memory=self.config.memory, processes=self.config.processes, processors=self.config.processors)
+        return Containers(deployment_of(self.directory(ctx).root), self.config.docker, rules)
 
-    def confined(self, sandbox: Sandbox) -> None:
-        """A project that names a check needs the sandbox: without it the
-        workshop is not mounted, and no check runs unconfined."""
+    def confined(self, containers: Containers) -> bool:
+        """Whether the asks have containers.  A project that names a check
+        needs Docker and an image: without them the workshop is not
+        mounted, and no check runs outside a container.  Each image that
+        is named must be on this machine, since none is pulled."""
         named = sorted(project for project, given in self.config.repositories.items() if given.check is not None)
-        if named and not sandbox.available():
-            raise NoSandbox(f"the projects {', '.join(named)} name a check, and {sandbox.program} is not on this machine")
+        if not containers.available():
+            if named:
+                raise NoSandbox(f"the projects {', '.join(named)} name a check, and the program {containers.program!r} is not there or its daemon does not answer")
+            return False
+        images = {one for one in (self.config.image, *(given.image for given in self.config.repositories.values())) if one is not None}
+        missing = sorted(image for image in images if not containers.has(image))
+        if missing:
+            raise NoImage(f"the images {', '.join(missing)} are not on this machine, and none is pulled")
+        bare = [project for project in named if (self.config.repositories[project].image or self.config.image) is None]
+        if bare:
+            raise NoImage(f"the projects {', '.join(bare)} name a check and no image, and the workshop names none")
+        return True
 
     def checked(self, root: Path) -> None:
         """Each repository is the top of a git repository, has its branch,
@@ -421,14 +478,56 @@ class Workshop(RoleActor[WorkshopConfig]):
             if not Git(path).holds(given.branch, given.branch):
                 raise NotARepository(f"the repository of {project}, {path}, has no branch {given.branch}")
 
-    async def begun(self, bench: Bench, asking: Asking, next: Next[Asking]) -> Any:
+    async def held(self, bench: Bench, asking: Asking, next: Next[Asking]) -> Any:
         """Before an ask of the worker, its task's workspace is put back to
-        its last commit.  The worker is asked only after ``Ready``, so the
-        workspace is there."""
+        its last commit; the worker is asked only after ``Ready``, so the
+        workspace is there.  An ask that runs commands then waits for a
+        slot, has its container, and gives both back at its end."""
         if asking.role == self.config.worker:
             [task] = {template["keys"]["taskId"] for template in asking.turn["templates"]}
             await asyncio.to_thread(bench.reset, task)
+            workspace = bench.directory.open(task)
+            image = bench.image(workspace.project)
+            if self.contained and image is not None:
+                return await self.held_in(bench, "work", workspace, image, next)
+            return await next()
+        if asking.role == self.config.role and self.contained:
+            workspace = self.sealing_a_check(bench, asking)
+            if workspace is not None:
+                # The check's container is started by the actor, on the worktree that it makes.
+                return await self.held_in(bench, "check", workspace, None, next)
         return await next()
+
+    def sealing_a_check(self, bench: Bench, asking: Asking) -> Workspace | None:
+        """The workspace of an ask of the workshop that seals a patch of a project with a check, or ``None``."""
+        if not any(template["message"].startswith("Sealed") for template in asking.turn["templates"]):
+            return None
+        [task] = {template["keys"]["taskId"] for template in asking.turn["templates"]}
+        workspace = bench.directory.get(task)
+        given = self.config.repositories.get(workspace.project) if workspace is not None else None
+        return workspace if given is not None and given.check is not None else None
+
+    async def held_in(self, bench: Bench, kind: str, workspace: Workspace, image: str | None, next: Next[Asking]) -> Any:
+        """The ask with a slot and the container *kind* of its task: the
+        container is started here when *image* is given, and removed here
+        in any case, when the ask has ended, failed or been cancelled."""
+        name = bench.containers.name(kind, workspace.task)
+        await self.slots.take()
+        try:
+            if image is not None:
+                starting = asyncio.ensure_future(bench.containers.start(name, image, Place(Path(workspace.tree), Path(workspace.repository))))
+                try:
+                    await asyncio.shield(starting)
+                except asyncio.CancelledError:
+                    # The start is let end, so that the container that it made is removed below.
+                    await asyncio.wait({starting})
+                    if not starting.cancelled():
+                        starting.exception()
+                    raise
+            return await next()
+        finally:
+            await bench.containers.remove(name)
+            self.slots.give()
 
     def router(self, runtime: Runtime, directory: Directory) -> APIRouter:
         router = APIRouter(tags=["workspaces"])

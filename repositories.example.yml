@@ -10,17 +10,26 @@
 # workspace: each of its tasks is Unavailable, and ends as not done.
 #
 # A project's check is a shell command that the workshop runs on each
-# sealed patch, in a worktree at that commit, confined by sandbox-exec as
-# the worker's commands are, with no network: a sealed patch says passed,
-# failed, or none when the project names no check.  It is this file's to
-# name, never the model's.  On a machine without sandbox-exec a project
+# sealed patch, in a worktree at that commit, in a Docker container of its
+# own, with no network: a sealed patch says passed, failed, or none when
+# the project names no check.  It is this file's to name, never the
+# model's.  On a machine without Docker, or without the image, a project
 # with a check stops the workshop from starting.  `limit` is the seconds
-# that a check may take (120 when it is not given); `readable` and `path`
-# name a toolchain under the home, as KINDLING_READABLE and KINDLING_PATH
-# do for the shell in agent.yml.
+# that a check may take (120 when it is not given).
+#
+# The image of the containers, which must be on this machine (it is never
+# pulled), and the `docker` program, by a name on PATH or a path; a project
+# can name an image of its own.  Give the shell of agent.yml the same
+# program as KINDLING_DOCKER.
 
 - id: workshop
   config:
     limit: 120
+    docker: ~/.docker/bin/docker
+    image: python:3.13-slim
     repositories:
       small: {path: /ABSOLUTE/PATH/TO/A/REPOSITORY, branch: main, check: "python3 -m pytest -q"}
+
+- id: shell
+  config:
+    env: {KINDLING_WORKSPACES: .data/workspaces, KINDLING_DOCKER: ~/.docker/bin/docker}

@@ -1,94 +1,157 @@
-"""A command, confined: macOS's ``sandbox-exec`` around ``/bin/sh -c``.
+"""A command in a Docker container: one container for each ask that runs
+commands, made and removed by the workshop's listener of ``Asking``, and a
+command run in it with ``docker exec`` (iteration 8).
 
-A command runs in one *place*: the workspace that it works in, a scratch
-directory of its own (its home and its temporary directory are in it), and
-the repository that the workspace is a worktree of.  The profile allows by
-default and then denies; a rule that comes later wins over an earlier one:
+A container is given one *place*: the workspace that its commands work in,
+mounted to read and write at the same path as on the host, because a git
+worktree records its absolute path; the workspace's ``.git`` file, mounted
+read-only over it; and the project's repository, mounted read-only at its
+host path, so that git in the container can read.  Nothing else of the host
+is mounted.  One step for each rule, so that a subclass changes one:
 
-    writes      denied everywhere; allowed in the workspace and the scratch directory;
-                denied again in the workspace's own ``.git``, which is git's
-    network     denied
-    signals     denied to every process outside the command's own sandbox, so a command
-                cannot end another program of the user's; its own children it can signal
-    reads       allowed by default, as a toolchain needs; denied in the user's home
-                and in each directory that the deployment keeps (its data, every
-                workspace); allowed again in the workspace, the scratch directory,
-                the repository (which no rule lets it write), and each path that
-                the deployment names
+    limits        memory, with no swap beyond it; processes; processors
+    network       none
+    filesystem    the image's files read-only; a temporary directory in memory, with a size limit,
+                  which is the command's home
+    mounts        the place, as above
+    privileges    every capability dropped, no new privileges, the deployment's own user and not root
+    environment   a home, a temporary directory and the locale
 
-The command gets ``PATH``, ``HOME`` and ``TMPDIR`` of its own, and the
-locale, and nothing else of the caller's environment.  It reads nothing:
-its input is ``/dev/null``.  At its time limit its whole process group is
-ended; when it ends by itself, whatever it left running in its group is
-ended too.  What it printed goes back with a cap, the end of it kept.
+The container's first process waits and does nothing else.  It reaps what
+is left to it, and on ``SIGUSR1`` it ends every other process of the
+container with the shell's own ``kill``, which needs no free process: that
+is how a command is ended at its time limit, also when the container is at
+its limit of processes.  A process that a command leaves running lives
+until the ask ends, when the container is removed.
 
-It fails closed: ``available`` says whether the mechanism is there, and
-``run`` refuses with ``NoSandbox`` when it is not.  There is no way to run
-a command without the profile.
+Every container carries the label ``kindling.deployment`` with the id of
+its deployment, made from the deployment's directory of workspaces, and a
+name made from that id and the task: ``kindling-<id>-work-<task>`` for the
+worker's asks, ``kindling-<id>-check-<task>`` for a check.  Only containers
+with that label are listed or removed.  The image is never pulled.
 
-This is a guard against accidents and the obvious reads and writes, not a
-boundary that holds against a determined program: see the README, "What
-the sandbox does not stop".
+It fails closed: ``available`` says whether there is a ``docker`` program
+whose daemon answers, and nothing runs a command outside a container.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
-import pwd
-import signal
-from collections.abc import Sequence
-from dataclasses import dataclass
+import re
+import shutil
+import subprocess
+from dataclasses import dataclass, replace
 from pathlib import Path
 
-PROGRAM = Path("/usr/bin/sandbox-exec")
+DOCKER = "docker"
+"""The program, found on ``PATH`` unless the deployment names a path."""
+LABEL = "kindling.deployment"
+"""The label that every container of Kindling's carries, with the id of its deployment."""
 SHELL = "/bin/sh"
-PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
-"""The programs that a command finds by name, unless the deployment names others."""
-LOCALE = "en_US.UTF-8"
+LOCALE = "C.UTF-8"
+SCRATCH = "128m"
+"""The size of the temporary directory in memory, which counts toward the memory limit."""
 CAP = 16_000
 """The most bytes of output that go back; the end of the output is kept."""
 DRAIN = 5.0
-"""Seconds that the output is read for after the command's group was ended."""
-DEVICES = ("/dev/null", "/dev/zero", "/dev/stdout", "/dev/stderr")
-"""What every command may open to write: the usual devices."""
+"""Seconds that the output is read for after a command was ended at its limit."""
+CALL = 60.0
+"""Seconds that one call of the ``docker`` program may take, but for a command's run."""
+END = "USR1"
+"""The signal on which the container's first process ends every other process."""
+FIRST = 'trap "kill -KILL -1" USR1; while :; do sleep 2147483647 & wait; done'
+"""The container's first process.  ``kill -KILL -1`` from the first process
+of a container ends every process of the container but itself."""
+STARTED = "kindling-started"
+WRAPPER = f'echo {STARTED} >&2; exec /bin/sh -c "$1" 2>&1'
+"""What ``docker exec`` runs.  The shell first writes ``STARTED`` to the
+standard error, which says that the container had a process for the
+command.  It then replaces itself with the command's shell, whose errors
+go to its standard output.  So the wrapper takes no process more than the
+command's own, and from then on no process of the container holds the
+standard error of the ``docker exec``: a command cannot write there.
+
+The exit status is the ``docker exec``'s own, which Docker reports and the
+command cannot write.  It was a line on the standard error before, and a
+command could write that line itself through ``/proc`` (found by Claude's
+review of iteration 8: a check that failed could come back as passed)."""
+KILLED = 'while read -r key value; do if [ "$key" = oom_kill ]; then echo "$value"; fi; done < /sys/fs/cgroup/memory.events'
+"""What reads the container's count of processes that were killed for
+memory, with the shell's builtins alone, in a ``docker exec`` of its own."""
+MEMORY = re.compile(r"[1-9][0-9]*[bkmg]?")
+"""What a memory limit is, in Docker's words: ``1g``, ``512m``."""
 
 
 class SandboxError(Exception):
-    """Something about confining a command that is not as it must be."""
+    """Something about a container that is not as it must be."""
 
 
 class NoSandbox(SandboxError):
-    """This machine has no ``sandbox-exec``: no command is run."""
+    """This machine has no ``docker`` program, or its daemon does not answer: no command is run."""
 
 
-def user_home() -> Path:
-    """The home directory of the user that runs this process, from the
-    password database and not from ``HOME``, which a caller can change."""
-    return Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
+class NoImage(SandboxError):
+    """An image that the deployment names is not on this machine.  It is never pulled."""
+
+
+class BadLimit(SandboxError):
+    """A limit of the settings that Docker would not take."""
+
+
+class ContainerNotStarted(SandboxError):
+    """Docker did not start an ask's container.  A transient failure: the
+    runtime's policy asks the turn again, and then parks it
+    (``kindling.runtime``)."""
+
+
+class NotStarted(SandboxError):
+    """A command that could not be started in its container: there is no
+    container, or it has no process left."""
+
+
+class DockerFailed(SandboxError):
+    """A call of the ``docker`` program that ended with an error."""
+
+
+def deployment_of(workspaces: Path) -> str:
+    """The id of a deployment, from its directory of workspaces: the start
+    of a hash of the path, so that two deployments on one machine have
+    containers of their own."""
+    return hashlib.sha256(str(workspaces.resolve()).encode("utf-8")).hexdigest()[:12]
+
+
+@dataclass(frozen=True)
+class Rules:
+    """The limits of a container, as the workshop's entry gives them."""
+
+    memory: str = "1g"
+    """Memory, in Docker's words, with no swap beyond it."""
+    processes: int = 256
+    processors: float = 2.0
+    scratch: str = SCRATCH
+
+    def checked(self) -> Rules:
+        """The rules, or ``BadLimit`` for one that Docker would refuse."""
+        if MEMORY.fullmatch(self.memory) is None or MEMORY.fullmatch(self.scratch) is None:
+            raise BadLimit(f"a memory limit is a number with b, k, m or g after it: {self.memory!r}, {self.scratch!r}")
+        if self.processes < 1 or self.processors <= 0:
+            raise BadLimit(f"processes is 1 or more and processors more than 0: {self.processes}, {self.processors}")
+        return self
 
 
 @dataclass(frozen=True)
 class Place:
-    """Where one command runs: what it may write, and the repository that it may read."""
+    """What one container is given of the host."""
 
     workspace: Path
-    """The directory that the command runs in, and may read and write."""
-    scratch: Path
-    """A directory of the command's own, to read and write: its home and its temporary directory are in it."""
+    """The directory that the commands run in, mounted to read and write."""
     repository: Path
-    """The repository that the workspace is a worktree of: read, never written."""
+    """The repository that the workspace is a worktree of: mounted read-only."""
 
     def resolved(self) -> Place:
-        return Place(self.workspace.resolve(), self.scratch.resolve(), self.repository.resolve())
-
-    @property
-    def home(self) -> Path:
-        return self.scratch / "home"
-
-    @property
-    def tmp(self) -> Path:
-        return self.scratch / "tmp"
+        return Place(self.workspace.resolve(), self.repository.resolve())
 
 
 @dataclass(frozen=True)
@@ -103,6 +166,10 @@ class Ran:
     cut: int
     """How many bytes from the beginning of the output are not in ``output``."""
     limit: float
+    memory: bool = False
+    """Whether a process of the container was killed for memory while the command ran."""
+    again: bool = False
+    """Whether the command could not start at first, and every process that earlier commands left was ended so that it could."""
 
     @property
     def ended(self) -> bool:
@@ -112,9 +179,13 @@ class Ran:
     def said(self) -> str:
         """What the model, or the reviewer, reads of it."""
         if self.ended:
-            head = f"ended: the command did not finish within {self.limit:g} seconds, and it was ended with every process that it started"
+            head = f"ended: the command did not finish within {self.limit:g} seconds, and it was ended with every process in its container"
         else:
             head = f"exit status {self.status}"
+        if self.memory:
+            head += "\nkilled: a process went over the container's memory limit, and the system killed it"
+        if self.again:
+            head = "the command could not start, because the container had no process left: every process that earlier commands left running was ended first\n" + head
         if self.cut:
             head += f"\n(the first {self.cut} bytes of the output are not shown)"
         return f"{head}\n{self.output}"
@@ -136,141 +207,230 @@ class Tail:
                 del self.kept[: len(self.kept) - self.cap]
 
 
-class Sandbox:
-    """Turns a command into a confined one, and runs it.  One step for each
-    rule of the profile and for each other limit, so that a subclass changes
-    one of them: ``writes``, ``network``, ``signals``, ``reads``, ``environment``, the
-    end of the process group; and ``available``, whether the mechanism is
-    there."""
+@dataclass(frozen=True)
+class Called:
+    status: int
+    out: str
+    err: str
 
-    program = PROGRAM
 
-    def __init__(self, home: Path, denied: Sequence[Path], readable: Sequence[Path] = (), path: str = PATH, locale: str = LOCALE, cap: int = CAP) -> None:
-        self.home = home.resolve()
-        """The user's home: denied to read, as a whole."""
-        self.denied = tuple(one.resolve() for one in denied)
-        """The directories that the deployment keeps: denied to read, as a whole."""
-        self.readable = tuple(one.resolve() for one in readable)
-        """The paths that the deployment names back to read, a toolchain under the home, say."""
-        self.path = path
-        self.locale = locale
+class Containers:
+    """The containers of one deployment: the ``docker`` commands that make
+    them, run a command in one, and remove them.  One step for each rule
+    of a container, and for whether the mechanism is there."""
+
+    def __init__(self, deployment: str, program: str = DOCKER, rules: Rules = Rules(), cap: int = CAP) -> None:
+        self.deployment = deployment
+        self.program = os.path.expanduser(program)
+        self.rules = rules.checked()
         self.cap = cap
 
+    # -- the mechanism ----------------------------------------------------------------
+
+    def found(self) -> str | None:
+        """The path of the program, or ``None``."""
+        return shutil.which(self.program)
+
     def available(self) -> bool:
-        """Whether this machine has the mechanism."""
-        return self.program.is_file() and os.access(self.program, os.X_OK)
+        """Whether this machine has the program and its daemon answers."""
+        program = self.found()
+        if program is None:
+            return False
+        done = subprocess.run([program, "version", "--format", "{{.Server.Version}}"], capture_output=True, text=True, timeout=CALL, stdin=subprocess.DEVNULL)
+        return done.returncode == 0
 
     def required(self) -> None:
         if not self.available():
-            raise NoSandbox(f"{self.program} is not on this machine: no command is run")
+            raise NoSandbox(f"no command runs: the program {self.program!r} is not there, or its daemon does not answer")
 
-    # -- the profile ------------------------------------------------------------------
+    def has(self, image: str) -> bool:
+        """Whether *image* is on this machine.  It is never pulled."""
+        program = self.found()
+        assert program is not None, "has is asked after available"
+        return subprocess.run([program, "image", "inspect", "--format", "{{.Id}}", image], capture_output=True, timeout=CALL, stdin=subprocess.DEVNULL).returncode == 0
 
-    def profile(self, place: Place) -> str:
-        place = place.resolved()
-        return "\n".join(["(version 1)", "(allow default)", *self.writes(place), *self.network(), *self.signals(), *self.reads(place)]) + "\n"
+    # -- names ------------------------------------------------------------------------
 
-    def writes(self, place: Place) -> list[str]:
-        """Denied everywhere; allowed in the workspace and the scratch
-        directory; denied again in the workspace's ``.git``; the usual
-        devices."""
-        return [
-            "(deny file-write*)",
-            f"(allow file-write* {subpaths(place.workspace, place.scratch)})",
-            f"(deny file-write* {subpaths(place.workspace / '.git')})",
-            f"(allow file-write-data {' '.join(f'(literal {quoted(device)})' for device in DEVICES)})",
-        ]
+    def name(self, kind: str, task: str) -> str:
+        """The container of *task*'s asks of one *kind*, ``work`` or ``check``."""
+        return f"kindling-{self.deployment}-{kind}-{task}"
+
+    def labels(self) -> list[str]:
+        return ["--label", f"{LABEL}={self.deployment}"]
+
+    # -- the rules --------------------------------------------------------------------
+
+    def limits(self) -> list[str]:
+        """Memory, with no swap beyond it; processes; processors."""
+        rules = self.rules
+        return ["--memory", rules.memory, "--memory-swap", rules.memory, "--pids-limit", str(rules.processes), "--cpus", f"{rules.processors:g}"]
 
     def network(self) -> list[str]:
-        """Denied, both ways."""
-        return ["(deny network*)"]
+        """None."""
+        return ["--network", "none"]
 
-    def signals(self) -> list[str]:
-        """Denied to every process that is not in this sandbox.  Without
-        this rule a command can end any process of the user's, the
-        deployment among them (found by Claude's review of iteration 7:
-        a confined ``kill`` ended a process outside)."""
-        return ["(deny signal (target others))"]
+    def filesystem(self) -> list[str]:
+        """The image's files read-only; a temporary directory in memory."""
+        return ["--read-only", "--tmpfs", f"/tmp:rw,nosuid,nodev,size={self.rules.scratch},mode=1777"]
 
-    def reads(self, place: Place) -> list[str]:
-        """Allowed by default; denied in the home and in what the
-        deployment keeps; allowed again in the place and in the paths that
-        the deployment names."""
-        allowed = (place.workspace, place.scratch, place.repository, *self.readable)
-        return [
-            f"(deny file-read* {subpaths(self.home, *self.denied)})",
-            f"(allow file-read* {subpaths(*allowed)})",
-            *self.above(allowed),
-        ]
+    def mounts(self, place: Place) -> list[str]:
+        """The workspace to read and write, its ``.git`` file read-only, the
+        repository read-only, each at its path on the host."""
+        mounts = [f"type=bind,src={place.workspace},dst={place.workspace}"]
+        git = place.workspace / ".git"
+        if git.exists():
+            mounts.append(f"type=bind,src={git},dst={git},readonly")
+        mounts.append(f"type=bind,src={place.repository},dst={place.repository},readonly")
+        return [argument for mount in mounts for argument in ("--mount", mount)]
 
-    def above(self, allowed: Sequence[Path]) -> list[str]:
-        """The metadata of each denied directory that is above a path that
-        is allowed again, and of each directory between them, and nothing
-        else of them: git looks at each directory on the way up to a
-        repository, and stops when it may not."""
-        # friction 032
-        directories = sorted({parent for path in allowed for denied in (self.home, *self.denied) if path.is_relative_to(denied) and path != denied for parent in path.parents if parent.is_relative_to(denied)})
-        if not directories:
-            return []
-        return [f"(allow file-read-metadata {' '.join(f'(literal {quoted(directory)})' for directory in directories)})"]
+    def privileges(self) -> list[str]:
+        """Every capability dropped, no new privileges, the deployment's own user."""
+        return ["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", f"{os.getuid()}:{os.getgid()}"]
 
-    # -- the other limits -------------------------------------------------------------
+    def environment(self) -> list[str]:
+        """A home and a temporary directory in memory, and the locale."""
+        given = {"HOME": "/tmp", "TMPDIR": "/tmp", "LANG": LOCALE, "LC_ALL": LOCALE}
+        return [argument for name, value in given.items() for argument in ("--env", f"{name}={value}")]
 
-    def environment(self, place: Place) -> dict[str, str]:
-        """A path, a home and a temporary directory of the command's own, and the locale."""
-        return {"PATH": self.path, "HOME": str(place.home), "TMPDIR": str(place.tmp), "LANG": self.locale, "LC_ALL": self.locale}
-
-    def argv(self, command: str, place: Place) -> list[str]:
-        return [str(self.program), "-p", self.profile(place), SHELL, "-c", command]
-
-    async def run(self, command: str, place: Place, limit: float) -> Ran:
-        """Run *command* in *place* for at most *limit* seconds.  When this
-        returns, every process of the command's group has been ended."""
-        self.required()
+    def argv(self, name: str, image: str, place: Place) -> list[str]:
+        """``docker run`` of the container *name*."""
         place = place.resolved()
-        place.home.mkdir(parents=True, exist_ok=True)
-        place.tmp.mkdir(parents=True, exist_ok=True)
-        process = await asyncio.create_subprocess_exec(
-            *self.argv(command, place),
-            cwd=place.workspace,
-            env=self.environment(place),
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-            start_new_session=True,
-        )
-        assert process.stdout is not None
-        tail = Tail(self.cap)
-        reading = asyncio.create_task(tail.read(process.stdout))
-        status: int | None = None
+        return [
+            "run", "--detach", "--pull", "never", "--name", name, *self.labels(),
+            *self.limits(), *self.network(), *self.filesystem(), *self.mounts(place), *self.privileges(), *self.environment(),
+            "--workdir", str(place.workspace), image, SHELL, "-c", FIRST,
+        ]  # fmt: skip
+
+    # -- the containers ---------------------------------------------------------------
+
+    async def call(self, *arguments: str, limit: float = CALL) -> Called:
+        """One call of the program.  When it is cancelled, the call is let
+        end first, so that what it did is known: a container that it made
+        is then there to be removed."""
+        program = self.found()
+        if program is None:
+            raise NoSandbox(f"the program {self.program!r} is not there")
+        process = await asyncio.create_subprocess_exec(program, *arguments, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        communicating = asyncio.ensure_future(process.communicate())
         try:
             async with asyncio.timeout(limit):
-                status = await process.wait()
+                out, err = await asyncio.shield(communicating)
         except TimeoutError:
-            status = None
-        finally:
-            self.end(process.pid)
-            await process.wait()
-            # Every process of the group is gone, so the pipe closes; one that left the group may hold it.
-            done, _ = await asyncio.wait({reading}, timeout=DRAIN)
-            if not done:
-                reading.cancel()
-        output = bytes(tail.kept).decode("utf-8", errors="replace")
-        return Ran(command=command, status=status, output=output, cut=tail.total - len(tail.kept), limit=limit)
+            process.kill()
+            await communicating
+            raise DockerFailed(f"docker {arguments[0]} did not end within {limit:g} seconds") from None
+        except asyncio.CancelledError:
+            await asyncio.wait({communicating}, timeout=limit)
+            raise
+        assert process.returncode is not None
+        return Called(process.returncode, out.decode("utf-8", errors="replace"), err.decode("utf-8", errors="replace"))
 
-    def end(self, group: int) -> None:
-        """End every process of the command's group.  A group whose
-        processes have all ended is not there to be ended."""
+    async def start(self, name: str, image: str, place: Place) -> None:
+        """Start the container *name*.  ``ContainerNotStarted`` when Docker
+        does not, with its words."""
+        called = await self.call(*self.argv(name, image, place))
+        if called.status != 0:
+            raise ContainerNotStarted(f"docker did not start the container {name}: {called.err.strip() or called.out.strip()}")
+
+    async def remove(self, name: str) -> None:
+        """Remove the container *name* with every process in it, when it is
+        there and carries this deployment's label.  A container of that name
+        that is not this deployment's is never removed: a start that failed
+        on a name in use leaves the other container alone."""
+        found = await self.call("ps", "--all", "--quiet", "--no-trunc", "--filter", f"name=^/{name}$", "--filter", f"label={LABEL}={self.deployment}")
+        if found.status != 0:
+            raise DockerFailed(f"docker did not list the container {name}: {found.err.strip()}")
+        for id in found.out.split():
+            called = await self.call("rm", "--force", id)
+            if called.status != 0 and "No such container" not in called.err:
+                raise DockerFailed(f"docker did not remove {name}: {called.err.strip()}")
+
+    async def names(self) -> list[str]:
+        """The containers of this deployment, running or not."""
+        called = await self.call("ps", "--all", "--filter", f"label={LABEL}={self.deployment}", "--format", "{{.Names}}")
+        if called.status != 0:
+            raise DockerFailed(f"docker did not list the containers: {called.err.strip()}")
+        return sorted(called.out.split())
+
+    async def remove_left(self) -> list[str]:
+        """Remove each container of this deployment, and say which: what a
+        deployment that was killed left behind."""
+        left = await self.names()
+        for name in left:
+            await self.remove(name)
+        return left
+
+    async def end(self, name: str) -> None:
+        """End every process of the container *name* but its first."""
+        await self.call("kill", "--signal", END, name)
+
+    async def run(self, name: str, command: str, cwd: Path, limit: float) -> Ran:
+        """Run *command* with ``/bin/sh -c`` in the container *name*, in
+        *cwd*, for at most *limit* seconds.  At the limit every process of
+        the container but its first is ended.  A command that cannot start
+        because the container has no process left: every process but the
+        first is ended, and it is started once more."""
         try:
-            os.killpg(group, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+            return await self.once(name, command, cwd, limit)
+        except NotStarted:
+            if not await self.running(name):
+                raise
+            await self.end(name)
+            ran = await self.once(name, command, cwd, limit)
+            return replace(ran, again=True)
 
+    async def running(self, name: str) -> bool:
+        called = await self.call("inspect", "--format", "{{.State.Running}}", name)
+        return called.status == 0 and called.out.strip() == "true"
 
-def quoted(path: Path | str) -> str:
-    """A path as a string of the profile's language."""
-    return '"' + str(path).replace("\\", "\\\\").replace('"', '\\"') + '"'
+    async def once(self, name: str, command: str, cwd: Path, limit: float) -> Ran:
+        program = self.found()
+        if program is None:
+            raise NoSandbox(f"the program {self.program!r} is not there")
+        before = await self.killed(name)
+        process = await asyncio.create_subprocess_exec(
+            program, "exec", "--workdir", str(cwd), name, SHELL, "-c", WRAPPER, "kindling", command,
+            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )  # fmt: skip
+        assert process.stdout is not None and process.stderr is not None
+        tail, errors = Tail(self.cap), Tail(self.cap)
+        reading = asyncio.gather(tail.read(process.stdout), errors.read(process.stderr))
+        ended = False
+        try:
+            async with asyncio.timeout(limit):
+                await process.wait()
+        except TimeoutError:
+            ended = True
+            await self.end(name)
+        except asyncio.CancelledError:
+            # The ask is cancelled, and its container is removed with what runs in it.
+            process.kill()
+            reading.cancel()
+            raise
+        # The client ends when the command has; what the command left in the background may hold its output a little longer.
+        done, _ = await asyncio.wait({asyncio.ensure_future(process.wait())}, timeout=DRAIN)
+        if not done:
+            process.kill()
+            await process.wait()
+        finished, _ = await asyncio.wait({reading}, timeout=DRAIN)
+        if not finished:
+            reading.cancel()
+        output = bytes(tail.kept).decode("utf-8", errors="replace")
+        said = bytes(errors.kept).decode("utf-8", errors="replace")
+        if ended:
+            return Ran(command=command, status=None, output=output, cut=tail.total - len(tail.kept), limit=limit)
+        if said.split("\n", 1)[0] != STARTED:
+            # The wrapper did not run: there is no such container, or it has no process left.  Docker says which.
+            raise NotStarted(f"the command was not started in the container {name}: {(said + output).strip() or f'docker exec ended with {process.returncode}'}")
+        assert process.returncode is not None
+        after = await self.killed(name)
+        memory = before is not None and after is not None and after > before
+        return Ran(command=command, status=process.returncode, output=output, cut=tail.total - len(tail.kept), limit=limit, memory=memory)
 
-
-def subpaths(*paths: Path) -> str:
-    return " ".join(f"(subpath {quoted(path)})" for path in paths)
+    async def killed(self, name: str) -> int | None:
+        """How many processes of the container *name* the system has
+        killed for memory, or ``None`` when that cannot be read: there is
+        no such container, or it has no process left for the read."""
+        called = await self.call("exec", name, SHELL, "-c", KILLED)
+        count = called.out.strip()
+        return int(count) if called.status == 0 and count.isdigit() else None

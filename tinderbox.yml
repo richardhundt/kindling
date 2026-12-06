@@ -19,9 +19,11 @@
 # Two protocols: the plan of a goal, a task proposed in each round of it;
 # and the work on one task.  Who sees the parked turns and the consumers of
 # the log is who holds the scopes for it: setup.sh grants them to the role
-# `operator`.
+# `operator`.  Kindling's subclass of Tinderbox's runtime plugin: its retry
+# policy also asks again a turn whose container Docker did not start, and
+# then parks it (src/kindling/runtime.py).
 - id: runtime
-  name: runtime
+  name: kindling.runtime:FactoryRuntime
   config:
     protocols: [protocols/plan.protocol.json, protocols/work.protocol.json]
     retry: {attempts: 3, delay: 1.0}
@@ -52,11 +54,24 @@
 # last commit.  A project's repository is this machine's own: copy
 # repositories.example.yml to repositories.yml and give it as a patch.  With
 # none, each assigned task is Unavailable, and ends as not done.
+#
+# Each ask that runs commands has a Docker container of its own: each ask of
+# the worker, and each ask of the workshop that runs a project's check.  At
+# most `containers` exist at once, and an ask waits for one.  Each has the
+# memory, processes and processors below, no network, the image's files
+# read-only, and the task's workspace and the project's repository mounted
+# (README.md, "The containers").  The image is this machine's, named in
+# repositories.yml with the `docker` program; it is never pulled.  With no
+# image named, or no Docker, no container is made and no command runs.
 - id: workshop
   name: kindling.workshop:Workshop
   config:
     role: Work/workshop
     directory: .data/workspaces
+    containers: 2
+    memory: 1g
+    processes: 256
+    processors: 2
 
 # The planner is a function here too: a task for each component that the
 # goal names, and then the finish.  agent.yml lays an agent over it.

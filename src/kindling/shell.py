@@ -8,12 +8,15 @@ worker's agent.  ``python -m kindling.shell``, which the deployment's
         roles: [Work/worker]
         module: kindling.shell
         prefix: shell
-        env: {KINDLING_WORKSPACES: .data/workspaces, KINDLING_DATA: .data}
+        env: {KINDLING_WORKSPACES: .data/workspaces, KINDLING_DOCKER: docker}
 
 Its tools list, read and write the files of a workspace and show what
 changed since the workspace began; ``run`` runs a shell command in the
-workspace, confined by ``kindling.sandbox``.  On a machine without the
-sandbox there is no ``run``, and nothing else runs a command.  No tool names a
+container of the ask, which the workshop started before the ask began
+(``kindling.sandbox``), with ``docker exec``.  It finds the container by
+its name, made from the directory of the workspaces and the task.  On a
+machine without Docker there is no ``run``, and nothing else runs a
+command.  No tool names a
 task: which task a call is for is in the call's ``_meta``, where
 Tinderbox's ``mcp`` plugin puts the turn's protocol, role and keys
 (``docs/mcp.md``, MCP-3).  A path is taken from the root of the workspace,
@@ -22,12 +25,9 @@ and one that leaves it, or reaches into git's own files, is refused.
 The server does not inherit the deployment's environment (MCP-7):
 ``KINDLING_WORKSPACES`` is the directory of the workspaces, given under
 ``env``, and taken from the directory that the server runs in, which is the
-deployment's.  So is what the sandbox needs: ``KINDLING_DATA``, the
-deployment's data directory, which a command may not read; and, if the
-deployment names them, ``KINDLING_READABLE``, the paths that a command may
-read again although they are under the home or the data directory, divided
-by ``:``; ``KINDLING_PATH``, the ``PATH`` of a command; and
-``KINDLING_RUN_LIMIT``, the seconds that a command may take, which must be
+deployment's.  ``KINDLING_DOCKER`` is the ``docker`` program, a name on
+the server's ``PATH`` or a path, as the workshop's ``docker`` names it; and
+``KINDLING_RUN_LIMIT`` the seconds that a command may take, which must be
 fewer than the ``mcp`` entry's ``timeout``.
 """
 
@@ -42,13 +42,11 @@ from typing import Any
 from fastmcp import Context, FastMCP
 from fastmcp.exceptions import ToolError
 
-from kindling.sandbox import PATH, Place, Sandbox, user_home
+from kindling.sandbox import DOCKER, Containers, NotStarted, deployment_of
 from kindling.workspace import Directory, Git, Workspace, WorkspaceError
 
 VARIABLE = "KINDLING_WORKSPACES"
-DATA = "KINDLING_DATA"
-READABLE = "KINDLING_READABLE"
-COMMAND_PATH = "KINDLING_PATH"
+PROGRAM = "KINDLING_DOCKER"
 RUN_LIMIT = "KINDLING_RUN_LIMIT"
 LIMIT = 30.0
 """The seconds that one command may take, unless the deployment says
@@ -74,7 +72,7 @@ class NotAFile(Refused):
 
 
 class NoDirectory(RuntimeError):
-    """The server was started with no directory of workspaces, or no data directory."""
+    """The server was started with no directory of workspaces."""
 
 
 class Shell:
@@ -82,9 +80,9 @@ class Shell:
     each thing that a subclass might change: which workspace a call is for,
     where a path leads, and each tool."""
 
-    def __init__(self, directory: Directory, sandbox: Sandbox, limit: float) -> None:
+    def __init__(self, directory: Directory, containers: Containers, limit: float) -> None:
         self.directory = directory
-        self.sandbox = sandbox
+        self.containers = containers
         self.limit = limit
 
     def workspace(self, ctx: Context) -> Workspace:
@@ -155,24 +153,30 @@ class Shell:
     async def run(self, ctx: Context, command: str) -> str:
         """Run a shell command in the workspace, with /bin/sh, and get its exit status and what it printed.
 
-        The command runs in the root of the workspace. It can read and write the workspace's files, and a
-        home and a temporary directory of its own; it cannot write anywhere else, has no network, and
-        cannot read the user's home directory. It gets no input. It has a time limit, at which it is ended
-        with every process that it started, and only the end of a long output comes back."""
+        The command runs in a Linux container of this task, in the root of the workspace, as a user that is
+        not root. It can read and write the workspace's files, and /tmp, which is its home and is kept in
+        memory; it can read the project's repository and the image's files, and write neither. It has no
+        network, and no other file of the machine. It gets no input. The container has a limit of memory, of
+        processes and of processors: a process that goes over the memory is killed, and you are told. A
+        command has a time limit, at which it is ended with every process in the container. A program that a
+        command leaves running in the background goes on until this turn ends. Only the end of a long output
+        comes back."""
         workspace = self.workspace(ctx)
-        place = Place(workspace=Path(workspace.tree), scratch=self.directory.scratch(workspace.task), repository=Path(workspace.repository))
-        ran = await self.sandbox.run(command, place, self.limit)
+        try:
+            ran = await self.containers.run(self.containers.name("work", workspace.task), command, Path(workspace.tree), self.limit)
+        except NotStarted as error:
+            raise Refused(f"{error}: this turn has no container to run commands in") from None
         return ran.said()
 
 
-def server(directory: Directory, sandbox: Sandbox, limit: float = LIMIT) -> FastMCP:
+def server(directory: Directory, containers: Containers, limit: float = LIMIT) -> FastMCP:
     """The server with the tools of a ``Shell`` over *directory*.  ``run``
-    is one of them only when this machine has the sandbox."""
-    shell = Shell(directory, sandbox, limit)
+    is one of them only when this machine has Docker."""
+    shell = Shell(directory, containers, limit)
     made = FastMCP("kindling-shell")
     for tool in (shell.list_files, shell.read_file, shell.write_file, shell.changes):
         made.tool(tool)
-    if sandbox.available():
+    if containers.available():
         made.tool(shell.run)
     return made
 
@@ -185,12 +189,11 @@ def required(name: str) -> Path:
 
 
 def main() -> None:
-    # The sandbox's settings come as variables, and the workshop has its own copy in its entry.
+    # The program and the directory come as variables, and the workshop has its own copy in its entry.
     # friction 033
     directory = Directory(required(VARIABLE))
-    readable = [Path(one).resolve() for one in os.environ.get(READABLE, "").split(":") if one]
-    sandbox = Sandbox(home=user_home(), denied=[required(DATA), directory.root], readable=readable, path=os.environ.get(COMMAND_PATH, PATH))
-    server(directory, sandbox, float(os.environ.get(RUN_LIMIT, LIMIT))).run(show_banner=False)
+    containers = Containers(deployment_of(directory.root), os.environ.get(PROGRAM, DOCKER))
+    server(directory, containers, float(os.environ.get(RUN_LIMIT, LIMIT))).run(show_banner=False)
 
 
 if __name__ == "__main__":

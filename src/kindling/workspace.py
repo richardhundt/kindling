@@ -3,7 +3,6 @@ branch of its own, under a directory of the deployment's.
 
     <directory>/tasks/<task>.json     what the workspace is: its project, repository, branch, base
     <directory>/trees/<task>/         the worktree itself
-    <directory>/scratch/<task>/       the home and the temporary directory of the task's commands
     <directory>/checks/<task>/        the project's check of each sealed commit: its output, by the commit's id
 
 The workshop, ``kindling.workshop``, makes a workspace, commits in it,
@@ -65,7 +64,7 @@ class MergeRefused(WorkspaceError):
 
 def unlocked(path: Path) -> None:
     """Give the owner back the right to read, write and enter each file and
-    directory under *path*, which a command in the sandbox may have taken
+    directory under *path*, which a command in a container may have taken
     away, so that git can clean the worktree and remove it.  A directory is
     opened before it is walked into; a link is not followed."""
     if not path.is_dir() or path.is_symlink():
@@ -170,9 +169,6 @@ class Directory:
 
     def tree(self, task: str) -> Path:
         return self.root / "trees" / self.name(task)
-
-    def scratch(self, task: str) -> Path:
-        return self.root / "scratch" / self.name(task)
 
     def checks(self, task: str) -> Path:
         return self.root / "checks" / self.name(task)

@@ -77,7 +77,7 @@ async def test_the_parts_are_the_operators(deployment: Deployment) -> None:
             "runtime-routes", "event-routes", "trajectory-routes", "session", "cors", "webserver", "parts", "supervisor",
         ]
         assert {part["state"] for part in listed["parts"]} == {"active"}
-        assert (found["runtime"]["kind"], found["worker"]["kind"], found["workshop"]["kind"], found["parts"]["kind"]) == ("ProtocolRuntime", "FunctionRole", "Workshop", "Parts")
+        assert (found["runtime"]["kind"], found["worker"]["kind"], found["workshop"]["kind"], found["parts"]["kind"]) == ("FactoryRuntime", "FunctionRole", "Workshop", "Parts")
         assert found["runtime"]["error"] is None
         refused = await olga.client.get("/parts")
         assert (refused.status_code, refused.json()["error"]) == (403, "Refused")
