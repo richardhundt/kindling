@@ -26,7 +26,7 @@ service load "$kb" "$here/protocols/triage.protocol.json"
 # it is about.  She reads a project's makeup, follows every message of the
 # log and what the agent did in each turn, and sees the parked turns;
 # releasing one stays the operator's.
-for scope in Project:read Project:write Task:read Task:write Component:read Document:read Section:read runtime.log:read runtime.parked:read trajectory.events:read forge.sync:read forge.sync:write; do
+for scope in Project:read Project:write Task:read Task:write Component:read Document:read Section:read runtime.log:read runtime.parked:read trajectory.events:read forge.sync:read forge.sync:write health.models:read health.models:write; do
   service grant "$kb" Work/lead "$scope"
 done
 # The lead is also the lead of Plan, a role of its own with grants of its
@@ -34,12 +34,12 @@ done
 # what she reads as the lead of Work, with what the planner did.  A session
 # is for one role, so she signs in to the one or the other.
 # friction 016
-for scope in Project:read Task:read Component:read Document:read Section:read runtime.log:read trajectory.events:read; do
+for scope in Project:read Task:read Component:read Document:read Section:read runtime.log:read trajectory.events:read health.models:read; do
   service grant "$kb" Plan/lead "$scope"
 done
 # The lead is also the lead of Triage: submits tasks for classification and
 # decides escalated tasks (Approve / Defer / Drop).
-for scope in Project:read Task:read Component:read Document:read Section:read runtime.log:read runtime.parked:read trajectory.events:read; do
+for scope in Project:read Task:read Component:read Document:read Section:read runtime.log:read runtime.parked:read trajectory.events:read health.models:read; do
   service grant "$kb" Triage/lead "$scope"
 done
 # The planner, the agent of agent.yml, reads the project, its components,
@@ -49,7 +49,7 @@ for scope in Project:read Task:read Component:read Document:read Section:read; d
 done
 # The reviewer reads the board, the task and the makeup, and follows every
 # message of the log and what the agent did in each turn.
-for scope in Project:read Task:read Component:read Document:read Section:read runtime.log:read trajectory.events:read; do
+for scope in Project:read Task:read Component:read Document:read Section:read runtime.log:read trajectory.events:read health.models:read; do
   service grant "$kb" Work/reviewer "$scope"
 done
 # The worker, the agent of agent.yml, reads the project, the task, the
@@ -73,7 +73,7 @@ done
 # entry of the log, the parked turns, and the consumers of the log.
 # kindling.parts:read is Kindling's own noun: the parts of the deployment and
 # their changes (src/kindling/parts.py).
-for scope in Project:read Project:write Component:read Component:write Document:read Document:write Section:read Section:write Task:read runtime.log:read runtime.parked:read runtime.parked:write runtime.consumers:read runtime.consumers:write trajectory.events:read kindling.parts:read forge.sync:read forge.sync:write; do
+for scope in Project:read Project:write Component:read Component:write Document:read Document:write Section:read Section:write Task:read runtime.log:read runtime.parked:read runtime.parked:write runtime.consumers:read runtime.consumers:write trajectory.events:read kindling.parts:read forge.sync:read forge.sync:write health.models:read health.models:write; do
   service grant "$kb" operator "$scope"
 done
 

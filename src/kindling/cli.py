@@ -1,0 +1,524 @@
+"""Operator and lead CLI for Kindling (``kindling`` / ``python -m kindling``).
+
+Talks strictly to Kindling's HTTP API using bearer tokens minted from a
+principal's key file (never taking plaintext keys as CLI arguments and never
+printing credentials).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+from typing import Annotated, Any
+
+import httpx
+import typer
+
+app = typer.Typer(name="kindling", help="Operate and inspect a Kindling software factory deployment.", no_args_is_help=True)
+dep_app = typer.Typer(help="Manage task dependencies.")
+app.add_typer(dep_app, name="dep")
+
+DEFAULT_API = "http://127.0.0.1:8765"
+DEFAULT_KEYS_DIR = Path(__file__).resolve().parents[2] / ".data" / "keys"
+
+
+def _resolve_key_file(principal: str, key: Path | None) -> Path:
+    if key is not None:
+        return key
+    env = os.environ.get("KINDLING_KEY_FILE")
+    if env:
+        return Path(env)
+    return DEFAULT_KEYS_DIR / principal
+
+
+class KindlingClient:
+    """Thin authenticated HTTP client for the Kindling CLI."""
+
+    def __init__(self, api: str, principal: str, role: str | None, key_file: Path | None) -> None:
+        self.api = api.rstrip("/")
+        path = _resolve_key_file(principal, key_file)
+        if not path.is_file():
+            typer.echo(f"error: key file not found for '{principal}': {path}", err=True)
+            raise typer.Exit(code=1)
+        secret = path.read_text(encoding="utf-8").strip()
+        self.principal = principal
+        self.client = httpx.Client(base_url=self.api, timeout=30.0)
+        form: dict[str, str] = {"username": principal, "password": secret}
+        if role:
+            form["scope"] = role
+        resp = self.client.post("/token", data=form)
+        if resp.status_code != 200:
+            self._fail(resp)
+        token = resp.json()["access_token"]
+        self.role: str = resp.json()["role"]
+        self.client.headers["Authorization"] = f"Bearer {token}"
+
+    def close(self) -> None:
+        self.client.close()
+
+    def __enter__(self) -> KindlingClient:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def _fail(self, resp: httpx.Response) -> None:
+        try:
+            data = resp.json()
+            msg = f"{data.get('error', resp.status_code)}: {data.get('why', resp.text)}"
+        except Exception:
+            msg = f"HTTP {resp.status_code}: {resp.text.strip()}"
+        typer.echo(f"error: {msg}", err=True)
+        raise typer.Exit(code=1)
+
+    def get(self, path: str, *, params: dict[str, Any] | None = None, allow_404: bool = False) -> Any:
+        resp = self.client.get(path, params=params)
+        if allow_404 and resp.status_code == 404:
+            return None
+        if resp.status_code >= 400:
+            self._fail(resp)
+        return resp.json()
+
+    def post(self, path: str, *, json_body: Any = None, params: dict[str, Any] | None = None) -> Any:
+        resp = self.client.post(path, json=json_body, params=params)
+        if resp.status_code >= 400:
+            self._fail(resp)
+        return None if resp.status_code == 204 or not resp.content else resp.json()
+
+    def put(self, path: str, *, json_body: Any = None) -> Any:
+        resp = self.client.put(path, json=json_body)
+        if resp.status_code >= 400:
+            self._fail(resp)
+        return None if resp.status_code == 204 or not resp.content else resp.json()
+
+
+def _connect(api: str, principal: str, role: str | None, key: Path | None) -> KindlingClient:
+    try:
+        return KindlingClient(api, principal, role, key)
+    except httpx.HTTPError as error:
+        typer.echo(f"error: cannot reach Kindling at {api}: {error}", err=True)
+        raise typer.Exit(code=1) from None
+
+
+ApiOpt = Annotated[str, typer.Option("--api", envvar="KINDLING_API", help="Kindling API base URL.")]
+KeyOpt = Annotated[Path | None, typer.Option("--key", envvar="KINDLING_KEY_FILE", help="Path to principal key file.")]
+JsonOpt = Annotated[bool, typer.Option("--json", help="Emit raw JSON output.")]
+
+
+def _task_state(props: dict[str, Any], blocked_by: list[str]) -> str:
+    outcome = props.get("outcome")
+    if outcome == "done":
+        return "done"
+    if outcome == "not_done":
+        return "not_done"
+    if props.get("commit"):
+        return f"in_review ({props.get('check', 'none')})"
+    if props.get("pass_id"):
+        return f"working ({props['pass_id']})"
+    if props.get("triage_band") == "escalated" and not props.get("triage_decision"):
+        return "escalated"
+    if props.get("triage_decision") in ("deferred", "dropped"):
+        return str(props["triage_decision"])
+    if blocked_by:
+        return f"blocked ({','.join(blocked_by)})"
+    return "ready"
+
+
+def _load_board(client: KindlingClient, project: str | None) -> tuple[list[dict[str, Any]], dict[str, str], dict[str, list[str]]]:
+    tasks: list[dict[str, Any]] = []
+    offset = 0
+    while True:
+        batch: list[dict[str, Any]] = client.get("/entities/Task", params={"limit": "100", "offset": str(offset)})
+        tasks.extend(batch)
+        if len(batch) < 100:
+            break
+        offset += 100
+    of_project: list[dict[str, Any]] = client.get("/links", params={"type": "of_project"})
+    deps: list[dict[str, Any]] = client.get("/links", params={"type": "depends_on"})
+    proj_by_task = {link["source"]["id"]: link["target"]["id"] for link in of_project if link["source"]["type"] == "Task"}
+    deps_by_task: dict[str, list[str]] = {}
+    for link in deps:
+        if link["source"]["type"] == "Task" and link["target"]["type"] == "Task":
+            deps_by_task.setdefault(link["source"]["id"], []).append(link["target"]["id"])
+    if project is not None:
+        tasks = [t for t in tasks if proj_by_task.get(t["id"]) == project]
+    return tasks, proj_by_task, deps_by_task
+
+
+# -- Commands --------------------------------------------------------------------------
+
+
+@app.command()
+def status(
+    api: ApiOpt = DEFAULT_API,
+    principal: Annotated[str, typer.Option("--as", envvar="KINDLING_AS")] = "oscar",
+    role: Annotated[str | None, typer.Option("--role")] = None,
+    key: KeyOpt = None,
+    as_json: JsonOpt = False,
+) -> None:
+    """Show deployment parts, parked turns, consumer lag, and model endpoint health."""
+    with _connect(api, principal, role, key) as client:
+        parts = client.get("/parts")
+        parked = client.get("/parked")
+        consumers = client.get("/consumers")
+        models = client.get("/health/models", allow_404=True) or []
+    snapshot = {"parts": parts["parts"], "parked": parked, "consumers": consumers, "models": models}
+    if as_json:
+        typer.echo(json.dumps(snapshot, indent=2))
+        return
+    active = sum(1 for p in parts["parts"] if p["state"] == "active")
+    failed = [p for p in parts["parts"] if p["state"] == "failed"]
+    typer.echo(f"Parts:     {active}/{len(parts['parts'])} active" + (f" ({len(failed)} failed)" if failed else ""))
+    for p in failed:
+        err = p.get("error") or {}
+        typer.echo(f"  ! {p['id']}: {err.get('error', 'failed')} - {err.get('why', '')}")
+    typer.echo(f"Parked:    {len(parked)}")
+    for turn in parked:
+        typer.echo(f"  ! {turn['role']} {json.dumps(turn['keys'])}: {turn['error']} ({turn['reason']}, attempts={turn['attempts']})")
+    for con in consumers:
+        lag = con["end"] - con["offset"]
+        sa = len(con["set_aside"])
+        typer.echo(f"Consumer:  {con['name']} offset={con['offset']}/{con['end']} lag={lag} set_aside={sa}")
+    if models:
+        typer.echo("Models:")
+        for m in models:
+            lat = f"{m['latency_ms']}ms" if m["latency_ms"] is not None else "-"
+            detail = f" [{m['actor_error'] or m['probe_detail']}]" if (m["actor_error"] or m["probe_detail"]) else ""
+            typer.echo(f"  - {m['kind']:8s} {m['status']:8s} {m['model']} @ {m['url']} ({m['probe_class']}, {lat}){detail}")
+
+
+@app.command()
+def models(
+    probe: Annotated[bool, typer.Option("--probe", help="Run live inference probes now.")] = False,
+    api: ApiOpt = DEFAULT_API,
+    principal: Annotated[str, typer.Option("--as", envvar="KINDLING_AS")] = "oscar",
+    role: Annotated[str | None, typer.Option("--role")] = None,
+    key: KeyOpt = None,
+    as_json: JsonOpt = False,
+) -> None:
+    """List inference endpoint health (cached, or live with --probe)."""
+    with _connect(api, principal, role, key) as client:
+        rows = client.post("/health/models/probe") if probe else client.get("/health/models")
+    if as_json:
+        typer.echo(json.dumps(rows, indent=2))
+        return
+    if not rows:
+        typer.echo("No model endpoints configured.")
+        return
+    for m in rows:
+        lat = f"{m['latency_ms']}ms" if m["latency_ms"] is not None else "-"
+        roles_str = ",".join(m["roles"])
+        typer.echo(f"{m['status']:8s} {m['kind']:8s} {m['model']}  ({m['probe_class']}, {lat})  roles=[{roles_str}]")
+        if m["probe_detail"]:
+            typer.echo(f"  probe: {m['probe_detail']}")
+        if m["actor_error"]:
+            typer.echo(f"  actor: {m['actor_error']}")
+
+
+@app.command()
+def projects(
+    api: ApiOpt = DEFAULT_API,
+    principal: Annotated[str, typer.Option("--as", envvar="KINDLING_AS")] = "olga",
+    role: Annotated[str | None, typer.Option("--role")] = "Work/lead",
+    key: KeyOpt = None,
+    as_json: JsonOpt = False,
+) -> None:
+    """List projects in the knowledge base."""
+    with _connect(api, principal, role, key) as client:
+        items = client.get("/entities/Project", params={"order": "name.asc", "limit": "100"})
+    if as_json:
+        typer.echo(json.dumps(items, indent=2))
+        return
+    if not items:
+        typer.echo("No projects.")
+        return
+    for item in items:
+        p = item["properties"]
+        repo = p.get("forge_repo") or "-"
+        branch = p.get("branch") or "-"
+        grants = ",".join(p.get("grants") or [])
+        typer.echo(f"{item['id']:16s} {p.get('name', ''):20s} repo={repo}@{branch}" + (f" grants=[{grants}]" if grants else ""))
+
+
+@app.command()
+def tasks(
+    project: Annotated[str | None, typer.Option("--project", "-p", help="Filter to one project ID.")] = None,
+    api: ApiOpt = DEFAULT_API,
+    principal: Annotated[str, typer.Option("--as", envvar="KINDLING_AS")] = "olga",
+    role: Annotated[str | None, typer.Option("--role")] = "Work/lead",
+    key: KeyOpt = None,
+    as_json: JsonOpt = False,
+) -> None:
+    """List tasks with triage, state, and PR status."""
+    with _connect(api, principal, role, key) as client:
+        items, proj_by_task, deps_by_task = _load_board(client, project)
+    done_ids = {t["id"] for t in items if t["properties"].get("outcome") == "done"}
+    if as_json:
+        typer.echo(json.dumps(items, indent=2))
+        return
+    if not items:
+        typer.echo("No tasks.")
+        return
+    for item in items:
+        tid = item["id"]
+        p = item["properties"]
+        blocked = [d for d in deps_by_task.get(tid, []) if d not in done_ids]
+        state = _task_state(p, blocked)
+        kind = p.get("kind") or "-"
+        prio = p.get("priority") or "-"
+        pr = f"PR#{p['pr_number']}" if p.get("pr_number") else ""
+        typer.echo(f"{tid:16s} {proj_by_task.get(tid, '-'):12s} {prio:3s} {kind:8s} {state:22s} {p.get('title', '')} {pr}".rstrip())
+
+
+@app.command()
+def ready(
+    project: Annotated[str | None, typer.Option("--project", "-p", help="Filter to one project ID.")] = None,
+    api: ApiOpt = DEFAULT_API,
+    principal: Annotated[str, typer.Option("--as", envvar="KINDLING_AS")] = "olga",
+    role: Annotated[str | None, typer.Option("--role")] = "Work/lead",
+    key: KeyOpt = None,
+    as_json: JsonOpt = False,
+) -> None:
+    """List open tasks whose dependencies are all done and that have not started work."""
+    with _connect(api, principal, role, key) as client:
+        all_tasks, proj_by_task, deps_by_task = _load_board(client, None)
+    done_ids = {t["id"] for t in all_tasks if t["properties"].get("outcome") == "done"}
+    found = []
+    for item in all_tasks:
+        tid = item["id"]
+        if project is not None and proj_by_task.get(tid) != project:
+            continue
+        p = item["properties"]
+        if p.get("pass_id") or p.get("outcome"):
+            continue
+        if p.get("triage_decision") in ("deferred", "dropped"):
+            continue
+        if p.get("triage_band") == "escalated" and not p.get("triage_decision"):
+            continue
+        if all(dep in done_ids for dep in deps_by_task.get(tid, [])):
+            found.append(item)
+    if as_json:
+        typer.echo(json.dumps(found, indent=2))
+        return
+    if not found:
+        typer.echo("No ready tasks.")
+        return
+    for item in found:
+        p = item["properties"]
+        typer.echo(f"{item['id']:16s} {proj_by_task.get(item['id'], '-'):12s} {p.get('priority') or '-':3s} {p.get('title', '')}")
+
+
+@app.command()
+def show(
+    task_id: str,
+    api: ApiOpt = DEFAULT_API,
+    principal: Annotated[str, typer.Option("--as", envvar="KINDLING_AS")] = "olga",
+    role: Annotated[str | None, typer.Option("--role")] = "Work/lead",
+    key: KeyOpt = None,
+    as_json: JsonOpt = False,
+) -> None:
+    """Show full details for one task."""
+    with _connect(api, principal, role, key) as client:
+        item = client.get(f"/entities/Task/{task_id}")
+        deps = client.get("/links", params={"type": "depends_on", "source_type": "Task", "source_id": task_id})
+    if as_json:
+        typer.echo(json.dumps({"task": item, "depends_on": [d["target"]["id"] for d in deps]}, indent=2))
+        return
+    p = item["properties"]
+    typer.echo(f"Task:       {task_id} — {p.get('title', '')}")
+    if p.get("brief"):
+        typer.echo(f"Brief:      {p['brief']}")
+    if p.get("external_ref"):
+        typer.echo(f"Forge:      {p['external_ref']} ({p.get('issue_url', '')})")
+    if p.get("kind") or p.get("triage_band"):
+        typer.echo(f"Triage:     kind={p.get('kind')} priority={p.get('priority')} risk={p.get('risk')} confidence={p.get('confidence')} band={p.get('triage_band')} decision={p.get('triage_decision')}")
+    if p.get("triage_reason"):
+        typer.echo(f"Reason:     {p['triage_reason']}")
+    if p.get("pass_id"):
+        typer.echo(f"Work:       pass={p['pass_id']} commit={p.get('commit')} check={p.get('check')} outcome={p.get('outcome')}")
+    if p.get("pr_url"):
+        typer.echo(f"PR:         #{p.get('pr_number')} {p['pr_url']}")
+    if deps:
+        typer.echo(f"Depends on: {', '.join(d['target']['id'] for d in deps)}")
+
+
+@app.command()
+def create(
+    project: str,
+    title: str,
+    brief: Annotated[str, typer.Option("--brief", "-b", help="Task brief.")] = "",
+    task_id: Annotated[str | None, typer.Option("--id", help="Explicit task ID.")] = None,
+    run_triage: Annotated[bool, typer.Option("--triage", help="Immediately submit the task to Triage.")] = False,
+    api: ApiOpt = DEFAULT_API,
+    principal: Annotated[str, typer.Option("--as", envvar="KINDLING_AS")] = "olga",
+    key: KeyOpt = None,
+    as_json: JsonOpt = False,
+) -> None:
+    """Create a task in a project (and optionally submit it to Triage)."""
+    tid = task_id or f"{project}-{int(time.time())}"
+    body_brief = brief or title
+    with _connect(api, principal, "Work/lead", key) as client:
+        entity = client.put(f"/entities/Task/{tid}", json_body={"task_id": tid, "title": title, "brief": body_brief})
+        client.put("/links", json_body={"type": "of_project", "source": {"type": "Task", "id": tid}, "target": {"type": "Project", "id": project}})
+    triaged = False
+    if run_triage:
+        with _connect(api, principal, "Triage/lead", key) as tclient:
+            opening = tclient.get("/opening")
+            [tpl] = opening["templates"]
+            tclient.post(
+                "/messages",
+                json_body={
+                    "transaction": {
+                        "protocol": tpl["protocol"],
+                        "message": tpl["message"],
+                        "keys": tpl["keys"],
+                        "out": {"taskId": tid, "projectId": project, "title": title, "brief": body_brief, "submittedBy": principal},
+                    }
+                },
+            )
+            triaged = True
+    if as_json:
+        typer.echo(json.dumps({"task": entity, "triaged": triaged}, indent=2))
+        return
+    typer.echo(f"Created {tid} in {project}" + (" and submitted to Triage." if triaged else "."))
+
+
+@dep_app.command("add")
+def dep_add(
+    task_id: str,
+    depends_on: str,
+    api: ApiOpt = DEFAULT_API,
+    principal: Annotated[str, typer.Option("--as", envvar="KINDLING_AS")] = "olga",
+    key: KeyOpt = None,
+) -> None:
+    """Mark TASK_ID as depending on DEPENDS_ON."""
+    with _connect(api, principal, "Work/lead", key) as client:
+        client.put("/links", json_body={"type": "depends_on", "source": {"type": "Task", "id": task_id}, "target": {"type": "Task", "id": depends_on}})
+    typer.echo(f"{task_id} now depends on {depends_on}.")
+
+
+@app.command()
+def triage(
+    task_id: str,
+    api: ApiOpt = DEFAULT_API,
+    principal: Annotated[str, typer.Option("--as", envvar="KINDLING_AS")] = "olga",
+    key: KeyOpt = None,
+    as_json: JsonOpt = False,
+) -> None:
+    """Submit an existing task to Triage."""
+    with _connect(api, principal, "Triage/lead", key) as client:
+        task = client.get(f"/entities/Task/{task_id}")["properties"]
+        links = client.get("/links", params={"type": "of_project", "source_type": "Task", "source_id": task_id})
+        if not links:
+            typer.echo(f"error: task '{task_id}' has no of_project link", err=True)
+            raise typer.Exit(code=1)
+        project = links[0]["target"]["id"]
+        [tpl] = client.get("/opening")["templates"]
+        res = client.post(
+            "/messages",
+            json_body={
+                "transaction": {
+                    "protocol": tpl["protocol"],
+                    "message": tpl["message"],
+                    "keys": tpl["keys"],
+                    "out": {"taskId": task_id, "projectId": project, "title": task["title"], "brief": task.get("brief", ""), "submittedBy": principal},
+                }
+            },
+        )
+    if as_json:
+        typer.echo(json.dumps(res, indent=2))
+        return
+    typer.echo(f"Submitted {task_id} ({project}) to Triage.")
+
+
+@app.command()
+def assign(
+    task_id: str,
+    api: ApiOpt = DEFAULT_API,
+    principal: Annotated[str, typer.Option("--as", envvar="KINDLING_AS")] = "olga",
+    key: KeyOpt = None,
+    as_json: JsonOpt = False,
+) -> None:
+    """Assign pass 1 of an existing task to Work."""
+    with _connect(api, principal, "Work/lead", key) as client:
+        task = client.get(f"/entities/Task/{task_id}")["properties"]
+        links = client.get("/links", params={"type": "of_project", "source_type": "Task", "source_id": task_id})
+        if not links:
+            typer.echo(f"error: task '{task_id}' has no of_project link", err=True)
+            raise typer.Exit(code=1)
+        project = links[0]["target"]["id"]
+        [tpl] = client.get("/opening")["templates"]
+        res = client.post(
+            "/messages",
+            json_body={
+                "transaction": {
+                    "protocol": tpl["protocol"],
+                    "message": tpl["message"],
+                    "keys": tpl["keys"],
+                    "out": {
+                        "passId": f"{task_id}.p1",
+                        "taskId": task_id,
+                        "projectId": project,
+                        "title": task["title"],
+                        "brief": task.get("brief", ""),
+                        "assignedBy": principal,
+                        "attempt": 1,
+                        "priorCommit": "",
+                        "priorFix": "",
+                    },
+                }
+            },
+        )
+    if as_json:
+        typer.echo(json.dumps(res, indent=2))
+        return
+    typer.echo(f"Assigned {task_id}.p1 ({project}) to Work.")
+
+
+@app.command()
+def sync(
+    project: Annotated[str | None, typer.Option("--project", "-p", help="Optional single project ID.")] = None,
+    api: ApiOpt = DEFAULT_API,
+    principal: Annotated[str, typer.Option("--as", envvar="KINDLING_AS")] = "olga",
+    role: Annotated[str | None, typer.Option("--role")] = "Work/lead",
+    key: KeyOpt = None,
+    as_json: JsonOpt = False,
+) -> None:
+    """Reconcile open Forgejo issues into Kindling tasks."""
+    with _connect(api, principal, role, key) as client:
+        params = {"project": project} if project else None
+        report = client.post("/forge/sync", params=params)
+    if as_json:
+        typer.echo(json.dumps(report, indent=2))
+        return
+    for row in report["projects"]:
+        typer.echo(f"{row['project']} ({row['repo']}): open={row['open_issues']} created={len(row['created'])} skipped={len(row['skipped'])} drifted={len(row['drifted'])} triaged={len(row['triaged'])}")
+
+
+@app.command()
+def pr(
+    task_id: str,
+    api: ApiOpt = DEFAULT_API,
+    principal: Annotated[str, typer.Option("--as", envvar="KINDLING_AS")] = "olga",
+    role: Annotated[str | None, typer.Option("--role")] = "Work/lead",
+    key: KeyOpt = None,
+    as_json: JsonOpt = False,
+) -> None:
+    """Push kindling/<task_id> and open or reuse its Forgejo pull request."""
+    with _connect(api, principal, role, key) as client:
+        res = client.post(f"/forge/pr/{task_id}")
+    if as_json:
+        typer.echo(json.dumps(res, indent=2))
+        return
+    action = "Opened" if res["created"] else "Existing"
+    typer.echo(f"{action} PR #{res['pr_number']}: {res['pr_url']}")
+
+
+def main() -> None:
+    app()
+
+
+if __name__ == "__main__":
+    main()

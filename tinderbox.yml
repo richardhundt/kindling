@@ -199,6 +199,15 @@
 - id: parts
   name: kindling.parts:Parts
 
+# Inference endpoint health monitor: auto-discovers mounted chat & decision
+# model endpoints, tracks live actor failures, and exposes GET /health/models
+# and POST /health/models/probe (health.models:read / health.models:write).
+- id: health
+  name: kindling.health:InferenceHealth
+  config:
+    interval: 0
+    timeout: 10.0
+
 # A part that fails while the deployment runs is restarted: at most three
 # times within a minute, after 1, 2 and 4 seconds.  Then it is left failed
 # and the rest runs on, so the operator's page still answers.  A function

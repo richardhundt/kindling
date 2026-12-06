@@ -74,7 +74,7 @@ async def test_the_parts_are_the_operators(deployment: Deployment) -> None:
         found = by_id(listed)
         assert list(found) == [
             "log", "state", "runtime", "trajectory", "worker", "workshop", "planner", "classifier", "policy", "knowledge", "bridge", "rest", "knowledge-routes",
-            "runtime-routes", "event-routes", "trajectory-routes", "session", "cors", "webserver", "parts", "supervisor",
+            "runtime-routes", "event-routes", "trajectory-routes", "session", "cors", "webserver", "parts", "health", "supervisor",
         ]
         assert {part["state"] for part in listed["parts"]} == {"active"}
         assert (found["runtime"]["kind"], found["worker"]["kind"], found["workshop"]["kind"], found["parts"]["kind"]) == ("ProtocolRuntime", "FunctionRole", "Workshop", "Parts")
