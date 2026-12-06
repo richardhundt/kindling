@@ -80,7 +80,7 @@ async def test_the_parts_are_the_operators(deployment: Deployment) -> None:
         assert (found["runtime"]["kind"], found["worker"]["kind"], found["workshop"]["kind"], found["parts"]["kind"]) == ("FactoryRuntime", "FunctionRole", "Workshop", "Parts")
         assert found["runtime"]["error"] is None
         refused = await olga.client.get("/parts")
-        assert (refused.status_code, refused.json()["error"]) == (403, "Refused")
+        assert (refused.status_code, refused.json()["error"]) == (403, "PermissionDeniedError")
         assert (await olga.client.get("/parts/events")).status_code == 403
     async with httpx.AsyncClient(base_url=deployment.url) as nobody:
         assert (await nobody.get("/parts")).status_code == 401

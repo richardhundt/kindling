@@ -62,14 +62,14 @@ async def test_a_parked_turn_is_seen_by_the_lead_and_released_by_the_operator(wi
             return found
 
         turn = await until(parked, "the worker's parked turn")
-        assert (turn["role"], turn["error"], turn["reason"], turn["attempts"]) == ("Work/worker", "NoMessage", "exhausted", 2)
+        assert (turn["role"], turn["error"], turn["reason"], turn["attempts"]) == ("Work/worker", "NoMessageError", "exhausted", 2)
         entries = await olga.entries(5, task="T-1")
         assert [(entry["form"], entry["kind"]) for entry in entries][-1] == ("host.turn/1", "parked")
         assert entries[-1]["why"] == turn["why"]
 
         release = {"role": "Work/worker", "keys": {"taskId": "T-1"}}
         refused = await olga.client.post("/parked/release", json=release)
-        assert refused.status_code == 403 and refused.json()["error"] == "Refused"
+        assert refused.status_code == 403 and refused.json()["error"] == "PermissionDeniedError"
         assert await parked() is not None
 
         await olga.link("about", ("Task", "T-1"), ("Component", "small:stream"))
@@ -152,7 +152,7 @@ def test_the_agent_s_deployment_is_planned() -> None:
     lines = done.stdout.splitlines()
     assert "worker-agent: AgentRole, needs Runtime, Toolsets, provides nothing" in lines
     assert "planner-agent: AgentRole, needs Runtime, Toolsets, provides nothing" in lines
-    assert "knowledge-tools: KnowledgeToolsFor, needs KnowledgeService, Toolsets, provides nothing" in lines
+    assert "knowledge-tools: KnowledgeToolsPlugin, needs KnowledgeService, Toolsets, provides nothing" in lines
     assert "trajectory: TrajectoryFile, needs Runtime, provides Recorder" in lines
     # Iteration 6: the workshop at its role; iteration 5: Kindling's MCP server for the worker, started by the plugin mcp.
     assert "workshop: Workshop, needs Runtime, RestApp, provides nothing" in lines

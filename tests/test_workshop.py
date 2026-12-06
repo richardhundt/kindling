@@ -19,9 +19,9 @@ from typing import Any
 
 from flint.engine import Engine
 
-from tinderbox.host import Host, MemoryState, Submitted
+from tinderbox.host import Host, MemoryState, SubmitResult
 from tinderbox.log import SqliteLog
-from tinderbox.runtime import protocol_of
+from tinderbox.runtime import load_protocol
 
 from conftest import APP, DOCKER, HERE, IMAGE, Deployment, repository, until
 from kindling.sandbox import Containers, Ran, deployment_of
@@ -30,7 +30,7 @@ from kindling.workspace import Directory, Git
 from people import Json, Person, of_task, outcome, sent, signed_in
 
 SMALL = HERE / "small" / "makeup.yaml"
-WORK = protocol_of(APP / "protocols" / "work.protocol.json")
+WORK = load_protocol(APP / "protocols" / "work.protocol.json")
 
 
 def trees(deployment: Deployment) -> Path:
@@ -284,7 +284,7 @@ class Counted(Containers):
         return await super().run(name, command, cwd, limit)
 
 
-def word(submitted: Submitted) -> str:
+def word(submitted: SubmitResult) -> str:
     said: str = submitted["outcome"]["outcome"]
     return said
 

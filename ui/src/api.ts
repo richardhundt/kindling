@@ -205,7 +205,7 @@ export const api = {
 /** Whether *error* is the answer to a route that is not there now: the
  * plugin that adds it is not mounted, as the routes of the runtime are not
  * while the runtime is failed.  FastAPI's own 404 has no name of an error,
- * where a route's 404 names one (NotThere, NotFound). */
+ * where a route's 404 names one (ResourceNotFoundError, NotFoundError). */
 // friction 022
 export function routeGone(error: unknown): boolean {
   return error instanceof Refused && error.status === 404 && error.why === JSON.stringify("Not Found");

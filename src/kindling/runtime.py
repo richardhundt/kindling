@@ -7,7 +7,7 @@ whose container Docker did not start.
         protocols: [...]
         retry: {attempts: 3, delay: 1.0}
 
-The workshop's listener of ``Asking`` starts a container before each ask
+The workshop's listener of ``Dispatching`` starts a container before each ask
 that runs commands, and raises ``ContainerNotStarted`` when Docker does
 not start it.  The listener is around the actor, so the error is the
 ask's, and the retry policy says what becomes of it: with this plugin the

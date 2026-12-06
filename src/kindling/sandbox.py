@@ -1,5 +1,5 @@
 """A command in a Docker container: one container for each ask that runs
-commands, made and removed by the workshop's listener of ``Asking``, and a
+commands, made and removed by the workshop's listener of ``Dispatching``, and a
 command run in it with ``docker exec`` (iteration 8).
 
 A container is given one *place*: the workspace that its commands work in,

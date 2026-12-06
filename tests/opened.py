@@ -2,7 +2,7 @@
 
     - {id: opened, name: "opened:Opened"}
 
-``Runtime.open()`` has no route (``docs/runtime.md``, "Choices that Claude
+``Runtime.active_dispatches()`` has no route (``docs/runtime.md``, "Choices that Claude
 made"), and the tests run the deployment in a process of its own, so this
 plugin gives it one, ``GET /opened``, for any role with a token.
 """
@@ -28,6 +28,6 @@ class Opened(Plugin[PluginConfig]):
 
         @router.get("/opened")
         async def opened(caller: Caller) -> list[dict[str, Any]]:
-            return [dict(one) for one in runtime.open()]
+            return [dict(one) for one in runtime.active_dispatches()]
 
         await ctx.enter(ctx.get(RestApp).include(router))

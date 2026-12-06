@@ -65,7 +65,7 @@ async def test_the_lead_may_not_import(deployment: Deployment) -> None:
     lead's may not."""
     async with signed_in(deployment, "olga", "Work/lead") as olga:
         answer = await olga.client.post("/batch", json=[{"op": "put", "type": "Component", "properties": {"component_id": "x:y", "name": "Y"}}])
-        assert answer.status_code == 403 and answer.json()["error"] == "Refused"
+        assert answer.status_code == 403 and answer.json()["error"] == "PermissionDeniedError"
 
 
 def test_a_file_that_yaml_does_not_read_as_meant_is_refused(tmp_path: Path) -> None:

@@ -3,7 +3,7 @@ limits how many exist at once (iteration 8).
 
 The deployments here have the shell's script at the worker
 (``scripted.ShellWorker``), the image of ``conftest.IMAGE``, and the tests'
-plugin ``opened:Opened``, which gives ``Runtime.open()`` a route.  A
+plugin ``opened:Opened``, which gives ``Runtime.active_dispatches()`` a route.  A
 watcher samples the open asks and the deployment's containers while a test
 runs.  Every command is one that a test wrote in a task's brief.
 """

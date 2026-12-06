@@ -8,14 +8,14 @@ import json
 
 import pytest
 
-from tinderbox.runtime import document_of
+from tinderbox.runtime import compile_protocol
 
 from conftest import APP
 
 
 @pytest.mark.parametrize("name", ["work", "plan"])
 def test_the_document_is_its_charter(name: str) -> None:
-    made = document_of((APP / "protocols" / f"{name}.charter").read_text(encoding="utf-8"))
+    made = compile_protocol((APP / "protocols" / f"{name}.charter").read_text(encoding="utf-8"))
     kept = json.loads((APP / "protocols" / f"{name}.protocol.json").read_text(encoding="utf-8"))
     assert json.loads(json.dumps(made)) == kept
     [verdict] = kept["head"]["verdicts"]
@@ -45,7 +45,7 @@ def test_a_path_of_work_that_ends_without_outcome_is_refuted() -> None:
     charter = (APP / "protocols" / "work.charter").read_text(encoding="utf-8")
     dropped = "    workshop -> lead.Dropped {\n      in taskId;\n      in fix3;\n      out outcome;\n"
     assert dropped in charter
-    made = json.loads(json.dumps(document_of(charter.replace(dropped, dropped.replace("out outcome", "out merge")))))
+    made = json.loads(json.dumps(compile_protocol(charter.replace(dropped, dropped.replace("out outcome", "out merge")))))
     completes = made["head"]["verdicts"][0]["completes"]
     assert completes["verdict"] == "refuted"
     assert [step["message"] for step in completes["run"] if step["move"] == "send"][-2:] == ["Drop", "Dropped"]

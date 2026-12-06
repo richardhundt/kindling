@@ -29,13 +29,13 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from tinderbox.actors import AgentActor
-from tinderbox.host import Dispatcher, Host, MemoryState, Submitted, Turn
+from tinderbox.host import Dispatcher, Host, MemoryState, SubmitResult, Turn
 from tinderbox.log import SqliteLog
-from tinderbox.runtime import protocol_of
+from tinderbox.runtime import load_protocol
 
 from conftest import APP
 
-PLAN = protocol_of(APP / "protocols" / "plan.protocol.json")
+PLAN = load_protocol(APP / "protocols" / "plan.protocol.json")
 ASK = {"planId": "P-1", "projectId": "small", "goal": "small:board small:stream"}
 
 
@@ -60,7 +60,7 @@ def propose_twice(turn: Turn) -> Any:
     return Engine.fill(by["Finish"], {"summary": "Two tasks"})
 
 
-def word(submitted: Submitted) -> str:
+def word(submitted: SubmitResult) -> str:
     """The engine's word on a transaction."""
     said: str = submitted["outcome"]["outcome"]
     return said

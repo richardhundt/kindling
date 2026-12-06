@@ -45,7 +45,7 @@ The asks that run commands each have a container (iteration 8): each ask
 of the worker, in a container on its task's workspace, in which
 Kindling's MCP server runs the worker's commands; and each ask of the
 workshop that seals a patch of a project with a check, whose check runs in
-a container of its own.  The workshop's listener of ``Asking`` takes one of
+a container of its own.  The workshop's listener of ``Dispatching`` takes one of
 ``containers`` slots for such an ask, waiting while none is free, starts
 the worker's container, goes on to the actor, and at the ask's end removes
 the container and gives the slot back.  So no more than ``containers``
@@ -78,11 +78,11 @@ from flint.model.protocol import Protocol
 from pydantic import BaseModel, Field
 
 from tinderbox.host import Actor, Turn
-from tinderbox.knowledge import NotFound
+from tinderbox.knowledge import NotFoundError
 from tinderbox.rest import RestApp
 from tinderbox.rest.deps import Caller
 from tinderbox.limits import Slots
-from tinderbox.runtime import Asking, RoleActor, RoleConfig, Runtime
+from tinderbox.runtime import Dispatching, RoleActor, RoleConfig, Runtime
 
 from kindling.sandbox import DOCKER, Containers, NoImage, NoSandbox, Place, Rules, deployment_of
 from kindling.workspace import Directory, Git, MergeRefused, NoRepository, NotOfTheBranch, NotOnBranch, Workspace, WorkspaceError, unlocked
@@ -388,8 +388,8 @@ class Patch(BaseModel):
     diff: str
 
 
-class NoWorkspaceYet(NotFound):
-    """A patch asked of a task that has no workspace, or up to a commit that is not of its branch: 404, as the app answers ``NotFound``."""
+class NoWorkspaceYet(NotFoundError):
+    """A patch asked of a task that has no workspace, or up to a commit that is not of its branch: 404, as the app answers ``NotFoundError``."""
 
 
 class NotOfTheTask(PermissionError):
@@ -427,7 +427,7 @@ class Workshop(RoleActor[WorkshopConfig]):
         else:
             log.warning("no containers: the program %r is not there or its daemon does not answer, so no command runs", self.config.docker)
         await super().mount(ctx)  # friction 031
-        ctx.on(Asking, lambda asking, next: self.held(bench, asking, next))
+        ctx.on(Dispatching, lambda dispatching, next: self.held(bench, dispatching, next))
         await ctx.enter(ctx.get(RestApp).include(self.router(ctx.get(Runtime), bench.directory)))
 
     def actor(self, ctx: Context, protocol: Protocol, role: str) -> Actor:
@@ -478,41 +478,41 @@ class Workshop(RoleActor[WorkshopConfig]):
             if not Git(path).holds(given.branch, given.branch):
                 raise NotARepository(f"the repository of {project}, {path}, has no branch {given.branch}")
 
-    async def held(self, bench: Bench, asking: Asking, next: Next[Asking]) -> Any:
+    async def held(self, bench: Bench, dispatching: Dispatching, next: Next[Dispatching]) -> Any:
         """Before an ask of the worker, its task's workspace is put back to
         its last commit; the worker is asked only after ``Ready``, so the
         workspace is there.  An ask that runs commands then waits for a
         slot, has its container, and gives both back at its end."""
-        if asking.role == self.config.worker:
-            [task] = {template["keys"]["taskId"] for template in asking.turn["templates"]}
+        if dispatching.role == self.config.worker:
+            [task] = {template["keys"]["taskId"] for template in dispatching.turn["templates"]}
             await asyncio.to_thread(bench.reset, task)
             workspace = bench.directory.open(task)
             image = bench.image(workspace.project)
             if self.contained and image is not None:
                 return await self.held_in(bench, "work", workspace, image, next)
             return await next()
-        if asking.role == self.config.role and self.contained:
-            workspace = self.sealing_a_check(bench, asking)
+        if dispatching.role == self.config.role and self.contained:
+            workspace = self.sealing_a_check(bench, dispatching)
             if workspace is not None:
                 # The check's container is started by the actor, on the worktree that it makes.
                 return await self.held_in(bench, "check", workspace, None, next)
         return await next()
 
-    def sealing_a_check(self, bench: Bench, asking: Asking) -> Workspace | None:
+    def sealing_a_check(self, bench: Bench, dispatching: Dispatching) -> Workspace | None:
         """The workspace of an ask of the workshop that seals a patch of a project with a check, or ``None``."""
-        if not any(template["message"].startswith("Sealed") for template in asking.turn["templates"]):
+        if not any(template["message"].startswith("Sealed") for template in dispatching.turn["templates"]):
             return None
-        [task] = {template["keys"]["taskId"] for template in asking.turn["templates"]}
+        [task] = {template["keys"]["taskId"] for template in dispatching.turn["templates"]}
         workspace = bench.directory.get(task)
         given = self.config.repositories.get(workspace.project) if workspace is not None else None
         return workspace if given is not None and given.check is not None else None
 
-    async def held_in(self, bench: Bench, kind: str, workspace: Workspace, image: str | None, next: Next[Asking]) -> Any:
+    async def held_in(self, bench: Bench, kind: str, workspace: Workspace, image: str | None, next: Next[Dispatching]) -> Any:
         """The ask with a slot and the container *kind* of its task: the
         container is started here when *image* is given, and removed here
         in any case, when the ask has ended, failed or been cancelled."""
         name = bench.containers.name(kind, workspace.task)
-        await self.slots.take()
+        await self.slots.acquire()
         try:
             if image is not None:
                 starting = asyncio.ensure_future(bench.containers.start(name, image, Place(Path(workspace.tree), Path(workspace.repository))))
@@ -527,7 +527,7 @@ class Workshop(RoleActor[WorkshopConfig]):
             return await next()
         finally:
             await bench.containers.remove(name)
-            self.slots.give()
+            self.slots.release()
 
     def router(self, runtime: Runtime, directory: Directory) -> APIRouter:
         router = APIRouter(tags=["workspaces"])

@@ -109,7 +109,7 @@ async def test_the_lead_does_not_operate(deployment: Deployment) -> None:
         assert (await rita.client.get("/parked")).status_code == 403
         for person in (olga, rita):
             release = await person.client.post("/parked/release", json={"role": "Work/worker", "keys": {"taskId": "T-1"}})
-            assert release.status_code == 403 and release.json()["error"] == "Refused"
+            assert release.status_code == 403 and release.json()["error"] == "PermissionDeniedError"
             assert (await person.client.get("/consumers")).status_code == 403
 
 
@@ -147,6 +147,6 @@ async def test_a_page_of_another_origin_may_not_write(deployment: Deployment) ->
     async with signed_in(deployment, "olga", "Work/lead") as olga:
         body = {"project_id": "P-9", "name": "Elsewhere"}
         other = await olga.client.put("/entities/Project/P-9", json=body, headers={"Origin": "http://localhost:5999"})
-        assert other.status_code == 403 and other.json()["error"] == "CrossSite"
+        assert other.status_code == 403 and other.json()["error"] == "CrossSiteRequestError"
         ours = await olga.client.put("/entities/Project/P-9", json=body, headers={"Origin": "http://localhost:5188"})
         assert ours.status_code == 200, ours.text

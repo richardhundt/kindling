@@ -95,5 +95,5 @@ async def test_an_accepted_task_about_a_component_that_is_not_there(deployment: 
 
         bridge = await until(level, "the bridge at the end of the log")
         [aside] = bridge["set_aside"]
-        assert aside["error"] == "NotFound" and "small:nowhere" in aside["why"], aside
+        assert aside["error"] == "NotFoundError" and "small:nowhere" in aside["why"], aside
         assert (await planning.client.get("/entities/Task/PL-2.1")).status_code == 404
