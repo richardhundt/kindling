@@ -1,0 +1,36 @@
+# Kindling with a decision model at the triage classifier (`Triage/classifier`):
+# a composable patch over tinderbox.yml.  Deployments without a decision model
+# omit this patch and keep the deterministic heuristic classifier in tinderbox.yml.
+#
+# Like agent.yml and reviewer-agent.yml, this patch names no model: configure
+# `classifier-decision`'s model in model.yml (see model.example.yml).  Then,
+# from the root of the checkout:
+#
+#   _venv/bin/python -m firebox run apps/kindling/tinderbox.yml \
+#     --patch apps/kindling/agent.yml \
+#     --patch apps/kindling/reviewer-agent.yml \
+#     --patch apps/kindling/triage-decision.yml \
+#     --patch apps/kindling/model.yml
+
+# The heuristic classifier function of tinderbox.yml stands down (friction 007).
+- id: classifier
+  disabled: true
+
+- id: classifier-decision
+  name: decision
+  config:
+    role: Triage/classifier
+    ontology: ontology.json
+    prompts: prompts/triage
+    confidence: confidence
+    brief: >-
+      You are the triage classifier of a software factory. Evaluate the incoming task's title and
+      brief to classify its kind, priority, autonomous execution risk, and whether it is specific
+      and actionable enough for an engineer to implement without clarifying questions.
+    instructions:
+      kind: What kind of software engineering task is this?
+      priority: How urgent is this task?
+      risk: What is the risk level of executing this task autonomously?
+      actionable: Is this task specific and actionable enough for an engineer to implement without asking clarifying questions?
+    # threshold: 0.2            # optional hard floor; normal confidence banding runs in-band in `policy`
+    # model: in model.yml, this machine's own

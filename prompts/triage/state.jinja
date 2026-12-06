@@ -1,0 +1,5 @@
+{% if brief %}{{ brief }}
+
+{% endif %}Task: {{ offers[0].copy["keys"]["taskId"] }} (project {{ offers[0].reads["projectId"] }})
+Title: {{ offers[0].reads["title"] }}
+Brief: {{ offers[0].reads["brief"] }}

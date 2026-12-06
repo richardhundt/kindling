@@ -1,0 +1,8 @@
+# 038 DecisionActor discards calibrated probabilities and parks deterministic low-confidence turns
+
+class:      awkward
+doing:      Implementing task triage and policy banding (`Triage` protocol, Iteration 11) with stock `name: decision` (`DecisionActor`) at `Triage/classifier` and a separate YAML-configured `Policy` service role at `Triage/policy`.
+expected:   A downstream `policy` role should be able to band on the decision model's actual calibrated confidence (for example, auto-proceed when every answer is >= 0.85 and escalate in-band to the lead when below), keeping threshold tuning in policy rather than stalling the enactment in `/parked`.
+got:        `DecisionActor` checks `threshold` locally and raises `LowConfidenceError`, which `RetryPolicy` classifies as `PERMANENT` and parks on attempt 1. Because a decision model is deterministic for a given state, an operator running `POST /parked/release` immediately re-parks the same turn. On accepted turns, `DecisionActor` discards the chosen probabilities (`docs/actors.md`, "Known limits"), so `Triage/policy` cannot band on numeric confidence without subclassing `DecisionActor` or changing the charter.
+workaround: Keep stock `name: decision` in `triage-decision.yml` with `threshold` optional/commented by default, and have `Triage/policy` band on the discrete `actionable`, `risk`, `priority`, and `kind` parameters (so vague tasks classify `actionable=False` with high confidence and escalate cleanly in-band).
+easier if:  `DecisionActor` could either surface chosen probabilities in the log envelope / `DispatchFinished` result or map a low-confidence decision to a configured fallback escalation message in-band instead of parking a deterministic role.

@@ -1,0 +1,325 @@
+{
+  "body": {
+    "form": "flint.protocol/1",
+    "messages": [
+      {
+        "in": [
+          "brief",
+          "projectId",
+          "taskId",
+          "title"
+        ],
+        "name": "Classify",
+        "nil": [],
+        "out": [
+          "actionable",
+          "confidence",
+          "kind",
+          "priority",
+          "risk"
+        ],
+        "receiver": "policy",
+        "sender": "classifier"
+      },
+      {
+        "in": [
+          "actionable",
+          "band",
+          "confidence",
+          "kind",
+          "policyReason",
+          "priority",
+          "projectId",
+          "risk",
+          "taskId"
+        ],
+        "name": "Decide",
+        "nil": [],
+        "out": [
+          "decision",
+          "overrideBy",
+          "overrideNote"
+        ],
+        "receiver": "policy",
+        "sender": "lead"
+      },
+      {
+        "in": [
+          "actionable",
+          "brief",
+          "confidence",
+          "kind",
+          "priority",
+          "projectId",
+          "risk",
+          "taskId",
+          "title"
+        ],
+        "name": "Escalate",
+        "nil": [
+          "decision"
+        ],
+        "out": [
+          "band",
+          "policyReason"
+        ],
+        "receiver": "lead",
+        "sender": "policy"
+      },
+      {
+        "in": [
+          "actionable",
+          "brief",
+          "confidence",
+          "kind",
+          "priority",
+          "projectId",
+          "risk",
+          "taskId",
+          "title"
+        ],
+        "name": "Proceed",
+        "nil": [
+          "overrideBy",
+          "overrideNote"
+        ],
+        "out": [
+          "band",
+          "decision",
+          "policyReason"
+        ],
+        "receiver": "lead",
+        "sender": "policy"
+      },
+      {
+        "in": [],
+        "name": "Submit",
+        "nil": [],
+        "out": [
+          "brief",
+          "projectId",
+          "submittedBy",
+          "taskId",
+          "title"
+        ],
+        "receiver": "classifier",
+        "sender": "lead"
+      }
+    ],
+    "name": "Triage",
+    "parameters": [
+      {
+        "is": "out",
+        "key": false,
+        "name": "actionable",
+        "type": {
+          "name": "Boolean",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "band",
+        "type": {
+          "type": "enum",
+          "values": [
+            "auto",
+            "escalated"
+          ]
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "brief",
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "confidence",
+        "type": {
+          "name": "Float",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "decision",
+        "type": {
+          "type": "enum",
+          "values": [
+            "proceed",
+            "deferred",
+            "dropped"
+          ]
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "kind",
+        "type": {
+          "type": "enum",
+          "values": [
+            "bug",
+            "feature",
+            "refactor",
+            "docs",
+            "chore"
+          ]
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "overrideBy",
+        "private": true,
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "overrideNote",
+        "private": true,
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "policyReason",
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "priority",
+        "type": {
+          "type": "enum",
+          "values": [
+            "P0",
+            "P1",
+            "P2",
+            "P3"
+          ]
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "projectId",
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "risk",
+        "type": {
+          "type": "enum",
+          "values": [
+            "low",
+            "medium",
+            "high"
+          ]
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "submittedBy",
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": true,
+        "name": "taskId",
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "title",
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      }
+    ],
+    "roleTypes": [
+      {
+        "extends": "Agent",
+        "name": "Service"
+      },
+      {
+        "extends": "Agent",
+        "name": "User"
+      }
+    ],
+    "roles": [
+      {
+        "name": "classifier",
+        "type": "Agent"
+      },
+      {
+        "name": "lead",
+        "type": "User"
+      },
+      {
+        "name": "policy",
+        "type": "Service"
+      }
+    ]
+  },
+  "head": {
+    "hash": "sha256:4f939e37ff7e943b5e896eb50d81b12bd463564172b57a1ea38187113b851527",
+    "instructions": {
+      "Classify": "Classify the task using discrete choices and a boolean, carrying\nthe classifier's calibrated minimum probability in `confidence`.",
+      "Decide": "Lead decides the fate of an escalated task (`proceed`, `deferred`, or `dropped`).",
+      "Escalate": "Policy escalates the task to the lead for human judgement.",
+      "Proceed": "Policy bands the task as auto-eligible and clears it to proceed.",
+      "Submit": "Submit a task for classification and policy banding."
+    },
+    "verdicts": [
+      {
+        "budget": 3000,
+        "completes": {
+          "by": [
+            "one enactment"
+          ],
+          "verdict": "proved"
+        },
+        "protocol": "sha256:4f939e37ff7e943b5e896eb50d81b12bd463564172b57a1ea38187113b851527",
+        "safe": {
+          "by": [
+            "transfer"
+          ],
+          "shown": true
+        },
+        "verifier": "flint-reference/0.1"
+      }
+    ]
+  }
+}

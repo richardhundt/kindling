@@ -20,6 +20,7 @@ chmod 700 "$data/keys"
 service create "$kb" --ontology "$here/ontology.json"
 service load "$kb" "$here/protocols/work.protocol.json"
 service load "$kb" "$here/protocols/plan.protocol.json"
+service load "$kb" "$here/protocols/triage.protocol.json"
 
 # The lead plans: projects, tasks, what each depends on and which component
 # it is about.  She reads a project's makeup, follows every message of the
@@ -35,6 +36,11 @@ done
 # friction 016
 for scope in Project:read Task:read Component:read Document:read Section:read runtime.log:read trajectory.events:read; do
   service grant "$kb" Plan/lead "$scope"
+done
+# The lead is also the lead of Triage: submits tasks for classification and
+# decides escalated tasks (Approve / Defer / Drop).
+for scope in Project:read Task:read Component:read Document:read Section:read runtime.log:read runtime.parked:read trajectory.events:read; do
+  service grant "$kb" Triage/lead "$scope"
 done
 # The planner, the agent of agent.yml, reads the project, its components,
 # their documents and sections, and the tasks that are there; nothing else.
@@ -73,7 +79,8 @@ person() {  # name role
 }
 person olga Work/lead
 service bind "$kb" olga Plan/lead
+service bind "$kb" olga Triage/lead
 person rita Work/reviewer
 person oscar operator
 
-echo "made $kb: the ontology, the roles and grants of Plan and Work, and olga, rita and oscar; their keys are in $data/keys/"
+echo "made $kb: the ontology, the roles and grants of Plan, Triage and Work, and olga, rita and oscar; their keys are in $data/keys/"

@@ -25,7 +25,7 @@
 - id: runtime
   name: runtime
   config:
-    protocols: [protocols/plan.protocol.json, protocols/work.protocol.json]
+    protocols: [protocols/plan.protocol.json, protocols/triage.protocol.json, protocols/work.protocol.json]
     retry: {attempts: 3, delay: 1.0}
 
 # What an agent did inside a turn: each request to its model and each tool
@@ -86,6 +86,29 @@
     role: Plan/planner
     function: "kindling.planner:planner"
 
+# Triage classifier and policy banding: the classifier is a deterministic
+# function here (triage-decision.yml replaces it with Tinderbox's stock
+# `decision` plugin backed by a /v1/systemone decision model).  `Policy`
+# bands classifications against YAML rules into `Proceed` (`auto`) or
+# `Escalate` (`escalated`), and when `auto_assign: true` opens pass 1 of
+# `Work` automatically.
+- id: classifier
+  name: function
+  config:
+    role: Triage/classifier
+    function: "kindling.triage:classifier"
+
+- id: policy
+  name: kindling.triage:Policy
+  config:
+    role: Triage/policy
+    min_confidence: 0.80
+    auto_risks: [low]
+    auto_priorities: [P1, P2, P3]
+    auto_kinds: [bug, feature, refactor, docs, chore]
+    require_actionable: true
+    auto_assign: false
+
 # The projects, their makeup and their tasks, and the principals who sign in.
 - id: knowledge
   name: knowledge-server
@@ -107,6 +130,15 @@
           - {entity: Task, id: taskId, set: {title: title, brief: brief}}
           - {link: of_project, from: {Task: taskId}, to: {Project: projectId}}
           - {link: about, from: {Task: taskId}, to: {Component: componentId}}
+      Triage:
+        Classify:
+          - {entity: Task, id: taskId, set: {kind: kind, priority: priority, risk: risk, actionable: actionable, confidence: confidence}}
+        Proceed:
+          - {entity: Task, id: taskId, set: {triage_band: band, triage_decision: decision, triage_reason: policyReason}}
+        Escalate:
+          - {entity: Task, id: taskId, set: {triage_band: band, triage_reason: policyReason}}
+        Decide:
+          - {entity: Task, id: taskId, set: {triage_decision: decision, triage_reason: overrideNote}}
       Work:
         Assign:
           - {entity: Task, id: taskId, set: {pass_id: passId, attempt: attempt, assigned_by: assignedBy}}

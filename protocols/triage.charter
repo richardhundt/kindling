@@ -1,0 +1,111 @@
+roleType User
+roleType Service
+
+/// Task triage and policy banding: the lead submits a task to the classifier,
+/// which classifies its kind, priority, risk, and whether it is actionable
+/// (all discrete values so a decision model can act as `classifier`).
+/// Policy bands the classification: auto-eligible tasks finish with `Proceed`;
+/// tasks needing human judgement go to `Escalate`, and the lead closes the
+/// enactment with `Decide` (`proceed`, `deferred`, or `dropped`).
+/// Public: what every enactment ends by binding (`taskId`..`decision`).
+/// Private: branch-specific override fields bound only when escalated.
+protocol Triage {
+  roles {
+    lead: User;
+    classifier: Agent;
+    policy: Service;
+  }
+
+  bindings {
+    taskId: String @key;
+    projectId: String;
+    title: String;
+    brief: String;
+    submittedBy: String;
+    kind: "bug" | "feature" | "refactor" | "docs" | "chore";
+    priority: "P0" | "P1" | "P2" | "P3";
+    risk: "low" | "medium" | "high";
+    actionable: Boolean;
+    confidence: Float;
+    band: "auto" | "escalated";
+    policyReason: String;
+    decision: "proceed" | "deferred" | "dropped";
+    overrideBy: String @private;
+    overrideNote: String @private;
+  }
+
+  messages {
+    /// Submit a task for classification and policy banding.
+    lead -> classifier.Submit {
+      out taskId;
+      out projectId;
+      out title;
+      out brief;
+      out submittedBy;
+    }
+
+    /// Classify the task using discrete choices and a boolean, carrying
+    /// the classifier's calibrated minimum probability in `confidence`.
+    classifier -> policy.Classify {
+      in taskId;
+      in projectId;
+      in title;
+      in brief;
+      out kind;
+      out priority;
+      out risk;
+      out actionable;
+      out confidence;
+    }
+
+    /// Policy bands the task as auto-eligible and clears it to proceed.
+    policy -> lead.Proceed {
+      in taskId;
+      in projectId;
+      in title;
+      in brief;
+      in kind;
+      in priority;
+      in risk;
+      in actionable;
+      in confidence;
+      out band;
+      out policyReason;
+      out decision;
+      nil overrideBy;
+      nil overrideNote;
+    }
+
+    /// Policy escalates the task to the lead for human judgement.
+    policy -> lead.Escalate {
+      in taskId;
+      in projectId;
+      in title;
+      in brief;
+      in kind;
+      in priority;
+      in risk;
+      in actionable;
+      in confidence;
+      out band;
+      out policyReason;
+      nil decision;
+    }
+
+    /// Lead decides the fate of an escalated task (`proceed`, `deferred`, or `dropped`).
+    lead -> policy.Decide {
+      in taskId;
+      in projectId;
+      in kind;
+      in priority;
+      in risk;
+      in actionable;
+      in confidence;
+      in band;
+      in policyReason;
+      out overrideBy;
+      out overrideNote;
+      out decision;
+    }
+  }
+}

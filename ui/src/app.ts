@@ -18,12 +18,13 @@ import "./plans";
 import "./trajectory";
 
 const LEAD = "Work/lead";
+const TRIAGE_LEAD = "Triage/lead";
 const REVIEWER = "Work/reviewer";
 const OPERATOR = "operator";
 const WORKER = "Work/worker";
 
 /** The roles shown on the sign-in form for multi-role principals. */
-const ROLES = [LEAD, PLAN_LEAD, REVIEWER, OPERATOR];
+const ROLES = [LEAD, PLAN_LEAD, TRIAGE_LEAD, REVIEWER, OPERATOR];
 
 const TAGS: Record<State, string> = {
   blocked: "neutral",

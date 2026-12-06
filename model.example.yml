@@ -31,3 +31,11 @@
 #       url: ENDPOINT
 #       name: MODEL
 #       key_env: KINDLING_MODEL_KEY
+
+# Optional: uncomment when composing with `--patch apps/kindling/triage-decision.yml`.
+# - id: classifier-decision
+#   config:
+#     model:
+#       url: DECISION_ENDPOINT  # /v1 base URL of a /v1/systemone decision model endpoint
+#       name: DECISION_MODEL
+#       key_env: KINDLING_DECISION_KEY

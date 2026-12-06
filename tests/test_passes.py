@@ -26,6 +26,7 @@ from people import Json, outcome, sent, signed_in
 from test_workshop import SMALL, ended, messages, record, sealed, trees, values
 
 PLAN = load_protocol(APP / "protocols" / "plan.protocol.json")
+TRIAGE = load_protocol(APP / "protocols" / "triage.protocol.json")
 WORK = load_protocol(APP / "protocols" / "work.protocol.json")
 
 
@@ -190,7 +191,11 @@ async def test_crash_safe_pass_continuation_on_restart(tmp_path: Path) -> None:
     log_store = SqliteLog.open(data / "work.log")
     state_store = SqliteState.open(data / "work.state")
     try:
-        roles = [(PLAN, r) for r in ("lead", "planner")] + [(WORK, r) for r in ("lead", "workshop", "worker", "reviewer")]
+        roles = (
+            [(PLAN, r) for r in ("lead", "planner")]
+            + [(TRIAGE, r) for r in ("lead", "classifier", "policy")]
+            + [(WORK, r) for r in ("lead", "workshop", "worker", "reviewer")]
+        )
         host = Host(log_store, roles, state_store)
         bench = Bench(
             Directory(data / "workspaces"),
