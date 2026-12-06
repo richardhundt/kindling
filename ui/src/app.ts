@@ -22,9 +22,7 @@ const REVIEWER = "Work/reviewer";
 const OPERATOR = "operator";
 const WORKER = "Work/worker";
 
-/** The roles that a person signs in to.  A session is for one role, and the
- * lead has two: the one of Work and the one of Plan. */
-// friction 016
+/** The roles shown on the sign-in form for multi-role principals. */
 const ROLES = [LEAD, PLAN_LEAD, REVIEWER, OPERATOR];
 
 const TAGS: Record<State, string> = {
@@ -175,6 +173,7 @@ export class KindlingApp extends LitElement {
   }
 
   private async signedIn(): Promise<void> {
+    this.live?.stop();
     this.story = new Story();
     this.live = new Live(
       (event) => this.hear(event),
@@ -283,6 +282,22 @@ export class KindlingApp extends LitElement {
     await this.signedIn();
   }
 
+  private async switchRole(role: string): Promise<void> {
+    if (this.me === null || this.me.role === role) return;
+    this.said = "";
+    try {
+      this.me = await api.switchRole(role);
+    } catch (error) {
+      this.fail(error);
+      return;
+    }
+    this.turns = [];
+    this.opening = null;
+    this.parked = [];
+    this.consumers = [];
+    await this.signedIn();
+  }
+
   private async signOut(): Promise<void> {
     this.live?.stop();
     await api.signOut().catch((error) => this.fail(error));
@@ -372,8 +387,19 @@ export class KindlingApp extends LitElement {
         <h1>Kindling</h1>
         <div class="row">
           <span>${this.me.principal} <span class="muted">as ${this.me.role}</span></span>
-        ${this.me.role === PLAN_LEAD ? html`<span class="muted">To assign, sign out and in as ${LEAD}.</span>` : nothing}
-        ${this.me.role === LEAD ? html`<span class="muted">To plan, sign out and in as ${PLAN_LEAD}.</span>` : nothing}
+          ${this.me.roles.length > 1
+            ? html`<div class="row">
+                ${this.me.roles.map(
+                  (role) => html`<wa-button
+                    size="small"
+                    appearance=${role === this.me?.role ? "accent" : "outlined"}
+                    ?disabled=${role === this.me?.role}
+                    @click=${() => this.switchRole(role)}
+                    >${role}</wa-button
+                  >`,
+                )}
+              </div>`
+            : nothing}
           <wa-button size="small" appearance="outlined" @click=${() => this.signOut()}>Sign out</wa-button>
         </div>
       </header>

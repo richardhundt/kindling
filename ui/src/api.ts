@@ -8,6 +8,7 @@ export type Json = { [name: string]: unknown };
 export interface Me {
   principal: string;
   role: string;
+  roles: string[];
   expires: number;
 }
 
@@ -173,10 +174,9 @@ function query(parameters: Record<string, string>): string {
 }
 
 export const api = {
-  /** A session is for one role: a person with several names the one
-   * (docs/server.md, "Known limits"). */
   signIn: (username: string, key: string, role: string) =>
     call<Me>("POST", "/session", undefined, new URLSearchParams({ username, password: key, ...(role === "" ? {} : { scope: role }) })),
+  switchRole: (role: string) => call<Me>("PATCH", "/session", { role }),
   signOut: () => call<void>("DELETE", "/session"),
   me: () => call<Me>("GET", "/me"),
 
