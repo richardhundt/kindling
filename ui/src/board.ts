@@ -27,6 +27,8 @@ export interface Task {
   passId: string | undefined;
   commit: string | undefined;
   check: string | undefined;
+  merge: string | undefined;
+  reason: string | undefined;
   outcome: string | undefined;
 }
 
@@ -78,6 +80,11 @@ export class Board {
     if (outcome === "not_done") return "not done";
     if (story.parked(task.id) !== undefined) return "parked";
     if (outcome === "fixes") return "fixes";
+    const lastInt = story.integrateMessages(task.id).at(-1);
+    if (lastInt !== undefined) {
+      if (lastInt.what === "SealedResolution") return "in review";
+      return "working";
+    }
     const lastWork = story.workMessages(task.id).at(-1);
     if (lastWork !== undefined) {
       if (lastWork.what === "Sealed") return "in review";
@@ -144,6 +151,8 @@ function toTask(entity: Entity, project: string, after: string[], about: string 
     passId: str(p.pass_id),
     commit: str(p.commit),
     check: str(p.check),
+    merge: str(p.merge),
+    reason: str(p.reason),
     outcome: str(p.outcome),
   };
 }

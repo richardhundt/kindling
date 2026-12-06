@@ -48,9 +48,11 @@ from pydantic import BaseModel, Field
 
 from tinderbox.gate import Gate
 from tinderbox.host import Actor, Turn
+from tinderbox.knowledge import NotFoundError
 from tinderbox.rest import RestApp
 from tinderbox.rest.deps import Caller
 from tinderbox.runtime import DispatchFinished, Dispatching, RoleActor, RoleConfig, Runtime
+from tinderbox.service import KnowledgeService
 
 from kindling.sandbox import Containers, NoImage, Place
 from kindling.workshop import COMMIT, Checked, Repository, WorkshopInfo
@@ -95,6 +97,8 @@ class IntegratorConfig(RoleConfig):
     """When true, a ``Work/MergeFailed`` automatically enqueues the task into the merge train."""
     max_requeue_on_branch_move: int = Field(default=3, ge=0, le=10)
     """Maximum automatic re-queues if the project's target branch moved while a batch ran."""
+    kb_role: str = "bridge"
+    """Knowledge-base role used to mark landed tasks ``outcome="done"`` with their merge SHA."""
 
 
 class QueueItem(BaseModel):
@@ -738,11 +742,12 @@ class Integrator(RoleActor[IntegratorConfig]):
     ``Work/MergeFailed`` when ``auto_resolve_conflicts`` is enabled, and serves
     ``/integrate/*`` routes."""
 
-    needs = (Runtime, RestApp, Gate, WorkshopInfo)
+    needs = (Runtime, RestApp, Gate, WorkshopInfo, KnowledgeService)
 
     async def mount(self, ctx: Context) -> None:
         info = ctx.get(WorkshopInfo)
         self._info = info
+        self._kb = ctx.get(KnowledgeService)
         self._directory = Directory(info.directory)
         self._store = QueueStore(info.directory)
         self._locks: dict[str, asyncio.Lock] = {}
@@ -1024,6 +1029,7 @@ class Integrator(RoleActor[IntegratorConfig]):
                 if state.active_batch == batch_id:
                     state.active_batch = None
                 await asyncio.to_thread(self._store.save, state)
+                await self._mark_tasks_landed(task_ids, merge_sha)
                 await self._maybe_start_next_locked(project)
                 return
 
@@ -1063,6 +1069,22 @@ class Integrator(RoleActor[IntegratorConfig]):
                 state.active_batch = None
             await asyncio.to_thread(self._store.save, state)
             await self._maybe_start_next_locked(project)
+
+    async def _mark_tasks_landed(self, task_ids: list[str], merge_sha: str) -> None:
+        """Update any existing KB ``Task`` entities in *task_ids* to ``outcome="done"``
+        with the landed ``merge`` SHA (clearing any earlier ``Work/MergeFailed`` reason)."""
+        try:
+            view = await self._kb.for_role(self.config.kb_role)
+        except Exception as err:
+            log.warning("could not open KB view as %s to mark landed tasks: %s", self.config.kb_role, err)
+            return
+        for tid in task_ids:
+            try:
+                await view.patch("Task", tid, {"outcome": "done", "merge": merge_sha, "reason": ""})
+            except NotFoundError:
+                continue
+            except Exception as err:
+                log.warning("could not mark Task %s as done in KB: %s", tid, err)
 
     def _recover(self, runtime: Runtime) -> None:
         """On startup, clear stale active_batch markers whose enactment already

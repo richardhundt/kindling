@@ -7,6 +7,7 @@ import {
   api,
   Refused,
   routeGone,
+  type BatchSummary,
   type Consumer,
   type EndpointHealth,
   type Entity,
@@ -40,6 +41,7 @@ const WORKER = "Work/worker";
 const SIGNIN_ROLES = [LEAD, PLAN_LEAD, TRIAGE_LEAD, INTEGRATE_LEAD, REVIEWER, INTEGRATE_REVIEWER, OPERATOR];
 
 type View = "board" | "triage" | "queue" | "plans" | "projects" | "models" | "architecture" | "operations";
+type DetailDrawer = { kind: "task"; id: string } | { kind: "batch"; id: string } | null;
 
 const STATE_VARIANT: Record<State, string> = {
   blocked: "neutral",
@@ -81,7 +83,7 @@ export class KindlingApp extends LitElement {
   @state() view: View = "board";
   @state() heard = 0;
   @state() read = new Map<string, Section[]>();
-  @state() chosen = "";
+  @state() drawer: DetailDrawer = null;
   @state() turns: Turn[] = [];
   @state() opening: Template | null = null;
   @state() parked: Parked[] = [];
@@ -107,6 +109,7 @@ export class KindlingApp extends LitElement {
   private story = new Story();
   private reading = false;
   private again = false;
+  private noticeTimer?: number;
 
   protected createRenderRoot(): HTMLElement {
     return this;
@@ -119,7 +122,17 @@ export class KindlingApp extends LitElement {
 
   disconnectedCallback(): void {
     this.live?.stop();
+    if (this.noticeTimer !== undefined) window.clearTimeout(this.noticeTimer);
     super.disconnectedCallback();
+  }
+
+  private flashNotice(message: string): void {
+    this.noticeBanner = message;
+    if (this.noticeTimer !== undefined) window.clearTimeout(this.noticeTimer);
+    this.noticeTimer = window.setTimeout(() => {
+      this.noticeBanner = "";
+      this.noticeTimer = undefined;
+    }, 5000);
   }
 
   // -- Session & data loading ---------------------------------------------------------
@@ -250,7 +263,7 @@ export class KindlingApp extends LitElement {
     this.noticeBanner = "";
     try {
       await what();
-      if (notice) this.noticeBanner = notice;
+      if (notice) this.flashNotice(notice);
     } catch (error) {
       this.fail(error);
     }
@@ -299,7 +312,7 @@ export class KindlingApp extends LitElement {
     this.models = [];
     this.forgeProjects = [];
     this.project = "";
-    this.chosen = "";
+    this.drawer = null;
   }
 
   // -- Actions ------------------------------------------------------------------------
@@ -326,7 +339,7 @@ export class KindlingApp extends LitElement {
       await api.link({ type: "of_project", source: { type: "Task", id }, target: { type: "Project", id: targetProject } });
       this.draft = { ...this.draft, taskTitle: "", taskBrief: "" };
       this.showNewTask = false;
-      this.chosen = id;
+      this.drawer = { kind: "task", id };
       if (submitTriage && this.me?.roles.includes(TRIAGE_LEAD)) {
         const previous = this.me.role;
         if (previous !== TRIAGE_LEAD) this.me = await api.switchRole(TRIAGE_LEAD);
@@ -414,7 +427,7 @@ export class KindlingApp extends LitElement {
     this.errorBanner = "";
     try {
       this.models = await api.probeModels();
-      this.noticeBanner = `Probed ${this.models.length} inference endpoint${this.models.length === 1 ? "" : "s"}.`;
+      this.flashNotice(`Probed ${this.models.length} inference endpoint${this.models.length === 1 ? "" : "s"}.`);
     } catch (error) {
       this.fail(error);
     } finally {
@@ -431,7 +444,7 @@ export class KindlingApp extends LitElement {
       const created = report.projects.reduce((acc, r) => acc + r.created.length, 0);
       const skipped = report.projects.reduce((acc, r) => acc + r.skipped.length, 0);
       const drifted = report.projects.reduce((acc, r) => acc + r.drifted.length, 0);
-      this.noticeBanner = `Forgejo sync complete: ${created} imported, ${skipped} existing, ${drifted} drifted.`;
+      this.flashNotice(`Forgejo sync complete: ${created} imported, ${skipped} existing, ${drifted} drifted.`);
       await this.readAll();
     } catch (error) {
       this.fail(error);
@@ -443,7 +456,7 @@ export class KindlingApp extends LitElement {
   private publishPr(task: Task): Promise<void> {
     return this.act(async () => {
       const res = await api.forgePr(task.id);
-      this.noticeBanner = res.created ? `Opened PR #${res.pr_number}: ${res.pr_url}` : `PR #${res.pr_number} already open: ${res.pr_url}`;
+      this.flashNotice(res.created ? `Opened PR #${res.pr_number}: ${res.pr_url}` : `PR #${res.pr_number} already open: ${res.pr_url}`);
     });
   }
 
@@ -513,11 +526,11 @@ export class KindlingApp extends LitElement {
               .value=${this.project}
               @change=${(event: Event) => {
                 this.project = valueOf(event);
-                this.chosen = "";
+                this.drawer = null;
                 void this.readAll();
               }}
             >
-              <wa-option value="">All projects (${this.projects.length})</wa-option>
+              <wa-option value="">All projects</wa-option>
               ${this.projects.map((p) => html`<wa-option value=${p.id}>${p.properties.name}</wa-option>`)}
             </wa-select>
           </div>
@@ -550,11 +563,11 @@ export class KindlingApp extends LitElement {
 
         <!-- Single responsive navigation (sidebar on desktop, drawer on mobile) -->
         <nav slot="navigation" class="sidebar-nav wa-stack wa-gap-2xs" aria-label="Main navigation">
-          ${this.navButton("board", "Board", "table-columns", this.board?.tasks.length)}
+          ${this.navButton("board", "Board", "table-columns")}
           ${this.navButton("triage", "Triage", "scale-balanced", escalatedCount > 0 ? escalatedCount : undefined, "warning")}
           ${this.navButton("queue", "Queue", "layer-group", queuePendingCount > 0 ? queuePendingCount : undefined, "brand")}
           ${this.navButton("plans", "Plans", "compass-drafting")}
-          ${this.navButton("projects", "Projects", "code-branch", this.projects.length)}
+          ${this.navButton("projects", "Projects", "code-branch")}
           ${this.navButton("models", "Models", "microchip", unhealthyModels > 0 ? unhealthyModels : undefined, "danger")}
           ${this.navButton("architecture", "Architecture", "cubes")}
           ${this.navButton("operations", "Operations", "heart-pulse", opsIssues > 0 ? opsIssues : undefined, "danger")}
@@ -565,13 +578,23 @@ export class KindlingApp extends LitElement {
           ${this.errorBanner
             ? html`<wa-callout variant="danger">
                 <wa-icon slot="icon" name="circle-exclamation"></wa-icon>
-                ${this.errorBanner}
+                <div class="wa-split wa-align-items-center">
+                  <span>${this.errorBanner}</span>
+                  <wa-button size="small" appearance="plain" aria-label="Dismiss error" @click=${() => (this.errorBanner = "")}>
+                    <wa-icon name="xmark"></wa-icon>
+                  </wa-button>
+                </div>
               </wa-callout>`
             : nothing}
           ${this.noticeBanner
             ? html`<wa-callout variant="success">
                 <wa-icon slot="icon" name="circle-check"></wa-icon>
-                ${this.noticeBanner}
+                <div class="wa-split wa-align-items-center">
+                  <span>${this.noticeBanner}</span>
+                  <wa-button size="small" appearance="plain" aria-label="Dismiss notice" @click=${() => (this.noticeBanner = "")}>
+                    <wa-icon name="xmark"></wa-icon>
+                  </wa-button>
+                </div>
               </wa-callout>`
             : nothing}
           ${this.runtimeAway
@@ -583,6 +606,7 @@ export class KindlingApp extends LitElement {
           ${this.renderCurrentView()}
         </main>
       </wa-page>
+      ${this.renderDetailDrawer()}
     `;
   }
 
@@ -593,7 +617,11 @@ export class KindlingApp extends LitElement {
         class="nav-item wa-split wa-align-items-center"
         aria-current=${this.view === id ? "page" : "false"}
         data-drawer="close"
-        @click=${() => (this.view = id)}
+        @click=${() => {
+          this.view = id;
+          this.drawer = null;
+          this.noticeBanner = "";
+        }}
       >
         <span class="wa-cluster wa-gap-xs wa-align-items-center">
           <wa-icon name=${icon}></wa-icon>
@@ -656,7 +684,6 @@ export class KindlingApp extends LitElement {
   private renderBoardView(): TemplateResult {
     const board = this.board;
     const tasks = board?.tasks ?? [];
-    const selected = board?.task(this.chosen);
     const counts = {
       ready: tasks.filter((t) => board!.state(t, this.story) === "ready").length,
       working: tasks.filter((t) => ["working", "fixes"].includes(board!.state(t, this.story))).length,
@@ -711,100 +738,96 @@ export class KindlingApp extends LitElement {
           </div>`
         : nothing}
 
-      <div class="workspace-split">
-        <div class="data-panel">
-          ${tasks.length === 0
-            ? html`<div class="empty-state">No tasks in this view. Create one or sync from Forgejo on the Projects tab.</div>`
-            : html`<table class="data-table">
-                <thead>
-                  <tr>
-                    <th>ID</th>
-                    <th>Task</th>
-                    <th>Class</th>
-                    <th>State</th>
-                    <th>PR</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${tasks.map((task) => {
-                    const state = board!.state(task, this.story);
-                    return html`
-                      <tr class="clickable" aria-selected=${task.id === this.chosen} @click=${() => (this.chosen = task.id)}>
-                        <td class="mono muted">${task.id}</td>
-                        <td>
-                          <div class="wa-stack wa-gap-3xs">
-                            <span>${task.title}</span>
-                            ${task.after.length > 0 ? html`<span class="muted">after ${task.after.join(", ")}</span>` : nothing}
-                          </div>
-                        </td>
-                        <td>
-                          ${task.priority || task.kind
-                            ? html`<span class="mono muted">${task.priority ?? ""} ${task.kind ?? ""}</span>`
-                            : html`<span class="muted">—</span>`}
-                        </td>
-                        <td><wa-tag size="small" variant=${STATE_VARIANT[state]}>${state}</wa-tag></td>
-                        <td>
-                          ${task.prUrl
-                            ? html`<a class="inline-link mono" href=${task.prUrl} target="_blank" rel="noreferrer" @click=${(e: Event) => e.stopPropagation()}>#${task.prNumber}</a>`
-                            : html`<span class="muted">—</span>`}
-                        </td>
-                      </tr>
-                    `;
-                  })}
-                </tbody>
-              </table>`}
-        </div>
-
-        <div>${board && selected ? this.renderTaskInspector(board, selected) : this.renderEmptyInspector()}</div>
+      <div class="data-panel">
+        ${tasks.length === 0
+          ? html`<div class="empty-state">No tasks in this view. Create one or sync from Forgejo on the Projects tab.</div>`
+          : html`<table class="data-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Task</th>
+                  <th>Class</th>
+                  <th>State</th>
+                  <th>PR</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${tasks.map((task) => {
+                  const state = board!.state(task, this.story);
+                  const isSelected = this.drawer?.kind === "task" && this.drawer.id === task.id;
+                  return html`
+                    <tr class="clickable" aria-selected=${isSelected} @click=${() => (this.drawer = { kind: "task", id: task.id })}>
+                      <td class="mono muted">${task.id}</td>
+                      <td>
+                        <div class="wa-stack wa-gap-3xs">
+                          <span>${task.title}</span>
+                          ${task.after.length > 0 ? html`<span class="muted">after ${task.after.join(", ")}</span>` : nothing}
+                        </div>
+                      </td>
+                      <td>
+                        ${task.priority || task.kind
+                          ? html`<span class="mono muted">${task.priority ?? ""} ${task.kind ?? ""}</span>`
+                          : html`<span class="muted">—</span>`}
+                      </td>
+                      <td><wa-tag size="small" variant=${STATE_VARIANT[state]}>${state}</wa-tag></td>
+                      <td>
+                        ${task.prUrl
+                          ? html`<a class="inline-link mono" href=${task.prUrl} target="_blank" rel="noreferrer" @click=${(e: Event) => e.stopPropagation()}>#${task.prNumber}</a>`
+                          : html`<span class="muted">—</span>`}
+                      </td>
+                    </tr>
+                  `;
+                })}
+              </tbody>
+            </table>`}
       </div>
     `;
   }
 
-  private renderEmptyInspector(): TemplateResult {
-    if (this.me?.role === REVIEWER && this.turns.length > 0) {
-      return html`
-        <div class="inspector-card wa-stack wa-gap-s">
-          <h3 class="section-heading">Review queue</h3>
-          <ul class="timeline-list">
-            ${this.turns.map((turn) => {
-              const parsed = parsePassId(turn.keys.passId);
-              const id = parsed?.task ?? String(turn.keys.passId);
-              return html`<li class="timeline-item wa-split wa-align-items-center">
-                <a class="inline-link" href="#" @click=${(e: Event) => (e.preventDefault(), (this.chosen = id))}>${this.board?.task(id)?.title ?? id}</a>
-                <span class="mono muted">pass ${parsed?.attempt ?? 1}</span>
-              </li>`;
-            })}
-          </ul>
-        </div>
-      `;
-    }
-    return html`<div class="inspector-card empty-state">Select a task to inspect its timeline, diff, agent runs, and actions.</div>`;
+  private renderDetailDrawer(): TemplateResult {
+    const task = this.drawer?.kind === "task" ? this.board?.task(this.drawer.id) : undefined;
+    const batch = this.drawer?.kind === "batch" ? this.queue?.batches.find((b) => b.batch_id === this.drawer!.id) : undefined;
+    const open = Boolean(task || batch);
+    const label = task ? `${task.id} — ${task.title}` : batch ? `Batch ${batch.batch_id}` : "Details";
+
+    return html`
+      <wa-drawer
+        class="detail-drawer"
+        placement="end"
+        light-dismiss
+        label=${label}
+        ?open=${open}
+        @wa-after-hide=${(event: Event) => {
+          if (event.target === event.currentTarget) this.drawer = null;
+        }}
+      >
+        ${task && this.board
+          ? this.renderTaskInspectorBody(this.board, task)
+          : batch
+            ? this.renderBatchInspectorBody(batch)
+            : nothing}
+      </wa-drawer>
+    `;
   }
 
-  private renderTaskInspector(board: Board, task: Task): TemplateResult {
+  private renderTaskInspectorBody(board: Board, task: Task): TemplateResult {
     const state = board.state(task, this.story);
     const happened = this.story.of(task.id);
     const parked = this.story.parked(task.id);
     const passes = this.story.passes(task.id);
     const passKeys = passes.length > 0 ? passes : task.passId ? [task.passId] : [];
+    const batchKeys = this.story.batches(task.id);
     const commit = this.story.sealed(task.id) ?? task.commit;
     const check = this.story.checked(task.id) ?? task.check;
 
     return html`
-      <div class="inspector-card wa-stack wa-gap-m">
-        <div class="wa-split wa-align-items-start">
-          <div class="wa-stack wa-gap-2xs">
-            <div class="wa-cluster wa-gap-xs wa-align-items-center">
-              <span class="mono muted">${task.id}</span>
-              <wa-tag size="small" variant=${STATE_VARIANT[state]}>${state}</wa-tag>
-              ${task.issueUrl ? html`<a class="inline-link mono" href=${task.issueUrl} target="_blank" rel="noreferrer">${task.externalRef}</a>` : nothing}
-              ${task.prUrl ? html`<a class="inline-link mono" href=${task.prUrl} target="_blank" rel="noreferrer">PR #${task.prNumber}</a>` : nothing}
-            </div>
-            <h2 class="section-heading">${task.title}</h2>
-          </div>
-          <wa-button size="small" appearance="plain" aria-label="Close inspector" @click=${() => (this.chosen = "")}>
-            <wa-icon name="xmark"></wa-icon>
-          </wa-button>
+      <div class="wa-stack wa-gap-m">
+        <div class="wa-cluster wa-gap-xs wa-align-items-center">
+          <span class="mono muted">${task.id}</span>
+          <wa-tag size="small" variant=${STATE_VARIANT[state]}>${state}</wa-tag>
+          ${task.merge ? html`<wa-tag size="small" variant="neutral" class="mono">merge ${task.merge.slice(0, 10)}</wa-tag>` : nothing}
+          ${task.issueUrl ? html`<a class="inline-link mono" href=${task.issueUrl} target="_blank" rel="noreferrer">${task.externalRef}</a>` : nothing}
+          ${task.prUrl ? html`<a class="inline-link mono" href=${task.prUrl} target="_blank" rel="noreferrer">PR #${task.prNumber}</a>` : nothing}
         </div>
 
         ${task.brief ? html`<p class="muted">${task.brief}</p>` : nothing}
@@ -822,6 +845,12 @@ export class KindlingApp extends LitElement {
 
         ${parked
           ? html`<wa-callout variant="danger">Turn for <strong>${parked.what}</strong> is parked: ${parked.text}</wa-callout>`
+          : nothing}
+        ${state === "not done" && task.reason
+          ? html`<wa-callout variant="danger">
+              <wa-icon slot="icon" name="circle-exclamation"></wa-icon>
+              ${task.reason}
+            </wa-callout>`
           : nothing}
 
         <!-- Actions right at the top -->
@@ -859,8 +888,8 @@ export class KindlingApp extends LitElement {
           </wa-tab-panel>
 
           <wa-tab-panel name="runs">
-            ${passKeys.length === 0
-              ? html`<p class="muted">No work passes started yet.</p>`
+            ${passKeys.length === 0 && batchKeys.length === 0
+              ? html`<p class="muted">No agent runs recorded yet.</p>`
               : html`<div class="wa-stack wa-gap-m">
                   ${passKeys.map((pid) => {
                     const attempt = parsePassId(pid)?.attempt;
@@ -870,6 +899,13 @@ export class KindlingApp extends LitElement {
                       <kindling-trajectory .role=${REVIEWER} .keys=${{ passId: pid }}></kindling-trajectory>
                     </div>`;
                   })}
+                  ${batchKeys.map(
+                    (bid) => html`<div class="wa-stack wa-gap-xs">
+                      <span class="health-label">Merge Batch ${bid}</span>
+                      <kindling-trajectory .role=${INTEGRATE_RESOLVER} .keys=${{ batchId: bid }}></kindling-trajectory>
+                      <kindling-trajectory .role=${INTEGRATE_REVIEWER} .keys=${{ batchId: bid }}></kindling-trajectory>
+                    </div>`,
+                  )}
                 </div>`}
           </wa-tab-panel>
         </wa-tab-group>
@@ -1082,7 +1118,11 @@ export class KindlingApp extends LitElement {
               </thead>
               <tbody>
                 ${triaged.map(
-                  (task) => html`<tr class="clickable" @click=${() => ((this.chosen = task.id), (this.view = "board"))}>
+                  (task) => html`<tr
+                    class="clickable"
+                    aria-selected=${this.drawer?.kind === "task" && this.drawer.id === task.id}
+                    @click=${() => (this.drawer = { kind: "task", id: task.id })}
+                  >
                     <td>
                       <div class="wa-stack wa-gap-3xs">
                         <span class="mono muted">${task.id}</span>
@@ -1329,7 +1369,7 @@ export class KindlingApp extends LitElement {
   private async enqueueTask(task: Task): Promise<void> {
     await this.act(async () => {
       const res = await api.integrateEnqueue(task.project, task.id, task.commit || undefined, true);
-      this.noticeBanner = res.batch_id ? `Enqueued ${task.id} and opened batch ${res.batch_id}.` : `Enqueued ${task.id} into ${task.project} merge train.`;
+      this.flashNotice(res.batch_id ? `Enqueued ${task.id} and opened batch ${res.batch_id}.` : `Enqueued ${task.id} into ${task.project} merge train.`);
     });
   }
 
@@ -1338,7 +1378,7 @@ export class KindlingApp extends LitElement {
     try {
       await this.act(async () => {
         const res = await api.integrateFlush(this.project || undefined);
-        this.noticeBanner = res.started.length > 0 ? `Started batches: ${res.started.join(", ")}.` : "No queued items ready to flush.";
+        this.flashNotice(res.started.length > 0 ? `Started batches: ${res.started.join(", ")}.` : "No queued items ready to flush.");
       });
     } finally {
       this.flushing = false;
@@ -1409,7 +1449,15 @@ export class KindlingApp extends LitElement {
                 <tbody>
                   ${batches.map((b) => {
                     const checkVal = b.resolved_check ?? b.check;
-                    return html`<tr>
+                    const isSelected = this.drawer?.kind === "batch" && this.drawer.id === b.batch_id;
+                    const summary = b.merge_sha
+                      ? `merge ${b.merge_sha.slice(0, 12)}`
+                      : b.split_left.length > 0 || b.split_right.length > 0
+                        ? `split L:[${b.split_left.join(",")}] · R:[${b.split_right.join(",")}]`
+                        : b.conflict_task
+                          ? `conflict: ${b.conflict_task}${b.conflict_files.length ? ` (${b.conflict_files.join(", ")})` : ""}`
+                          : b.reason ?? "—";
+                    return html`<tr class="clickable" aria-selected=${isSelected} @click=${() => (this.drawer = { kind: "batch", id: b.batch_id })}>
                       <td class="mono">${b.batch_id}</td>
                       <td>${b.project}</td>
                       <td class="mono">${b.task_ids.join(", ")}</td>
@@ -1419,35 +1467,7 @@ export class KindlingApp extends LitElement {
                           ? html`<wa-tag size="small" variant=${checkVal === "passed" ? "success" : checkVal === "failed" ? "danger" : "neutral"}>${checkVal}</wa-tag>`
                           : html`<span class="muted">—</span>`}
                       </td>
-                      <td>
-                        <div class="wa-stack wa-gap-2xs">
-                          ${b.merge_sha ? html`<span class="mono">merge ${b.merge_sha.slice(0, 12)}</span>` : nothing}
-                          ${b.split_left.length > 0 || b.split_right.length > 0
-                            ? html`<span class="muted mono">L:[${b.split_left.join(",")}] · R:[${b.split_right.join(",")}]</span>`
-                            : nothing}
-                          ${b.conflict_task
-                            ? html`<span class="muted">conflict: <span class="mono">${b.conflict_task}</span>${b.conflict_files.length ? ` (${b.conflict_files.join(", ")})` : ""}</span>`
-                            : nothing}
-                          ${b.reason ? html`<span class="text-danger">${b.reason}</span>` : nothing}
-                          ${b.status === "in_review" && b.resolved_commit && isIntegrateReviewer
-                            ? html`<div class="wa-cluster wa-gap-xs">
-                                <wa-button size="small" variant="success" @click=${() => this.reviewBatch(b.batch_id, true, b.resolved_commit!)}>Approve</wa-button>
-                                <wa-button size="small" variant="danger" appearance="outlined" @click=${() => this.reviewBatch(b.batch_id, false, b.resolved_commit!)}>Reject</wa-button>
-                              </div>`
-                            : nothing}
-                          ${b.status === "in_review" && !isIntegrateReviewer && this.me?.roles.includes(INTEGRATE_REVIEWER)
-                            ? html`<wa-button size="small" variant="warning" appearance="outlined" @click=${() => this.switchRole(INTEGRATE_REVIEWER)}>Switch to Integrate/reviewer</wa-button>`
-                            : nothing}
-                          ${b.conflict_task
-                            ? html`<wa-details summary="Resolver &amp; Reviewer runs">
-                                <div class="wa-stack wa-gap-xs">
-                                  <kindling-trajectory .role=${INTEGRATE_RESOLVER} .keys=${{ batchId: b.batch_id }}></kindling-trajectory>
-                                  <kindling-trajectory .role=${INTEGRATE_REVIEWER} .keys=${{ batchId: b.batch_id }}></kindling-trajectory>
-                                </div>
-                              </wa-details>`
-                            : nothing}
-                        </div>
-                      </td>
+                      <td class=${b.reason ? "text-danger" : "mono muted"}>${summary}</td>
                     </tr>`;
                   })}
                 </tbody>
@@ -1471,8 +1491,15 @@ export class KindlingApp extends LitElement {
                   </tr>
                 </thead>
                 <tbody>
-                  ${items.map(
-                    (it) => html`<tr>
+                  ${items.map((it) => {
+                    const openTarget = (): void => {
+                      if (this.board?.task(it.task_id)) {
+                        this.drawer = { kind: "task", id: it.task_id };
+                      } else if (it.batch_id) {
+                        this.drawer = { kind: "batch", id: it.batch_id };
+                      }
+                    };
+                    return html`<tr class="clickable" @click=${openTarget}>
                       <td class="mono">${it.task_id}</td>
                       <td>${it.project}</td>
                       <td class="mono">${it.commit.slice(0, 10)}</td>
@@ -1480,11 +1507,106 @@ export class KindlingApp extends LitElement {
                       <td><wa-tag size="small" variant=${badgeOf(it.status)}>${it.status}</wa-tag></td>
                       <td class="mono">${it.batch_id ?? "—"}</td>
                       <td>${it.merge_sha ? html`<span class="mono">${it.merge_sha.slice(0, 12)}</span>` : it.reason ? html`<span class="text-danger">${it.reason}</span>` : html`<span class="muted">—</span>`}</td>
-                    </tr>`,
-                  )}
+                    </tr>`;
+                  })}
                 </tbody>
               </table>`}
         </div>
+      </div>
+    `;
+  }
+
+  private renderBatchInspectorBody(b: BatchSummary): TemplateResult {
+    const isIntegrateReviewer = this.me?.role === INTEGRATE_REVIEWER;
+    const checkVal = b.resolved_check ?? b.check;
+    const badgeOf = (status: string): string => {
+      if (status === "landed") return "success";
+      if (status === "failed") return "danger";
+      if (status === "resolving" || status === "in_review" || status === "split") return "warning";
+      return "brand";
+    };
+
+    return html`
+      <div class="wa-stack wa-gap-m">
+        <div class="wa-cluster wa-gap-xs wa-align-items-center">
+          <wa-tag size="small" variant=${badgeOf(b.status)}>${b.status}</wa-tag>
+          ${checkVal
+            ? html`<wa-tag size="small" variant=${checkVal === "passed" ? "success" : checkVal === "failed" ? "danger" : "neutral"}>check: ${checkVal}</wa-tag>`
+            : nothing}
+          <span class="mono muted">${b.project} · ${b.target_branch}</span>
+        </div>
+
+        <div class="action-box wa-stack wa-gap-xs">
+          <div class="wa-split">
+            <span class="muted">Tasks</span>
+            <span class="mono">${b.task_ids.join(", ")}</span>
+          </div>
+          <div class="wa-split">
+            <span class="muted">Base SHA</span>
+            <span class="mono">${b.base_sha.slice(0, 12)}</span>
+          </div>
+          ${b.merge_sha
+            ? html`<div class="wa-split">
+                <span class="muted">Merge SHA</span>
+                <span class="mono">${b.merge_sha.slice(0, 12)}</span>
+              </div>`
+            : nothing}
+          ${b.conflict_files.length > 0
+            ? html`<div class="wa-split">
+                <span class="muted">Conflict files</span>
+                <span class="mono">${b.conflict_files.join(", ")}</span>
+              </div>`
+            : nothing}
+          ${b.split_left.length > 0 || b.split_right.length > 0
+            ? html`<div class="wa-split">
+                <span class="muted">Split</span>
+                <span class="mono">L:[${b.split_left.join(",")}] · R:[${b.split_right.join(",")}]</span>
+              </div>`
+            : nothing}
+        </div>
+
+        ${b.status === "in_review" && b.resolved_commit
+          ? html`<div class="action-box wa-stack wa-gap-s">
+              <span class="health-label">Resolution Review</span>
+              ${isIntegrateReviewer
+                ? html`<div class="wa-cluster wa-gap-xs">
+                    <wa-button size="small" variant="success" @click=${() => this.reviewBatch(b.batch_id, true, b.resolved_commit!)}>Approve resolution</wa-button>
+                    <wa-button size="small" variant="danger" appearance="outlined" @click=${() => this.reviewBatch(b.batch_id, false, b.resolved_commit!)}>Reject resolution</wa-button>
+                  </div>`
+                : this.me?.roles.includes(INTEGRATE_REVIEWER)
+                  ? html`<wa-button size="small" variant="warning" appearance="outlined" @click=${() => this.switchRole(INTEGRATE_REVIEWER)}>Switch to Integrate/reviewer</wa-button>`
+                  : html`<span class="muted">Waiting for Integrate/reviewer approval.</span>`}
+            </div>`
+          : nothing}
+
+        ${b.reason
+          ? html`<wa-callout variant="danger">
+              <wa-icon slot="icon" name="circle-exclamation"></wa-icon>
+              ${b.reason}
+            </wa-callout>`
+          : nothing}
+
+        ${b.conflict_reason
+          ? html`<div class="wa-stack wa-gap-xs">
+              <span class="health-label">Conflict detail</span>
+              <pre class="code-block">${b.conflict_reason}</pre>
+            </div>`
+          : nothing}
+
+        ${b.resolution_summary
+          ? html`<div class="wa-stack wa-gap-xs">
+              <span class="health-label">Resolution summary</span>
+              <p class="muted">${b.resolution_summary}</p>
+            </div>`
+          : nothing}
+
+        ${b.conflict_task
+          ? html`<div class="wa-stack wa-gap-s">
+              <span class="health-label">Agent Runs</span>
+              <kindling-trajectory .role=${INTEGRATE_RESOLVER} .keys=${{ batchId: b.batch_id }}></kindling-trajectory>
+              <kindling-trajectory .role=${INTEGRATE_REVIEWER} .keys=${{ batchId: b.batch_id }}></kindling-trajectory>
+            </div>`
+          : nothing}
       </div>
     `;
   }

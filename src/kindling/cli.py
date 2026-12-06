@@ -30,6 +30,13 @@ def _resolve_key_file(principal: str, key: Path | None) -> Path:
     env = os.environ.get("KINDLING_KEY_FILE")
     if env:
         return Path(env)
+    for candidate in (
+        Path.cwd() / ".data" / "keys" / principal,
+        Path.cwd() / "apps" / "kindling" / ".data" / "keys" / principal,
+        DEFAULT_KEYS_DIR / principal,
+    ):
+        if candidate.is_file():
+            return candidate
     return DEFAULT_KEYS_DIR / principal
 
 
@@ -73,9 +80,18 @@ class KindlingClient:
         typer.echo(f"error: {msg}", err=True)
         raise typer.Exit(code=1)
 
-    def get(self, path: str, *, params: dict[str, Any] | None = None, allow_404: bool = False) -> Any:
+    def get(
+        self,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        allow_404: bool = False,
+        allow_403: bool = False,
+    ) -> Any:
         resp = self.client.get(path, params=params)
         if allow_404 and resp.status_code == 404:
+            return None
+        if allow_403 and resp.status_code == 403:
             return None
         if resp.status_code >= 400:
             self._fail(resp)
@@ -160,27 +176,35 @@ def status(
 ) -> None:
     """Show deployment parts, parked turns, consumer lag, and model endpoint health."""
     with _connect(api, principal, role, key) as client:
-        parts = client.get("/parts")
-        parked = client.get("/parked")
-        consumers = client.get("/consumers")
-        models = client.get("/health/models", allow_404=True) or []
-    snapshot = {"parts": parts["parts"], "parked": parked, "consumers": consumers, "models": models}
+        parts = client.get("/parts", allow_403=True)
+        parked = client.get("/parked", allow_403=True)
+        consumers = client.get("/consumers", allow_403=True)
+        models = client.get("/health/models", allow_404=True, allow_403=True) or []
+    parts_list = parts["parts"] if parts is not None else None
+    snapshot = {"parts": parts_list, "parked": parked, "consumers": consumers, "models": models}
     if as_json:
         typer.echo(json.dumps(snapshot, indent=2))
         return
-    active = sum(1 for p in parts["parts"] if p["state"] == "active")
-    failed = [p for p in parts["parts"] if p["state"] == "failed"]
-    typer.echo(f"Parts:     {active}/{len(parts['parts'])} active" + (f" ({len(failed)} failed)" if failed else ""))
-    for p in failed:
-        err = p.get("error") or {}
-        typer.echo(f"  ! {p['id']}: {err.get('error', 'failed')} - {err.get('why', '')}")
-    typer.echo(f"Parked:    {len(parked)}")
-    for turn in parked:
-        typer.echo(f"  ! {turn['role']} {json.dumps(turn['keys'])}: {turn['error']} ({turn['reason']}, attempts={turn['attempts']})")
-    for con in consumers:
-        lag = con["end"] - con["offset"]
-        sa = len(con["set_aside"])
-        typer.echo(f"Consumer:  {con['name']} offset={con['offset']}/{con['end']} lag={lag} set_aside={sa}")
+    if parts_list is None:
+        typer.echo("Parts:     (requires operator role)")
+    else:
+        active = sum(1 for p in parts_list if p["state"] == "active")
+        failed = [p for p in parts_list if p["state"] == "failed"]
+        typer.echo(f"Parts:     {active}/{len(parts_list)} active" + (f" ({len(failed)} failed)" if failed else ""))
+        for p in failed:
+            err = p.get("error") or {}
+            typer.echo(f"  ! {p['id']}: {err.get('error', 'failed')} - {err.get('why', '')}")
+    if parked is None:
+        typer.echo("Parked:    (requires runtime.parked:read)")
+    else:
+        typer.echo(f"Parked:    {len(parked)}")
+        for turn in parked:
+            typer.echo(f"  ! {turn['role']} {json.dumps(turn['keys'])}: {turn['error']} ({turn['reason']}, attempts={turn['attempts']})")
+    if consumers is not None:
+        for con in consumers:
+            lag = con["end"] - con["offset"]
+            sa = len(con["set_aside"])
+            typer.echo(f"Consumer:  {con['name']} offset={con['offset']}/{con['end']} lag={lag} set_aside={sa}")
     if models:
         typer.echo("Models:")
         for m in models:
@@ -353,13 +377,14 @@ def create(
     run_triage: Annotated[bool, typer.Option("--triage", help="Immediately submit the task to Triage.")] = False,
     api: ApiOpt = DEFAULT_API,
     principal: Annotated[str, typer.Option("--as", envvar="KINDLING_AS")] = "olga",
+    role: Annotated[str | None, typer.Option("--role")] = "Work/lead",
     key: KeyOpt = None,
     as_json: JsonOpt = False,
 ) -> None:
     """Create a task in a project (and optionally submit it to Triage)."""
     tid = task_id or f"{project}-{int(time.time())}"
     body_brief = brief or title
-    with _connect(api, principal, "Work/lead", key) as client:
+    with _connect(api, principal, role, key) as client:
         entity = client.put(f"/entities/Task/{tid}", json_body={"task_id": tid, "title": title, "brief": body_brief})
         client.put("/links", json_body={"type": "of_project", "source": {"type": "Task", "id": tid}, "target": {"type": "Project", "id": project}})
     triaged = False
@@ -391,10 +416,11 @@ def dep_add(
     depends_on: str,
     api: ApiOpt = DEFAULT_API,
     principal: Annotated[str, typer.Option("--as", envvar="KINDLING_AS")] = "olga",
+    role: Annotated[str | None, typer.Option("--role")] = "Work/lead",
     key: KeyOpt = None,
 ) -> None:
     """Mark TASK_ID as depending on DEPENDS_ON."""
-    with _connect(api, principal, "Work/lead", key) as client:
+    with _connect(api, principal, role, key) as client:
         client.put("/links", json_body={"type": "depends_on", "source": {"type": "Task", "id": task_id}, "target": {"type": "Task", "id": depends_on}})
     typer.echo(f"{task_id} now depends on {depends_on}.")
 
@@ -404,11 +430,12 @@ def triage(
     task_id: str,
     api: ApiOpt = DEFAULT_API,
     principal: Annotated[str, typer.Option("--as", envvar="KINDLING_AS")] = "olga",
+    role: Annotated[str | None, typer.Option("--role")] = "Triage/lead",
     key: KeyOpt = None,
     as_json: JsonOpt = False,
 ) -> None:
     """Submit an existing task to Triage."""
-    with _connect(api, principal, "Triage/lead", key) as client:
+    with _connect(api, principal, role, key) as client:
         task = client.get(f"/entities/Task/{task_id}")["properties"]
         links = client.get("/links", params={"type": "of_project", "source_type": "Task", "source_id": task_id})
         if not links:
@@ -438,11 +465,12 @@ def assign(
     task_id: str,
     api: ApiOpt = DEFAULT_API,
     principal: Annotated[str, typer.Option("--as", envvar="KINDLING_AS")] = "olga",
+    role: Annotated[str | None, typer.Option("--role")] = "Work/lead",
     key: KeyOpt = None,
     as_json: JsonOpt = False,
 ) -> None:
     """Assign pass 1 of an existing task to Work."""
-    with _connect(api, principal, "Work/lead", key) as client:
+    with _connect(api, principal, role, key) as client:
         task = client.get(f"/entities/Task/{task_id}")["properties"]
         links = client.get("/links", params={"type": "of_project", "source_type": "Task", "source_id": task_id})
         if not links:
@@ -514,6 +542,16 @@ def pr(
         return
     action = "Opened" if res["created"] else "Existing"
     typer.echo(f"{action} PR #{res['pr_number']}: {res['pr_url']}")
+
+
+def _print_table(headers: list[str], rows: list[list[str]]) -> None:
+    widths = [len(h) for h in headers]
+    for row in rows:
+        for i, cell in enumerate(row):
+            widths[i] = max(widths[i], len(cell))
+    typer.echo("  ".join(h.ljust(widths[i]) for i, h in enumerate(headers)))
+    for row in rows:
+        typer.echo("  ".join(cell.ljust(widths[i]) for i, cell in enumerate(row)))
 
 
 @app.command("queue")

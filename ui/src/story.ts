@@ -43,6 +43,7 @@ export interface Happening {
   who: string;
   text: string;
   passId?: string;
+  batchId?: string;
   attempt?: number;
   outcome?: string;
   commit?: string;
@@ -110,6 +111,8 @@ export class Story {
             what: message.message,
             who: who(entry),
             text: `${batchId ? `[${batchId}] ` : ""}${said(message.message, message.out)}`,
+            batchId: batchId || undefined,
+            outcome: typeof message.out.outcome === "string" ? message.out.outcome : undefined,
           });
         }
       } else {
@@ -200,6 +203,18 @@ export class Story {
     return this.of(task).filter((one) => one.kind === "message" && one.protocol === "Work");
   }
 
+  integrateMessages(task: string): Happening[] {
+    return this.of(task).filter((one) => one.kind === "message" && one.protocol === "Integrate");
+  }
+
+  batches(task: string): string[] {
+    const seen: string[] = [];
+    for (const one of this.of(task)) {
+      if (one.batchId !== undefined && !seen.includes(one.batchId)) seen.push(one.batchId);
+    }
+    return seen;
+  }
+
   messages(task: string): Happening[] {
     return this.of(task).filter((one) => one.kind === "message");
   }
@@ -217,9 +232,14 @@ export class Story {
   }
 
   outcome(task: string): string | undefined {
-    const messages = this.workMessages(task);
-    const last = messages.at(-1);
+    const relevant = this.of(task).filter((one) => one.kind === "message" && (one.protocol === "Work" || one.protocol === "Integrate"));
+    const last = relevant.at(-1);
     if (last === undefined) return undefined;
+    if (last.protocol === "Integrate") {
+      if (last.what === "Landed" || last.what === "LandedResolved") return "done";
+      if (last.what === "Rejected" || last.what === "Aborted" || last.what === "LandFailed") return "not_done";
+      return undefined;
+    }
     if (last.what === "Merged") return "done";
     if (ENDED.has(last.what)) return "not_done";
     if (last.what === "Returned") return last.outcome ?? "not_done";

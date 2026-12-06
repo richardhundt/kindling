@@ -306,6 +306,26 @@ wa-page.factory-shell::part(main) {
   padding: var(--wa-space-l);
 }
 
+/* Unified right slide-over detail drawer */
+wa-drawer.detail-drawer {
+  --size: min(46rem, 94vw);
+  --spacing: var(--wa-space-l);
+}
+
+wa-drawer.detail-drawer::part(dialog) {
+  background-color: var(--wa-color-surface-default);
+  border-left: var(--wa-border-width-s) solid var(--wa-color-surface-border);
+}
+
+wa-drawer.detail-drawer::part(header) {
+  border-bottom: var(--wa-border-width-s) solid var(--wa-color-surface-border);
+}
+
+wa-drawer.detail-drawer::part(title) {
+  font-size: var(--wa-font-size-m);
+  font-weight: var(--wa-font-weight-semibold);
+}
+
 .action-box {
   background-color: var(--wa-color-surface-raised);
   border: var(--wa-border-width-s) solid var(--wa-color-surface-border);

@@ -456,6 +456,15 @@ async def test_auto_resolve_conflicts_on_work_merge_failed(tmp_path: Path) -> No
             landed = await _wait_batch(olga.client, "P-1-b1", {"landed"})
             assert landed["merge_sha"] == git.head("main")
 
+            # Integrator updates the KB Task entity from MergeFailed ("not_done") -> "done" with merge SHA.
+            async def t2_done_in_kb() -> dict[str, Any] | None:
+                ent = (await olga.client.get("/entities/Task/T-2")).json()["properties"]
+                return ent if ent.get("outcome") == "done" else None
+
+            t2_props = await until(t2_done_in_kb, "T-2 KB outcome updated to done after Integrate landing")
+            assert t2_props["merge"] == landed["merge_sha"]
+            assert not t2_props.get("reason")
+
         final = (dep.repository / "shared.txt").read_text(encoding="utf-8")
         assert "value=T-1" in final and "value=T-2" in final
 
