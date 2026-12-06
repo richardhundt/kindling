@@ -46,7 +46,7 @@ from tinderbox.runtime import Toolsets
 
 from kindling.sandbox import DOCKER, Containers, NotStarted, deployment_of
 from kindling.workshop import WorkshopInfo
-from kindling.workspace import Directory, Git, Workspace, WorkspaceError, parse_pass_id
+from kindling.workspace import Directory, Git, Workspace, WorkspaceError, batch_workspace_id, parse_pass_id
 
 VARIABLE = "KINDLING_WORKSPACES"
 PROGRAM = "KINDLING_DOCKER"
@@ -119,19 +119,25 @@ class Shell:
         self.limit = limit
 
     def workspace(self, ctx: McpContext) -> Workspace:
-        """The workspace of the task whose pass turn makes the call."""
+        """The workspace of the task (``Work``) or batch (``Integrate``) whose turn makes the call."""
         # A plain dict in fastmcp 4, as tests/mcp/notes_server.py reads it.
         # friction 023
         meta = ctx.request_context.meta if ctx.request_context is not None else None
         turn: dict[str, Any] = dict((meta or {}).get("tinderbox") or {})
-        given = (turn.get("keys") or {}).get("passId")
-        if turn.get("protocol") != "Work" or not isinstance(given, str):
-            raise NotATurnOfWork(f"this call is not made in a turn of a task of Work: its _meta says {turn or 'nothing'}")
-        try:
-            task, _ = parse_pass_id(given)
-            return self.directory.open(task)
-        except WorkspaceError as error:
-            raise Refused(str(error)) from None
+        protocol = turn.get("protocol")
+        keys = turn.get("keys") or {}
+        if protocol == "Work" and isinstance(keys.get("passId"), str):
+            try:
+                task, _ = parse_pass_id(keys["passId"])
+                return self.directory.open(task)
+            except WorkspaceError as error:
+                raise Refused(str(error)) from None
+        if protocol == "Integrate" and isinstance(keys.get("batchId"), str):
+            try:
+                return self.directory.open(batch_workspace_id(keys["batchId"]))
+            except WorkspaceError as error:
+                raise Refused(str(error)) from None
+        raise NotATurnOfWork(f"this call is not made in a turn of Work or Integrate: its _meta says {turn or 'nothing'}")
 
     def path(self, workspace: Workspace, given: str) -> Path:
         """Where *given* leads in the workspace.  A path that leaves it,
@@ -196,8 +202,9 @@ class Shell:
         command leaves running in the background goes on until this turn ends. Only the end of a long output
         comes back."""
         workspace = self.workspace(ctx)
+        container_kind = "resolve" if workspace.kind == "integrate" else "work"
         try:
-            ran = await self.containers.run(self.containers.name("work", workspace.task), command, Path(workspace.tree), self.limit)
+            ran = await self.containers.run(self.containers.name(container_kind, workspace.task), command, Path(workspace.tree), self.limit)
         except NotStarted as error:
             raise Refused(f"{error}: this turn has no container to run commands in") from None
         return ran.said()

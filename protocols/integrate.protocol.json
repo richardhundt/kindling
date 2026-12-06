@@ -1,0 +1,540 @@
+{
+  "body": {
+    "form": "flint.protocol/1",
+    "messages": [
+      {
+        "in": [
+          "baseSha",
+          "batchId",
+          "commitsJson",
+          "projectId",
+          "targetBranch",
+          "taskIds"
+        ],
+        "name": "Aborted",
+        "nil": [
+          "conflictTask",
+          "mergeSha",
+          "splitLeft",
+          "splitRight"
+        ],
+        "out": [
+          "abortReason",
+          "outcome"
+        ],
+        "receiver": "lead",
+        "sender": "coordinator"
+      },
+      {
+        "in": [
+          "batchId",
+          "conflictTask",
+          "resolutionSummary",
+          "resolvedCheck",
+          "resolvedCommit"
+        ],
+        "name": "ApproveResolution",
+        "nil": [
+          "dropReason"
+        ],
+        "out": [
+          "takenCommit"
+        ],
+        "receiver": "coordinator",
+        "sender": "reviewer"
+      },
+      {
+        "in": [
+          "batchId",
+          "conflictTask",
+          "projectId",
+          "takenCommit",
+          "targetBranch"
+        ],
+        "name": "LandFailed",
+        "nil": [
+          "mergeSha"
+        ],
+        "out": [
+          "landError",
+          "outcome"
+        ],
+        "receiver": "lead",
+        "sender": "coordinator"
+      },
+      {
+        "in": [
+          "baseSha",
+          "batchId",
+          "commitsJson",
+          "projectId",
+          "targetBranch",
+          "taskIds"
+        ],
+        "name": "Landed",
+        "nil": [
+          "abortReason",
+          "conflictTask",
+          "splitLeft",
+          "splitRight"
+        ],
+        "out": [
+          "check",
+          "mergeSha",
+          "outcome"
+        ],
+        "receiver": "lead",
+        "sender": "coordinator"
+      },
+      {
+        "in": [
+          "batchId",
+          "conflictTask",
+          "projectId",
+          "resolvedCheck",
+          "takenCommit",
+          "targetBranch"
+        ],
+        "name": "LandedResolved",
+        "nil": [
+          "landError"
+        ],
+        "out": [
+          "mergeSha",
+          "outcome"
+        ],
+        "receiver": "lead",
+        "sender": "coordinator"
+      },
+      {
+        "in": [
+          "baseSha",
+          "batchId",
+          "commitsJson",
+          "projectId",
+          "targetBranch",
+          "taskIds"
+        ],
+        "name": "NeedsResolve",
+        "nil": [
+          "abortReason",
+          "mergeSha",
+          "splitLeft",
+          "splitRight"
+        ],
+        "out": [
+          "conflictFiles",
+          "conflictReason",
+          "conflictTask",
+          "conflictWorkspace"
+        ],
+        "receiver": "resolver",
+        "sender": "coordinator"
+      },
+      {
+        "in": [],
+        "name": "OpenBatch",
+        "nil": [],
+        "out": [
+          "baseSha",
+          "batchId",
+          "commitsJson",
+          "projectId",
+          "targetBranch",
+          "taskIds"
+        ],
+        "receiver": "coordinator",
+        "sender": "lead"
+      },
+      {
+        "in": [
+          "batchId",
+          "conflictTask",
+          "resolutionSummary",
+          "resolvedCheck",
+          "resolvedCommit"
+        ],
+        "name": "RejectResolution",
+        "nil": [
+          "takenCommit"
+        ],
+        "out": [
+          "dropReason"
+        ],
+        "receiver": "coordinator",
+        "sender": "reviewer"
+      },
+      {
+        "in": [
+          "batchId",
+          "conflictTask",
+          "dropReason",
+          "projectId",
+          "targetBranch"
+        ],
+        "name": "Rejected",
+        "nil": [],
+        "out": [
+          "outcome"
+        ],
+        "receiver": "lead",
+        "sender": "coordinator"
+      },
+      {
+        "in": [
+          "baseSha",
+          "batchId",
+          "conflictFiles",
+          "conflictReason",
+          "conflictTask",
+          "conflictWorkspace",
+          "projectId",
+          "targetBranch"
+        ],
+        "name": "Resolved",
+        "nil": [],
+        "out": [
+          "resolutionSummary"
+        ],
+        "receiver": "coordinator",
+        "sender": "resolver"
+      },
+      {
+        "in": [
+          "baseSha",
+          "batchId",
+          "conflictFiles",
+          "conflictReason",
+          "conflictTask",
+          "projectId",
+          "resolutionSummary",
+          "targetBranch"
+        ],
+        "name": "SealedResolution",
+        "nil": [],
+        "out": [
+          "resolvedCheck",
+          "resolvedCommit"
+        ],
+        "receiver": "reviewer",
+        "sender": "coordinator"
+      },
+      {
+        "in": [
+          "baseSha",
+          "batchId",
+          "commitsJson",
+          "projectId",
+          "targetBranch",
+          "taskIds"
+        ],
+        "name": "Split",
+        "nil": [
+          "abortReason",
+          "conflictTask",
+          "mergeSha"
+        ],
+        "out": [
+          "check",
+          "outcome",
+          "splitLeft",
+          "splitRight"
+        ],
+        "receiver": "lead",
+        "sender": "coordinator"
+      }
+    ],
+    "name": "Integrate",
+    "parameters": [
+      {
+        "is": "out",
+        "key": false,
+        "name": "abortReason",
+        "private": true,
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "baseSha",
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": true,
+        "name": "batchId",
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "check",
+        "private": true,
+        "type": {
+          "type": "enum",
+          "values": [
+            "passed",
+            "failed",
+            "none"
+          ]
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "commitsJson",
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "conflictFiles",
+        "private": true,
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "conflictReason",
+        "private": true,
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "conflictTask",
+        "private": true,
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "conflictWorkspace",
+        "private": true,
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "dropReason",
+        "private": true,
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "landError",
+        "private": true,
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "mergeSha",
+        "private": true,
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "outcome",
+        "type": {
+          "type": "enum",
+          "values": [
+            "landed",
+            "split",
+            "failed"
+          ]
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "projectId",
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "resolutionSummary",
+        "private": true,
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "resolvedCheck",
+        "private": true,
+        "type": {
+          "type": "enum",
+          "values": [
+            "passed",
+            "failed",
+            "none"
+          ]
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "resolvedCommit",
+        "private": true,
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "splitLeft",
+        "private": true,
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "splitRight",
+        "private": true,
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "takenCommit",
+        "private": true,
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "targetBranch",
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      },
+      {
+        "is": "out",
+        "key": false,
+        "name": "taskIds",
+        "type": {
+          "name": "String",
+          "type": "scalar"
+        }
+      }
+    ],
+    "roleTypes": [
+      {
+        "extends": "Agent",
+        "name": "Service"
+      },
+      {
+        "extends": "Agent",
+        "name": "User"
+      }
+    ],
+    "roles": [
+      {
+        "name": "coordinator",
+        "type": "Service"
+      },
+      {
+        "name": "lead",
+        "type": "User"
+      },
+      {
+        "name": "resolver",
+        "type": "Agent"
+      },
+      {
+        "name": "reviewer",
+        "type": "User"
+      }
+    ]
+  },
+  "head": {
+    "hash": "sha256:cdf08a9004f74705600f6bf9c35ffbf23f2c709c3460785e28e632de704f679c",
+    "instructions": {
+      "Aborted": "Batch could not be opened or landed (e.g., target branch moved or missing commit).",
+      "ApproveResolution": "Reviewer approves the exact sealed resolution commit for landing.",
+      "LandFailed": "Approved resolution could not fast-forward targetBranch (e.g., branch moved during review).",
+      "Landed": "Clean deterministic merge and passing check: targetBranch advanced.",
+      "LandedResolved": "Approved resolution landed on targetBranch.",
+      "NeedsResolve": "Single-task textual merge conflict or isolated check failure: hand conflict worktree to resolver.",
+      "OpenBatch": "Open an integration batch of one or more approved task commits.",
+      "RejectResolution": "Reviewer rejects the conflict resolution.",
+      "Rejected": "Resolution was rejected by the reviewer; integration worktree cleaned up.",
+      "Resolved": "Resolver reports how it resolved the conflict in the integration worktree.",
+      "SealedResolution": "Coordinator seals the resolved commit and runs the project's check before review.",
+      "Split": "Multi-task batch hit a conflict or semantic check failure: bisect into child batches."
+    },
+    "verdicts": [
+      {
+        "budget": 3000,
+        "completes": {
+          "by": [
+            "one enactment"
+          ],
+          "verdict": "proved"
+        },
+        "protocol": "sha256:cdf08a9004f74705600f6bf9c35ffbf23f2c709c3460785e28e632de704f679c",
+        "safe": {
+          "by": [
+            "transfer"
+          ],
+          "shown": true
+        },
+        "verifier": "flint-reference/0.1"
+      }
+    ]
+  }
+}

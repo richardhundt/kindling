@@ -125,12 +125,19 @@ class Repository(BaseModel):
 @dataclass(frozen=True)
 class WorkshopInfo:
     """Typed Firebox service provided by ``Workshop`` so sibling plugins
-    (such as ``ShellMcp``) share its workspace directory, docker program,
-    and repository configuration without duplicating them in YAML."""
+    (such as ``ShellMcp``, ``ReviewMcp``, and ``Integrator``) share its
+    workspace directory, docker program, repository configuration, and
+    container concurrency slots without duplicating them in YAML."""
 
     directory: Path
     docker: str
     repositories: dict[str, Repository]
+    root: Path | None = None
+    containers: Containers | None = None
+    slots: Slots | None = None
+    default_image: str | None = None
+    limit: float = 120.0
+    contained: bool = False
 
 
 class WorkshopConfig(RoleConfig):
@@ -492,7 +499,17 @@ class Workshop(RoleActor[WorkshopConfig]):
         protocol, role = runtime.role(self.config.role)
         ctx.provide(
             WorkshopInfo,
-            WorkshopInfo(directory=bench.directory.root, docker=self.config.docker, repositories=dict(self.config.repositories)),
+            WorkshopInfo(
+                directory=bench.directory.root,
+                docker=self.config.docker,
+                repositories=dict(self.config.repositories),
+                root=ctx.root,
+                containers=bench.containers,
+                slots=self.slots,
+                default_image=self.config.image,
+                limit=self.config.limit,
+                contained=self.contained,
+            ),
         )
         ctx.on(Dispatching, lambda dispatching, next: self.held(bench, dispatching, next))
         ctx.on(DispatchFinished, lambda finished: self.continued(runtime, protocol, role, finished))

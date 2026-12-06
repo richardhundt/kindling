@@ -21,12 +21,13 @@ service create "$kb" --ontology "$here/ontology.json"
 service load "$kb" "$here/protocols/work.protocol.json"
 service load "$kb" "$here/protocols/plan.protocol.json"
 service load "$kb" "$here/protocols/triage.protocol.json"
+service load "$kb" "$here/protocols/integrate.protocol.json"
 
 # The lead plans: projects, tasks, what each depends on and which component
 # it is about.  She reads a project's makeup, follows every message of the
 # log and what the agent did in each turn, and sees the parked turns;
 # releasing one stays the operator's.
-for scope in Project:read Project:write Task:read Task:write Component:read Document:read Section:read runtime.log:read runtime.parked:read trajectory.events:read forge.sync:read forge.sync:write health.models:read health.models:write; do
+for scope in Project:read Project:write Task:read Task:write Component:read Document:read Section:read runtime.log:read runtime.parked:read trajectory.events:read forge.sync:read forge.sync:write health.models:read health.models:write integrate.queue:read integrate.queue:write; do
   service grant "$kb" Work/lead "$scope"
 done
 # The lead is also the lead of Plan, a role of its own with grants of its
@@ -39,8 +40,19 @@ for scope in Project:read Task:read Component:read Document:read Section:read ru
 done
 # The lead is also the lead of Triage: submits tasks for classification and
 # decides escalated tasks (Approve / Defer / Drop).
-for scope in Project:read Task:read Component:read Document:read Section:read runtime.log:read runtime.parked:read trajectory.events:read health.models:read; do
+for scope in Project:read Task:read Component:read Document:read Section:read runtime.log:read runtime.parked:read trajectory.events:read health.models:read integrate.queue:read; do
   service grant "$kb" Triage/lead "$scope"
+done
+# Integrate roles: lead opens/flushes batches, resolver fixes single-task
+# conflicts in a confined worktree, reviewer inspects and approves/rejects.
+for scope in Project:read Task:read Component:read Document:read Section:read runtime.log:read runtime.parked:read trajectory.events:read health.models:read integrate.queue:read integrate.queue:write; do
+  service grant "$kb" Integrate/lead "$scope"
+done
+for scope in Project:read Task:read Component:read Document:read Section:read; do
+  service grant "$kb" Integrate/resolver "$scope"
+done
+for scope in Project:read Task:read Component:read Document:read Section:read runtime.log:read trajectory.events:read health.models:read integrate.queue:read; do
+  service grant "$kb" Integrate/reviewer "$scope"
 done
 # The planner, the agent of agent.yml, reads the project, its components,
 # their documents and sections, and the tasks that are there; nothing else.
@@ -73,7 +85,7 @@ done
 # entry of the log, the parked turns, and the consumers of the log.
 # kindling.parts:read is Kindling's own noun: the parts of the deployment and
 # their changes (src/kindling/parts.py).
-for scope in Project:read Project:write Component:read Component:write Document:read Document:write Section:read Section:write Task:read runtime.log:read runtime.parked:read runtime.parked:write runtime.consumers:read runtime.consumers:write trajectory.events:read kindling.parts:read forge.sync:read forge.sync:write health.models:read health.models:write; do
+for scope in Project:read Project:write Component:read Component:write Document:read Document:write Section:read Section:write Task:read runtime.log:read runtime.parked:read runtime.parked:write runtime.consumers:read runtime.consumers:write trajectory.events:read kindling.parts:read forge.sync:read forge.sync:write health.models:read health.models:write integrate.queue:read integrate.queue:write; do
   service grant "$kb" operator "$scope"
 done
 
@@ -85,7 +97,9 @@ person() {  # name role
 person olga Work/lead
 service bind "$kb" olga Plan/lead
 service bind "$kb" olga Triage/lead
+service bind "$kb" olga Integrate/lead
 person rita Work/reviewer
+service bind "$kb" rita Integrate/reviewer
 person oscar operator
 
-echo "made $kb: the ontology, the roles and grants of Plan, Triage and Work, and olga, rita and oscar; their keys are in $data/keys/"
+echo "made $kb: the ontology, the roles and grants of Plan, Triage, Work and Integrate, and olga, rita and oscar; their keys are in $data/keys/"

@@ -1,0 +1,85 @@
+# Kindling with autonomous agents for merge conflict resolution (`Integrate/resolver`)
+# and mandatory conflict-resolution review (`Integrate/reviewer`): a composable
+# patch over tinderbox.yml (and optionally agent.yml / reviewer-agent.yml).
+#
+# Configure `resolver-agent` and `integrate-reviewer-agent` models in model.yml
+# (see model.example.yml). Then compose with:
+#
+#   --patch apps/kindling/integrate-agent.yml
+
+# Stand down the offline fallback resolver function.
+- id: resolver
+  disabled: true
+
+# Automatically enqueue Work/MergeFailed tasks into the Integrate merge train.
+- id: integrator
+  config:
+    auto_resolve_conflicts: true
+
+# Confined workspace + Docker shell tools for `Integrate/resolver`.
+- id: resolver-shell
+  name: kindling.shell:ShellMcp
+  config:
+    roles: [Integrate/resolver]
+    module: kindling.shell
+    prefix: shell
+    run_limit: 30
+
+- id: resolver-knowledge-tools
+  name: knowledge-tools
+  config:
+    roles: [Integrate/resolver]
+
+- id: resolver-agent
+  name: agent
+  config:
+    role: Integrate/resolver
+    prompts: prompts/resolver
+    brief: >-
+      You are the merge conflict resolver of a software factory. A task branch collided with recent
+      commits on the project's target branch (either a textual git merge conflict or a semantic test
+      failure after merging). Your integration worktree is already checked out with the conflict
+      state. Preserve both the target branch's changes and the task's intended behavior, remove all
+      conflict markers cleanly, run the project's tests in your container, and report your resolution.
+    instructions:
+      Resolved: Report how you resolved the merge conflict or semantic integration failure.
+      resolutionSummary: Concise summary of which files were resolved, how both sides were preserved, and what tests passed.
+    limits: {request_limit: 12}
+    attempts: 3
+    settings: {temperature: 0.0, timeout: 120, parallel_tool_calls: false}
+    # model: in model.yml, this machine's own
+
+# Read-only Git review MCP tools for `Integrate/reviewer`.
+- id: integrate-review
+  name: kindling.review:ReviewMcp
+  config:
+    roles: [Integrate/reviewer]
+    module: kindling.review
+    prefix: review
+
+- id: integrate-reviewer-knowledge-tools
+  name: knowledge-tools
+  config:
+    roles: [Integrate/reviewer]
+
+- id: integrate-reviewer-agent
+  name: agent
+  config:
+    role: Integrate/reviewer
+    prompts: prompts/integrate-reviewer
+    brief: >-
+      You are the integration reviewer of a software factory. An agent resolved a merge conflict or
+      semantic integration failure and the coordinator sealed the merge commit and ran the project's
+      check. Inspect the resolved commit with your read-only git review tools—verifying that no
+      conflict markers remain, no existing target-branch behavior or tests were dropped or weakened,
+      and the project check passed—then either ApproveResolution with the exact resolvedCommit SHA
+      or RejectResolution with concrete reasons.
+    instructions:
+      ApproveResolution: Approve the exact sealed resolution commit to land on the target branch.
+      RejectResolution: Reject the resolution if conflict markers remain, tests failed or were weakened, or changes were dropped.
+      takenCommit: The exact resolvedCommit SHA from SealedResolution that you inspected and approve.
+      dropReason: Concrete explanation of why the resolution was rejected.
+    limits: {request_limit: 10}
+    attempts: 3
+    settings: {temperature: 0.0, timeout: 120, parallel_tool_calls: false}
+    # model: in model.yml, this machine's own

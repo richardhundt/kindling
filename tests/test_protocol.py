@@ -13,7 +13,7 @@ from tinderbox.runtime import compile_protocol
 from conftest import APP
 
 
-@pytest.mark.parametrize("name", ["work", "plan", "triage"])
+@pytest.mark.parametrize("name", ["work", "plan", "triage", "integrate"])
 def test_the_document_is_its_charter(name: str) -> None:
     made = compile_protocol((APP / "protocols" / f"{name}.charter").read_text(encoding="utf-8"))
     kept = json.loads((APP / "protocols" / f"{name}.protocol.json").read_text(encoding="utf-8"))
@@ -34,6 +34,9 @@ def test_work_completes_and_a_plan_with_no_proposal_does_not() -> None:
     triage = json.loads((APP / "protocols" / "triage.protocol.json").read_text(encoding="utf-8"))
     assert triage["head"]["verdicts"][0]["completes"]["verdict"] == "proved"
     assert {"band", "decision"} <= {one["name"] for one in triage["body"]["parameters"] if not one.get("private", False)}
+    integrate = json.loads((APP / "protocols" / "integrate.protocol.json").read_text(encoding="utf-8"))
+    assert integrate["head"]["verdicts"][0]["completes"]["verdict"] == "proved"
+    assert "outcome" in {one["name"] for one in integrate["body"]["parameters"] if not one.get("private", False)}
     plan = json.loads((APP / "protocols" / "plan.protocol.json").read_text(encoding="utf-8"))
     completes = plan["head"]["verdicts"][0]["completes"]
     assert completes["verdict"] == "refuted"

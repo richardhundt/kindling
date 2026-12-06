@@ -25,7 +25,7 @@
 - id: runtime
   name: runtime
   config:
-    protocols: [protocols/plan.protocol.json, protocols/triage.protocol.json, protocols/work.protocol.json]
+    protocols: [protocols/plan.protocol.json, protocols/triage.protocol.json, protocols/work.protocol.json, protocols/integrate.protocol.json]
     retry: {attempts: 3, delay: 1.0}
 
 # What an agent did inside a turn: each request to its model and each tool
@@ -108,6 +108,25 @@
     auto_kinds: [bug, feature, refactor, docs, chore]
     require_actionable: true
     auto_assign: false
+
+# Batched merge train and conflict resolution (`Integrate` protocol):
+# packs disjoint-file task commits into batches, runs deterministic git
+# merges + containerized checks, bisects semantic failures, and routes
+# single-task conflicts to `Integrate/resolver` + `Integrate/reviewer`.
+# `integrate-agent.yml` replaces the offline fallback resolver with an
+# autonomous agent and mounts an autonomous reviewer gate.
+- id: integrator
+  name: kindling.integrate:Integrator
+  config:
+    role: Integrate/coordinator
+    batch_size: 4
+    auto_resolve_conflicts: false
+
+- id: resolver
+  name: function
+  config:
+    role: Integrate/resolver
+    function: "kindling.integrate:resolver"
 
 # The projects, their makeup and their tasks, and the principals who sign in.
 - id: knowledge

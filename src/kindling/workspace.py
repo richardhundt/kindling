@@ -81,6 +81,13 @@ def parse_pass_id(given: str) -> tuple[str, int]:
     return task, int(raw)
 
 
+def batch_workspace_id(batch_id: str) -> str:
+    """The workspace identifier for an ``Integrate`` batch: ``integrate-<batch_id>``."""
+    if not batch_id or NAME.fullmatch(batch_id) is None or batch_id.endswith(".lock"):
+        raise BadTaskName(f"the batch id {batch_id!r} cannot name an integration workspace")
+    return f"integrate-{batch_id}"
+
+
 def unlocked(path: Path) -> None:
     """Give the owner back the right to read, write and enter each file and
     directory under *path*, which a command in a container may have taken
@@ -170,6 +177,8 @@ class Workspace:
     tree: str
     """The worktree, as an absolute path."""
     ended: bool = False
+    kind: str = "task"
+    """``"task"`` for a ``Work`` workspace or ``"integrate"`` for an ``Integrate`` batch workspace."""
 
 
 class Directory:
@@ -219,14 +228,14 @@ class Directory:
             raise NoWorkspace(f"the task {task} has ended, and its workspace with it")
         return workspace
 
-    def open_workspaces(self) -> list[Workspace]:
-        """Every workspace under ``tasks/`` that has not ended."""
+    def open_workspaces(self, *, kind: str | None = "task") -> list[Workspace]:
+        """Every workspace under ``tasks/`` that has not ended (filtered by *kind* when given)."""
         tasks = self.root / "tasks"
         if not tasks.exists():
             return []
         found: list[Workspace] = []
         for file in sorted(tasks.glob("*.json")):
             workspace = Workspace(**json.loads(file.read_text(encoding="utf-8")))
-            if not workspace.ended:
+            if not workspace.ended and (kind is None or workspace.kind == kind):
                 found.append(workspace)
         return found

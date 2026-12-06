@@ -1,20 +1,33 @@
-// A project's tasks, read from the knowledge base: what the lead planned,
-// with what each depends on and which component it is about.  The state of
-// a task is read from the stream of the log (story.ts), which is level with
-// each event; the facts that the bridge writes can come after it
-// (docs/runtime.md, "What a nudge does not promise").
+// Project tasks read from the knowledge base and enriched with live protocol state.
 
 import { api, type Entity } from "./api";
 import type { Story } from "./story";
 
-export type State = "blocked" | "ready" | "with the workshop" | "with the worker" | "parked" | "in review" | "fixes" | "done" | "not done";
+export type State = "blocked" | "ready" | "escalated" | "deferred" | "dropped" | "working" | "in review" | "fixes" | "parked" | "done" | "not done";
 
 export interface Task {
   id: string;
+  project: string;
   title: string;
   brief: string;
   after: string[];
   about: string | undefined;
+  kind: string | undefined;
+  priority: string | undefined;
+  risk: string | undefined;
+  actionable: boolean | undefined;
+  confidence: number | undefined;
+  triageBand: string | undefined;
+  triageDecision: string | undefined;
+  triageReason: string | undefined;
+  externalRef: string | undefined;
+  issueUrl: string | undefined;
+  prNumber: number | undefined;
+  prUrl: string | undefined;
+  passId: string | undefined;
+  commit: string | undefined;
+  check: string | undefined;
+  outcome: string | undefined;
 }
 
 export class Board {
@@ -24,20 +37,29 @@ export class Board {
   ) {}
 
   static async read(project: string): Promise<Board> {
-    const of = await api.links({ type: "of_project", target_type: "Project", target_id: project });
-    const ids = of.map((link) => link.source.id);
-    if (ids.length === 0) {
-      return new Board(project, []);
-    }
-    // The ids bare: Kindling makes them, and none has a comma.
-    const [entities, depends, about] = await Promise.all([
-      api.entities("Task", { task_id: `in.(${ids.join(",")})`, limit: "100" }),
+    const [ofLinks, depends, about] = await Promise.all([
+      project === "" ? api.links({ type: "of_project" }) : api.links({ type: "of_project", target_type: "Project", target_id: project }),
       api.links({ type: "depends_on" }),
       api.links({ type: "about" }),
     ]);
+    const taskLinks = ofLinks.filter((link) => link.source.type === "Task");
+    if (taskLinks.length === 0) {
+      return new Board(project, []);
+    }
+    const projectByTask = new Map(taskLinks.map((link) => [link.source.id, link.target.id]));
+    const ids = [...projectByTask.keys()];
+    // Fetch in batches of 100 to respect Tinderbox's max query limit.
+    const entities: Entity[] = [];
+    for (let i = 0; i < ids.length; i += 100) {
+      const slice = ids.slice(i, i + 100);
+      const quoted = slice.map((id) => JSON.stringify(id)).join(",");
+      const batch = await api.entities("Task", { task_id: `in.(${quoted})`, limit: "100" });
+      entities.push(...batch);
+    }
     const tasks = entities.map((entity) =>
-      task(
+      toTask(
         entity,
+        projectByTask.get(entity.id) ?? project,
         depends.filter((link) => link.source.id === entity.id).map((link) => link.target.id),
         about.find((link) => link.source.id === entity.id)?.target.id,
       ),
@@ -51,31 +73,77 @@ export class Board {
   }
 
   state(task: Task, story: Story): State {
-    const outcome = story.outcome(task.id);
+    const outcome = story.outcome(task.id) ?? task.outcome;
     if (outcome === "done") return "done";
     if (outcome === "not_done") return "not done";
-    if (outcome === "fixes") return "fixes";
-    const last = story.messages(task.id).at(-1);
-    if (last === undefined) return this.ready(task, story) ? "ready" : "blocked";
     if (story.parked(task.id) !== undefined) return "parked";
-    if (last.what === "Sealed") return "in review";
-    return last.what === "Ready" ? "with the worker" : "with the workshop";
+    if (outcome === "fixes") return "fixes";
+    const lastWork = story.workMessages(task.id).at(-1);
+    if (lastWork !== undefined) {
+      if (lastWork.what === "Sealed") return "in review";
+      return "working";
+    }
+    if (task.commit && !task.outcome) return "in review";
+    if (task.passId && !task.outcome) return "working";
+    if (task.triageDecision === "deferred") return "deferred";
+    if (task.triageDecision === "dropped") return "dropped";
+    if (task.triageBand === "escalated" && !task.triageDecision) return "escalated";
+    return this.ready(task, story) ? "ready" : "blocked";
   }
 
-  /** Open, and no open task that it depends on blocks it.  Only the page
-   * holds this: the engine takes an Assign of any task. */
   ready(task: Task, story: Story): boolean {
-    // friction 004
     return (
-      story.messages(task.id).length === 0 &&
+      story.workMessages(task.id).length === 0 &&
+      !task.passId &&
+      !task.outcome &&
+      task.triageDecision !== "deferred" &&
+      task.triageDecision !== "dropped" &&
+      !(task.triageBand === "escalated" && !task.triageDecision) &&
       task.after.every((id) => {
-        const outcome = story.outcome(id);
+        const dep = this.task(id);
+        const outcome = story.outcome(id) ?? dep?.outcome;
         return outcome === "done" || outcome === "not_done";
       })
     );
   }
 }
 
-function task(entity: Entity, after: string[], about: string | undefined): Task {
-  return { id: entity.id, title: String(entity.properties.title), brief: String(entity.properties.brief ?? ""), after, about };
+function str(v: unknown): string | undefined {
+  return typeof v === "string" && v !== "" ? v : undefined;
+}
+
+function num(v: unknown): number | undefined {
+  return typeof v === "number" ? v : undefined;
+}
+
+function bool(v: unknown): boolean | undefined {
+  return typeof v === "boolean" ? v : undefined;
+}
+
+function toTask(entity: Entity, project: string, after: string[], about: string | undefined): Task {
+  const p = entity.properties;
+  return {
+    id: entity.id,
+    project,
+    title: String(p.title ?? entity.id),
+    brief: String(p.brief ?? ""),
+    after,
+    about,
+    kind: str(p.kind),
+    priority: str(p.priority),
+    risk: str(p.risk),
+    actionable: bool(p.actionable),
+    confidence: num(p.confidence),
+    triageBand: str(p.triage_band),
+    triageDecision: str(p.triage_decision),
+    triageReason: str(p.triage_reason),
+    externalRef: str(p.external_ref),
+    issueUrl: str(p.issue_url),
+    prNumber: num(p.pr_number),
+    prUrl: str(p.pr_url),
+    passId: str(p.pass_id),
+    commit: str(p.commit),
+    check: str(p.check),
+    outcome: str(p.outcome),
+  };
 }

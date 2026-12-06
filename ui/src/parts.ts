@@ -1,10 +1,6 @@
-// The operator's parts: each plugin of the deployment with its class and its
-// state, what an inactive part waits for and what a failed part failed with,
-// and each change as it comes on the stream of Kindling's own plugin
-// (GET /parts, GET /parts/events).  The list is read once, and again at
-// each change that the stream brings; no timer.
+// Live deployment component monitor (GET /parts, GET /parts/events).
 
-import { LitElement, css, html, nothing, type TemplateResult } from "lit";
+import { LitElement, html, nothing, type TemplateResult } from "lit";
 import { customElement, state } from "lit/decorators.js";
 
 import { API, api, type Change, type Part } from "./api";
@@ -17,7 +13,6 @@ const VARIANTS: Record<Part["state"], string> = {
   failed: "danger",
 };
 
-/** How many changes the page shows, the newest first. */
 const SHOWN = 30;
 
 @customElement("kindling-parts")
@@ -25,41 +20,15 @@ export class KindlingParts extends LitElement {
   @state() private parts: Part[] = [];
   @state() private changes: Change[] = [];
   @state() private said = "";
-  /** Whether the stream of the changes is open. */
   @state() private following = false;
 
   private events?: EventSource;
   private reading = false;
   private again = false;
 
-  static styles = css`
-    :host {
-      display: block;
-    }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-    }
-    td,
-    th {
-      text-align: left;
-      padding: var(--wa-space-3xs) var(--wa-space-xs);
-      border-bottom: 1px solid var(--wa-color-surface-border);
-      vertical-align: top;
-    }
-    ol {
-      margin: 0;
-      padding-left: 1.2rem;
-      font-size: var(--wa-font-size-s);
-    }
-    .muted {
-      color: var(--wa-color-text-quiet);
-      font-size: var(--wa-font-size-s);
-    }
-    .failed {
-      color: var(--wa-color-danger-on-quiet);
-    }
-  `;
+  protected createRenderRoot(): HTMLElement {
+    return this;
+  }
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -71,7 +40,6 @@ export class KindlingParts extends LitElement {
     super.disconnectedCallback();
   }
 
-  /** Read the list, and follow the changes from the one after it. */
   private async follow(): Promise<void> {
     this.events?.close();
     this.said = "";
@@ -98,8 +66,6 @@ export class KindlingParts extends LitElement {
     void this.read();
   }
 
-  /** Read the list again.  A read that is asked for while one is under way
-   * is made once when that one ends. */
   private async read(): Promise<void> {
     if (this.reading) {
       this.again = true;
@@ -121,49 +87,56 @@ export class KindlingParts extends LitElement {
   render(): TemplateResult {
     const failed = this.parts.filter((part) => part.state === "failed");
     return html`
-      ${this.said ? html`<wa-callout variant="danger">${this.said}</wa-callout>` : nothing}
-      ${failed.map(
-        // friction 020: a part that was given up is mounted again only when its own entry changed.
-        (part) => html`<wa-callout variant="danger">
-          <strong>${part.id}</strong> failed: ${part.error?.error}: ${part.error?.why}. To have it mounted again, correct the deployment file, change the entry
-          <code>${part.id}</code> too, and send the process SIGHUP.
-        </wa-callout>`,
-      )}
-      <table>
-        <thead>
-          <tr>
-            <th>Part</th>
-            <th>Class</th>
-            <th>State</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          ${this.parts.map(
-            (part) => html`<tr>
-              <td>${part.id}</td>
-              <td class="muted">${part.kind}</td>
-              <td><wa-tag size="small" variant=${VARIANTS[part.state]}>${part.state}</wa-tag></td>
-              <td class="muted">${part.error ? html`<span class="failed">${part.error.error}: ${part.error.why}</span>` : part.waits.length > 0 ? `waits for ${part.waits.join(", ")}` : ""}</td>
-            </tr>`,
-          )}
-        </tbody>
-      </table>
-      <h4>Changes ${this.following ? html`<span class="muted">as they come</span>` : nothing}</h4>
-      ${this.following ? nothing : html`<p class="muted">The stream of the changes is closed. <wa-button size="small" @click=${() => this.follow()}>Follow again</wa-button></p>`}
-      ${this.changes.length === 0
-        ? html`<p class="muted">None since the page was opened.</p>`
-        : html`<ol reversed>
-            ${this.changes.map((change) => html`<li>${describe(change)}</li>`)}
-          </ol>`}
+      <div class="wa-stack wa-gap-m">
+        ${this.said ? html`<wa-callout variant="danger">${this.said}</wa-callout>` : nothing}
+        ${failed.map(
+          (part) => html`<wa-callout variant="danger">
+            <strong>${part.id}</strong> failed (${part.error?.error}: ${part.error?.why}). Update its entry in the deployment config and send SIGHUP to remount.
+          </wa-callout>`,
+        )}
+        <div class="data-panel">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Plugin ID</th>
+                <th>Class</th>
+                <th>State</th>
+                <th>Details</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${this.parts.map(
+                (part) => html`<tr>
+                  <td class="mono">${part.id}</td>
+                  <td class="muted mono">${part.kind}</td>
+                  <td><wa-tag size="small" variant=${VARIANTS[part.state]}>${part.state}</wa-tag></td>
+                  <td class="muted">${part.error ? html`<span class="text-danger">${part.error.error}: ${part.error.why}</span>` : part.waits.length > 0 ? `Waiting for ${part.waits.join(", ")}` : "—"}</td>
+                </tr>`,
+              )}
+            </tbody>
+          </table>
+        </div>
+        <div class="wa-stack wa-gap-xs">
+          <div class="wa-split wa-align-items-center">
+            <h3 class="section-heading">Lifecycle events</h3>
+            ${this.following
+              ? html`<wa-tag size="small" variant="success">Live</wa-tag>`
+              : html`<wa-button size="small" appearance="outlined" @click=${() => this.follow()}>Reconnect</wa-button>`}
+          </div>
+          ${this.changes.length === 0
+            ? html`<p class="muted">No lifecycle changes since page load.</p>`
+            : html`<ol class="timeline-list">
+                ${this.changes.map((change) => html`<li class="timeline-item">${describe(change)}</li>`)}
+              </ol>`}
+        </div>
+      </div>
     `;
   }
 }
 
-/** One change in words. */
 function describe(change: Change): TemplateResult {
-  const error = change.error ? html`: <span class="failed">${change.error.error}: ${change.error.why}</span>` : nothing;
-  if (change.event === "removed") return html`<strong>${change.id}</strong> was removed`;
-  if (change.event === "failed") return html`<strong>${change.id}</strong> failed, ${change.task ? "a task of it ended with an error" : "its mount raised"}${error}`;
-  return html`<strong>${change.id}</strong> is ${change.state}${error}`;
+  const error = change.error ? html`: <span class="text-danger">${change.error.error}: ${change.error.why}</span>` : nothing;
+  if (change.event === "removed") return html`<strong class="mono">${change.id}</strong> removed`;
+  if (change.event === "failed") return html`<strong class="mono">${change.id}</strong> failed (${change.task ? "task error" : "mount error"})${error}`;
+  return html`<strong class="mono">${change.id}</strong> → ${change.state}${error}`;
 }

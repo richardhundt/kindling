@@ -1,12 +1,23 @@
-// Kindling's page: sign in, a board of a project's tasks, a project's plans,
-// a project's makeup, a task's page with every message of it, what the
-// worker's agent did, and what its reader may do now, and the operator's view.  Everything is read from and sent to Tinderbox's HTTP
-// surface; what happens is heard on the stream of the log.
+// Kindling operator console on Web Awesome <wa-page> (dark foundry theme).
 
-import { LitElement, css, html, nothing, type TemplateResult } from "lit";
+import { LitElement, html, nothing, type TemplateResult } from "lit";
 import { customElement, state } from "lit/decorators.js";
 
-import { api, Refused, routeGone, type Consumer, type Entity, type Me, type Parked, type Template, type Turn } from "./api";
+import {
+  api,
+  Refused,
+  routeGone,
+  type Consumer,
+  type EndpointHealth,
+  type Entity,
+  type ForgeProjectStatus,
+  type Me,
+  type Parked,
+  type QueueSnapshot,
+  type SyncReport,
+  type Template,
+  type Turn,
+} from "./api";
 import { Board, type State, type Task } from "./board";
 import { Live, type Event as Heard } from "./live";
 import { Makeup, sections, type Component, type Document, type Section } from "./makeup";
@@ -19,23 +30,36 @@ import "./trajectory";
 
 const LEAD = "Work/lead";
 const TRIAGE_LEAD = "Triage/lead";
+const INTEGRATE_LEAD = "Integrate/lead";
+const INTEGRATE_REVIEWER = "Integrate/reviewer";
+const INTEGRATE_RESOLVER = "Integrate/resolver";
 const REVIEWER = "Work/reviewer";
 const OPERATOR = "operator";
 const WORKER = "Work/worker";
 
-/** The roles shown on the sign-in form for multi-role principals. */
-const ROLES = [LEAD, PLAN_LEAD, TRIAGE_LEAD, REVIEWER, OPERATOR];
+const SIGNIN_ROLES = [LEAD, PLAN_LEAD, TRIAGE_LEAD, INTEGRATE_LEAD, REVIEWER, INTEGRATE_REVIEWER, OPERATOR];
 
-const TAGS: Record<State, string> = {
+type View = "board" | "triage" | "queue" | "plans" | "projects" | "models" | "architecture" | "operations";
+
+const STATE_VARIANT: Record<State, string> = {
   blocked: "neutral",
   ready: "brand",
-  "with the workshop": "warning",
-  "with the worker": "warning",
-  parked: "danger",
-  "in review": "warning",
+  escalated: "warning",
+  deferred: "neutral",
+  dropped: "danger",
+  working: "warning",
+  "in review": "brand",
   fixes: "warning",
+  parked: "danger",
   done: "success",
   "not done": "danger",
+};
+
+const HEALTH_VARIANT: Record<EndpointHealth["status"], string> = {
+  healthy: "success",
+  degraded: "warning",
+  down: "danger",
+  unknown: "neutral",
 };
 
 function valueOf(event: Event): string {
@@ -46,111 +70,47 @@ function valueOf(event: Event): string {
 export class KindlingApp extends LitElement {
   @state() me: Me | null = null;
   @state() projects: Entity[] = [];
+  @state() forgeProjects: ForgeProjectStatus[] = [];
+  @state() models: EndpointHealth[] = [];
+  @state() queue: QueueSnapshot | null = null;
+  @state() flushing = false;
   @state() project = "";
   @state() board: Board | null = null;
+  @state() allTasks: Task[] = [];
   @state() makeup: Makeup | null = null;
-  @state() view: "board" | "plans" | "makeup" = "board";
-  /** How many entries of the stream the page has heard: a change of it
-   * draws the page again. */
+  @state() view: View = "board";
   @state() heard = 0;
-  /** The sections of each document that was opened. */
   @state() read = new Map<string, Section[]>();
   @state() chosen = "";
   @state() turns: Turn[] = [];
-  /** The template that begins an enactment: Assign for the lead of Work,
-   * Ask for the lead of Plan. */
   @state() opening: Template | null = null;
   @state() parked: Parked[] = [];
   @state() consumers: Consumer[] = [];
-  @state() said = "";
-  /** Whether the stream of the log is open, as far as the page knows. */
+  @state() errorBanner = "";
+  @state() noticeBanner = "";
   @state() following = true;
-  /** Whether the routes of the runtime were gone at the last read: the
-   * runtime is failed or being mounted again. */
   @state() runtimeAway = false;
-  @state() draft = { fix: "", project: "", after: "" };
+  @state() probing = false;
+  @state() syncing = false;
+  @state() showNewTask = false;
+  @state() showNewProject = false;
+  @state() draft = {
+    fix: "",
+    triageNote: "",
+    project: "",
+    after: "",
+    taskTitle: "",
+    taskBrief: "",
+  };
 
   private live?: Live;
   private story = new Story();
   private reading = false;
   private again = false;
 
-  static styles = css`
-    :host {
-      display: block;
-      max-width: 72rem;
-      margin: 0 auto;
-      padding: var(--wa-space-l);
-      font-family: var(--wa-font-family-body);
-    }
-    header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: var(--wa-space-m);
-    }
-    .columns {
-      display: grid;
-      grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-      gap: var(--wa-space-l);
-      align-items: start;
-    }
-    .stack {
-      display: flex;
-      flex-direction: column;
-      gap: var(--wa-space-s);
-    }
-    .row {
-      display: flex;
-      gap: var(--wa-space-s);
-      align-items: end;
-      flex-wrap: wrap;
-    }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-    }
-    td,
-    th {
-      text-align: left;
-      padding: var(--wa-space-2xs) var(--wa-space-xs);
-      border-bottom: 1px solid var(--wa-color-surface-border);
-      vertical-align: top;
-    }
-    tr.task {
-      cursor: pointer;
-    }
-    tr.task[aria-selected="true"] {
-      background: var(--wa-color-brand-fill-quiet);
-    }
-    ol.history {
-      margin: 0;
-      padding-left: 1.2rem;
-    }
-    ol.history li {
-      margin-bottom: var(--wa-space-xs);
-    }
-    .component {
-      margin-bottom: var(--wa-space-m);
-    }
-    .component h3 {
-      margin: 0;
-    }
-    pre.section {
-      white-space: pre-wrap;
-      font-family: var(--wa-font-family-body);
-      font-size: var(--wa-font-size-s);
-      margin: 0 0 var(--wa-space-s) 0;
-    }
-    .muted {
-      color: var(--wa-color-text-quiet);
-      font-size: var(--wa-font-size-s);
-    }
-    form.signin {
-      max-width: 24rem;
-      margin: 4rem auto;
-    }
-  `;
+  protected createRenderRoot(): HTMLElement {
+    return this;
+  }
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -161,6 +121,8 @@ export class KindlingApp extends LitElement {
     this.live?.stop();
     super.disconnectedCallback();
   }
+
+  // -- Session & data loading ---------------------------------------------------------
 
   private async begin(): Promise<void> {
     try {
@@ -187,25 +149,18 @@ export class KindlingApp extends LitElement {
     await this.readAll();
   }
 
-  /** Open the stream of the log, again after the browser gave it up. */
-  // friction 022
   private follow(): void {
     this.following = true;
     this.live?.start();
     void this.readAll();
   }
 
-  /** An entry of the stream: it is part of what happened to its task now,
-   * and what the page read of the knowledge base and of the turns may have
-   * changed with it. */
   private hear(event: Heard): void {
     if (!this.story.add(event)) return;
     this.heard += 1;
     void this.readAll();
   }
 
-  /** Read everything that the page shows again.  A read that is asked for
-   * while one is under way is made once when that one ends. */
   private async readAll(): Promise<void> {
     if (this.me === null) return;
     if (this.reading) {
@@ -226,17 +181,50 @@ export class KindlingApp extends LitElement {
   }
 
   private async readOnce(role: string): Promise<void> {
-    this.projects = await api.entities("Project", { order: "name.asc", limit: "100" });
-    if (this.project === "" && this.projects.length > 0) this.project = this.projects[0].id;
-    if (this.project !== "" && this.makeup?.project !== this.project) this.makeup = await Makeup.read(this.project);
-    this.board = this.project === "" ? null : await Board.read(this.project);
+    const [projects, fullBoard] = await Promise.all([
+      api.entities("Project", { order: "name.asc", limit: "100" }),
+      Board.read(""),
+    ]);
+    this.projects = projects;
+    this.allTasks = fullBoard.tasks;
+    if (this.project !== "" && !projects.some((p) => p.id === this.project)) {
+      this.project = "";
+    }
+    const visible = this.project === "" ? fullBoard.tasks : fullBoard.tasks.filter((t) => t.project === this.project);
+    this.board = new Board(this.project, visible);
+    const activeProject = this.project || projects[0]?.id || "";
+    if (activeProject !== "" && this.makeup?.project !== activeProject) {
+      this.makeup = await Makeup.read(activeProject);
+    }
+
+    // Optional plugin routes (gracefully skipped on 403/404)
+    this.models = await api.healthModels().catch(() => []);
+    this.forgeProjects = await api.forgeProjects().catch(() => []);
+    this.queue = await api.integrateQueue(this.project || undefined).catch(() => null);
+
     try {
-      if (role === LEAD || role === REVIEWER || role === PLAN_LEAD) this.turns = await api.turns();
-      if (role === LEAD || role === PLAN_LEAD) this.opening = (await api.opening()).templates[0] ?? null;
-      if (role === OPERATOR) [this.parked, this.consumers] = await Promise.all([api.parked(), api.consumers()]);
+      if (role === LEAD || role === REVIEWER || role === PLAN_LEAD || role === TRIAGE_LEAD || role === INTEGRATE_LEAD || role === INTEGRATE_REVIEWER) {
+        this.turns = await api.turns();
+      } else {
+        this.turns = [];
+      }
+      if (role === LEAD || role === PLAN_LEAD || role === TRIAGE_LEAD || role === INTEGRATE_LEAD) {
+        this.opening = (await api.opening()).templates[0] ?? null;
+      } else {
+        this.opening = null;
+      }
+      if (role === OPERATOR || role === LEAD || role === TRIAGE_LEAD || role === INTEGRATE_LEAD) {
+        this.parked = await api.parked().catch(() => []);
+      } else {
+        this.parked = [];
+      }
+      if (role === OPERATOR) {
+        this.consumers = await api.consumers().catch(() => []);
+      } else {
+        this.consumers = [];
+      }
       this.runtimeAway = false;
     } catch (error) {
-      // friction 019: while the runtime is failed, its routes are not there, and the board still is.
       if (!routeGone(error)) throw error;
       this.runtimeAway = true;
       this.turns = [];
@@ -244,8 +232,7 @@ export class KindlingApp extends LitElement {
     }
   }
 
-  /** The sections of a document, read when it is first opened. */
-  private async open(event: Event, document: Document): Promise<void> {
+  private async openDoc(event: Event, document: Document): Promise<void> {
     if (event.target !== event.currentTarget || this.read.has(document.id)) return;
     try {
       this.read = new Map([...this.read, [document.id, await sections(document.id)]]);
@@ -255,25 +242,27 @@ export class KindlingApp extends LitElement {
   }
 
   private fail(error: unknown): void {
-    this.said = error instanceof Error ? error.message : String(error);
+    this.errorBanner = error instanceof Error ? error.message : String(error);
   }
 
-  private async act(what: () => Promise<unknown>): Promise<void> {
-    this.said = "";
+  private async act(what: () => Promise<unknown>, notice?: string): Promise<void> {
+    this.errorBanner = "";
+    this.noticeBanner = "";
     try {
       await what();
+      if (notice) this.noticeBanner = notice;
     } catch (error) {
       this.fail(error);
     }
     await this.readAll();
   }
 
-  // -- signing in and out -----------------------------------------------------------
+  // -- Authentication & role switching ------------------------------------------------
 
   private async signIn(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     const form = new FormData(event.target as HTMLFormElement);
-    this.said = "";
+    this.errorBanner = "";
     try {
       this.me = await api.signIn(String(form.get("name")), String(form.get("key")).trim(), String(form.get("role") ?? ""));
     } catch (error) {
@@ -285,7 +274,8 @@ export class KindlingApp extends LitElement {
 
   private async switchRole(role: string): Promise<void> {
     if (this.me === null || this.me.role === role) return;
-    this.said = "";
+    this.errorBanner = "";
+    this.noticeBanner = "";
     try {
       this.me = await api.switchRole(role);
     } catch (error) {
@@ -304,25 +294,51 @@ export class KindlingApp extends LitElement {
     await api.signOut().catch((error) => this.fail(error));
     this.me = null;
     this.board = null;
+    this.allTasks = [];
     this.makeup = null;
+    this.models = [];
+    this.forgeProjects = [];
     this.project = "";
     this.chosen = "";
   }
 
-  // -- the lead's actions -----------------------------------------------------------
+  // -- Actions ------------------------------------------------------------------------
 
   private addProject(): Promise<void> {
     const name = this.draft.project.trim();
-    const id = "P-" + Date.now().toString(36);
+    const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "p-" + Date.now().toString(36);
     return this.act(async () => {
       await api.put("Project", id, { project_id: id, name });
       this.project = id;
       this.draft = { ...this.draft, project: "" };
-    });
+      this.showNewProject = false;
+    }, `Added project ${name}.`);
   }
 
-  /** A task is made from the lead's Accept of a plan; which task depends
-   * on which she links herself. */
+  private createTask(submitTriage: boolean): Promise<void> {
+    const targetProject = this.project || this.projects[0]?.id || "";
+    const title = this.draft.taskTitle.trim();
+    const brief = this.draft.taskBrief.trim() || title;
+    if (!targetProject || !title) return Promise.resolve();
+    const id = `${targetProject}-${Date.now().toString(36).slice(-4)}`;
+    return this.act(async () => {
+      await api.put("Task", id, { task_id: id, title, brief });
+      await api.link({ type: "of_project", source: { type: "Task", id }, target: { type: "Project", id: targetProject } });
+      this.draft = { ...this.draft, taskTitle: "", taskBrief: "" };
+      this.showNewTask = false;
+      this.chosen = id;
+      if (submitTriage && this.me?.roles.includes(TRIAGE_LEAD)) {
+        const previous = this.me.role;
+        if (previous !== TRIAGE_LEAD) this.me = await api.switchRole(TRIAGE_LEAD);
+        const opening = (await api.opening()).templates[0];
+        if (opening) {
+          await api.send(opening, { taskId: id, projectId: targetProject, title, brief, submittedBy: this.me?.principal ?? "" });
+        }
+        if (previous !== TRIAGE_LEAD) this.me = await api.switchRole(previous);
+      }
+    }, `Created task ${id}${submitTriage ? " and submitted to Triage" : ""}.`);
+  }
+
   private dependOn(task: Task, other: string): Promise<void> {
     return this.act(async () => {
       await api.link({ type: "depends_on", source: { type: "Task", id: task.id }, target: { type: "Task", id: other } });
@@ -330,30 +346,57 @@ export class KindlingApp extends LitElement {
     });
   }
 
-  /** The assignment goes to the workshop, with the task's project, as pass 1. */
-  private assign(board: Board, task: Task): Promise<void> {
+  private assign(task: Task): Promise<void> {
     const opening = this.opening;
-    if (opening === null) return Promise.resolve();
-    return this.act(() =>
-      api.send(opening, {
-        passId: passId(task.id, 1),
-        taskId: task.id,
-        projectId: board.project,
-        title: task.title,
-        brief: task.brief,
-        assignedBy: this.me?.principal ?? "",
-        attempt: 1,
-        priorCommit: "",
-        priorFix: "",
-      }),
+    if (opening === null || this.me?.role !== LEAD) return Promise.resolve();
+    return this.act(
+      () =>
+        api.send(opening, {
+          passId: passId(task.id, 1),
+          taskId: task.id,
+          projectId: task.project,
+          title: task.title,
+          brief: task.brief,
+          assignedBy: this.me?.principal ?? "",
+          attempt: 1,
+          priorCommit: "",
+          priorFix: "",
+        }),
+      `Assigned ${task.id} (pass 1) to Work.`,
     );
   }
 
-  // -- the reviewer's actions -------------------------------------------------------
+  private submitToTriage(task: Task): Promise<void> {
+    if (this.me?.role !== TRIAGE_LEAD || this.opening === null) return Promise.resolve();
+    const opening = this.opening;
+    return this.act(
+      () =>
+        api.send(opening, {
+          taskId: task.id,
+          projectId: task.project,
+          title: task.title,
+          brief: task.brief,
+          submittedBy: this.me?.principal ?? "",
+        }),
+      `Submitted ${task.id} to Triage.`,
+    );
+  }
 
-  /** A take names the commit that it takes, as the workshop sealed it: the
-   * page copies it from the template, and nobody types it.  Return supplies
-   * `fix`, and Drop supplies `dropReason`. */
+  private decideTriage(task: Task, decision: "proceed" | "deferred" | "dropped"): Promise<void> {
+    const turn = this.turns.find((t) => t.keys.taskId === task.id);
+    const tpl = turn?.templates.find((t) => t.message === "Decide");
+    if (!tpl) return Promise.resolve();
+    const note = this.draft.triageNote.trim() || `${decision} by ${this.me?.principal ?? "lead"}`;
+    return this.act(async () => {
+      await api.send(tpl, {
+        overrideBy: this.me?.principal ?? "",
+        overrideNote: note,
+        decision,
+      });
+      this.draft = { ...this.draft, triageNote: "" };
+    }, `Marked ${task.id} as ${decision}.`);
+  }
+
   private review(template: Template): Promise<void> {
     const values: Record<string, string> = {};
     for (const name of template.supply) {
@@ -363,287 +406,917 @@ export class KindlingApp extends LitElement {
     return this.act(async () => {
       await api.send(template, values);
       this.draft = { ...this.draft, fix: "" };
+    }, `Submitted ${template.message}.`);
+  }
+
+  private async probeModels(): Promise<void> {
+    this.probing = true;
+    this.errorBanner = "";
+    try {
+      this.models = await api.probeModels();
+      this.noticeBanner = `Probed ${this.models.length} inference endpoint${this.models.length === 1 ? "" : "s"}.`;
+    } catch (error) {
+      this.fail(error);
+    } finally {
+      this.probing = false;
+    }
+  }
+
+  private async syncForge(project?: string): Promise<void> {
+    this.syncing = true;
+    this.errorBanner = "";
+    this.noticeBanner = "";
+    try {
+      const report: SyncReport = await api.forgeSync(project);
+      const created = report.projects.reduce((acc, r) => acc + r.created.length, 0);
+      const skipped = report.projects.reduce((acc, r) => acc + r.skipped.length, 0);
+      const drifted = report.projects.reduce((acc, r) => acc + r.drifted.length, 0);
+      this.noticeBanner = `Forgejo sync complete: ${created} imported, ${skipped} existing, ${drifted} drifted.`;
+      await this.readAll();
+    } catch (error) {
+      this.fail(error);
+    } finally {
+      this.syncing = false;
+    }
+  }
+
+  private publishPr(task: Task): Promise<void> {
+    return this.act(async () => {
+      const res = await api.forgePr(task.id);
+      this.noticeBanner = res.created ? `Opened PR #${res.pr_number}: ${res.pr_url}` : `PR #${res.pr_number} already open: ${res.pr_url}`;
     });
   }
 
-  // -- the operator's actions -------------------------------------------------------
-
   private release(turn: Parked): Promise<void> {
-    return this.act(() => api.release(turn.role, turn.keys));
+    return this.act(() => api.release(turn.role, turn.keys), "Released parked turn.");
   }
 
   private retry(name: string): Promise<void> {
-    return this.act(() => api.retry(name));
+    return this.act(() => api.retry(name), `Retried set-aside entries for ${name}.`);
   }
 
-  // -- what is shown ----------------------------------------------------------------
+  // -- Render shell -------------------------------------------------------------------
 
   render(): TemplateResult {
     if (this.me === null) return this.renderSignIn();
-    const board = this.board;
-    const task = board?.task(this.chosen);
-    const makeup = this.makeup;
+
+    const escalatedCount = this.allTasks.filter((t) => t.triageBand === "escalated" && !t.triageDecision).length;
+    const queuePendingCount = (this.queue?.batches ?? []).filter((b) => b.status === "open" || b.status === "resolving" || b.status === "in_review").length +
+      Object.values(this.queue?.projects ?? {}).flat().filter((it) => it.status === "queued").length;
+    const unhealthyModels = this.models.filter((m) => m.status === "down" || m.status === "degraded").length;
+    const opsIssues = this.parked.length;
+    const canProbe = this.me.role === LEAD || this.me.role === OPERATOR;
+
     return html`
-      <header>
-        <h1>Kindling</h1>
-        <div class="row">
-          <span>${this.me.principal} <span class="muted">as ${this.me.role}</span></span>
-          ${this.me.roles.length > 1
-            ? html`<div class="row">
-                ${this.me.roles.map(
-                  (role) => html`<wa-button
-                    size="small"
-                    appearance=${role === this.me?.role ? "accent" : "outlined"}
-                    ?disabled=${role === this.me?.role}
-                    @click=${() => this.switchRole(role)}
-                    >${role}</wa-button
-                  >`,
-                )}
-              </div>`
-            : nothing}
-          <wa-button size="small" appearance="outlined" @click=${() => this.signOut()}>Sign out</wa-button>
+      <wa-page class="factory-shell" mobile-breakpoint="920">
+        <!-- Top live health strip -->
+        <div slot="banner" class="health-bar wa-split wa-align-items-center">
+          <div class="wa-cluster wa-gap-m wa-align-items-center">
+            <span class="health-label">Health</span>
+            <span class="health-pill">
+              <span class="dot ${this.following && !this.runtimeAway ? "dot-healthy" : "dot-down"}"></span>
+              <span>stream</span>
+            </span>
+            ${this.models.map(
+              (m) => html`
+                <span class="health-pill" title=${`${m.model} (${m.probe_class})${m.actor_error ? ` · ${m.actor_error}` : ""}`}>
+                  <span class="dot dot-${m.status}"></span>
+                  <span>${m.kind}:${shortModel(m.model)}</span>
+                  ${m.latency_ms !== null ? html`<span class="muted">${m.latency_ms}ms</span>` : nothing}
+                </span>
+              `,
+            )}
+          </div>
+          <div class="wa-cluster wa-gap-xs wa-align-items-center">
+            ${canProbe && this.models.length > 0
+              ? html`<wa-button size="small" appearance="plain" ?disabled=${this.probing} @click=${() => this.probeModels()}>
+                  <wa-icon slot="start" name="wave-square"></wa-icon>
+                  ${this.probing ? "Probing…" : "Probe"}
+                </wa-button>`
+              : nothing}
+            ${!this.following
+              ? html`<wa-button size="small" variant="warning" appearance="outlined" @click=${() => this.follow()}>Reconnect</wa-button>`
+              : nothing}
+          </div>
         </div>
-      </header>
-      ${this.said ? html`<wa-callout variant="danger">${this.said}</wa-callout>` : nothing}
-      ${this.runtimeAway
-        ? html`<wa-callout variant="warning">The runtime of the protocols is not there now: no turn can be read or sent, and what was assigned waits. The board is as the knowledge base has it.</wa-callout>`
-        : nothing}
-      ${this.following
-        ? nothing
-        : html`<wa-callout variant="warning"
-            >The stream of the log has stopped, so the page does not follow what happens. <wa-button size="small" @click=${() => this.follow()}>Follow again</wa-button></wa-callout
-          >`}
-      ${this.renderProjects()}
-      ${this.me.role === OPERATOR ? this.renderOperator() : nothing}
-      <div class="row">
-        <wa-button size="small" appearance=${this.view === "board" ? "accent" : "outlined"} @click=${() => (this.view = "board")}>Board</wa-button>
-        <wa-button size="small" appearance=${this.view === "plans" ? "accent" : "outlined"} @click=${() => (this.view = "plans")}>Plans</wa-button>
-        <wa-button size="small" appearance=${this.view === "makeup" ? "accent" : "outlined"} @click=${() => (this.view = "makeup")}>What the project is made of</wa-button>
-      </div>
-      ${this.view === "makeup"
-        ? this.renderMakeup(makeup)
-        : this.view === "plans"
-          ? html`<kindling-plans
-              .me=${this.me}
-              .project=${this.project}
-              .story=${this.story}
-              .heard=${this.heard}
-              .makeup=${makeup}
-              .turns=${this.me.role === PLAN_LEAD ? this.turns : []}
-              .opening=${this.me.role === PLAN_LEAD ? this.opening : null}
-            ></kindling-plans>`
-          : html`<div class="columns">
-              <div class="stack">${board ? this.renderBoard(board, makeup) : html`<p class="muted">No project yet.</p>`}</div>
-              <div class="stack">${board && task ? this.renderTask(board, task, makeup) : this.renderWaiting()}</div>
-            </div>`}
+
+        <!-- Sticky top bar -->
+        <header slot="header" class="topbar wa-split wa-align-items-center">
+          <div class="wa-cluster wa-gap-s wa-align-items-center">
+            <wa-button data-toggle-nav appearance="plain" size="small" class="wa-mobile-only" aria-label="Open navigation">
+              <wa-icon name="bars"></wa-icon>
+            </wa-button>
+            <wa-select
+              class="project-select"
+              size="small"
+              aria-label="Project filter"
+              .value=${this.project}
+              @change=${(event: Event) => {
+                this.project = valueOf(event);
+                this.chosen = "";
+                void this.readAll();
+              }}
+            >
+              <wa-option value="">All projects (${this.projects.length})</wa-option>
+              ${this.projects.map((p) => html`<wa-option value=${p.id}>${p.properties.name}</wa-option>`)}
+            </wa-select>
+          </div>
+
+          <div class="wa-cluster wa-gap-s wa-align-items-center">
+            <span class="muted"><strong>${this.me.principal}</strong></span>
+            ${this.me.roles.length > 1
+              ? html`<div class="wa-cluster wa-gap-2xs">
+                  ${this.me.roles.map(
+                    (role) => html`<wa-button
+                      size="small"
+                      variant=${role === this.me?.role ? "brand" : "neutral"}
+                      appearance=${role === this.me?.role ? "filled" : "outlined"}
+                      ?disabled=${role === this.me?.role}
+                      @click=${() => this.switchRole(role)}
+                      >${role}</wa-button
+                    >`,
+                  )}
+                </div>`
+              : html`<wa-tag size="small" variant="neutral">${this.me.role}</wa-tag>`}
+            <wa-button size="small" appearance="outlined" @click=${() => this.signOut()}>Sign out</wa-button>
+          </div>
+        </header>
+
+        <!-- Sidebar brand -->
+        <div slot="navigation-header" class="brand-lockup wa-cluster wa-gap-xs wa-align-items-baseline">
+          <span class="brand-name">kindling</span>
+          <span class="brand-eyebrow">factory</span>
+        </div>
+
+        <!-- Single responsive navigation (sidebar on desktop, drawer on mobile) -->
+        <nav slot="navigation" class="sidebar-nav wa-stack wa-gap-2xs" aria-label="Main navigation">
+          ${this.navButton("board", "Board", "table-columns", this.board?.tasks.length)}
+          ${this.navButton("triage", "Triage", "scale-balanced", escalatedCount > 0 ? escalatedCount : undefined, "warning")}
+          ${this.navButton("queue", "Queue", "layer-group", queuePendingCount > 0 ? queuePendingCount : undefined, "brand")}
+          ${this.navButton("plans", "Plans", "compass-drafting")}
+          ${this.navButton("projects", "Projects", "code-branch", this.projects.length)}
+          ${this.navButton("models", "Models", "microchip", unhealthyModels > 0 ? unhealthyModels : undefined, "danger")}
+          ${this.navButton("architecture", "Architecture", "cubes")}
+          ${this.navButton("operations", "Operations", "heart-pulse", opsIssues > 0 ? opsIssues : undefined, "danger")}
+        </nav>
+
+        <!-- Main content -->
+        <main class="page-body wa-stack wa-gap-l">
+          ${this.errorBanner
+            ? html`<wa-callout variant="danger">
+                <wa-icon slot="icon" name="circle-exclamation"></wa-icon>
+                ${this.errorBanner}
+              </wa-callout>`
+            : nothing}
+          ${this.noticeBanner
+            ? html`<wa-callout variant="success">
+                <wa-icon slot="icon" name="circle-check"></wa-icon>
+                ${this.noticeBanner}
+              </wa-callout>`
+            : nothing}
+          ${this.runtimeAway
+            ? html`<wa-callout variant="warning">
+                <wa-icon slot="icon" name="triangle-exclamation"></wa-icon>
+                Runtime routes are currently unavailable. The knowledge base remains readable.
+              </wa-callout>`
+            : nothing}
+          ${this.renderCurrentView()}
+        </main>
+      </wa-page>
     `;
   }
+
+  private navButton(id: View, label: string, icon: string, count?: number, badgeVariant = "neutral"): TemplateResult {
+    return html`
+      <button
+        type="button"
+        class="nav-item wa-split wa-align-items-center"
+        aria-current=${this.view === id ? "page" : "false"}
+        data-drawer="close"
+        @click=${() => (this.view = id)}
+      >
+        <span class="wa-cluster wa-gap-xs wa-align-items-center">
+          <wa-icon name=${icon}></wa-icon>
+          <span>${label}</span>
+        </span>
+        ${count !== undefined ? html`<wa-badge variant=${badgeVariant} pill>${count}</wa-badge>` : nothing}
+      </button>
+    `;
+  }
+
+  private renderCurrentView(): TemplateResult {
+    switch (this.view) {
+      case "board":
+        return this.renderBoardView();
+      case "triage":
+        return this.renderTriageView();
+      case "queue":
+        return this.renderQueueView();
+      case "plans":
+        return this.renderPlansView();
+      case "projects":
+        return this.renderProjectsView();
+      case "models":
+        return this.renderModelsView();
+      case "architecture":
+        return this.renderArchitectureView();
+      case "operations":
+        return this.renderOperationsView();
+    }
+  }
+
+  // -- Sign in ------------------------------------------------------------------------
 
   private renderSignIn(): TemplateResult {
     return html`
-      <form class="signin stack" @submit=${(event: SubmitEvent) => this.signIn(event)}>
-        <h1>Kindling</h1>
-        <wa-input name="name" label="Name" required autocomplete="username"></wa-input>
-        <wa-input name="key" label="Key" type="password" required autocomplete="current-password" hint="The key that setup.sh wrote to .data/keys/"></wa-input>
-        <wa-select name="role" label="As" value="" hint="Who has one role signs in to it. The lead signs in to Work/lead to assign, and to Plan/lead to plan.">
-          <wa-option value="">My one role</wa-option>
-          ${ROLES.map((role) => html`<wa-option value=${role}>${role}</wa-option>`)}
-        </wa-select>
-        <wa-button type="submit" variant="brand">Sign in</wa-button>
-        ${this.said ? html`<wa-callout variant="danger">${this.said}</wa-callout>` : nothing}
-      </form>
+      <wa-page class="signin-shell">
+        <main class="signin-wrap">
+          <form class="signin-card wa-stack wa-gap-m" @submit=${(event: SubmitEvent) => this.signIn(event)}>
+            <div class="wa-cluster wa-gap-xs wa-align-items-baseline">
+              <span class="brand-name">kindling</span>
+              <span class="brand-eyebrow">factory</span>
+            </div>
+            <p class="muted">Sign in with a principal name and key file from <span class="mono">.data/keys/</span>.</p>
+            <wa-input name="name" label="Principal" required autocomplete="username" placeholder="olga"></wa-input>
+            <wa-input name="key" label="Key" type="password" password-toggle required autocomplete="current-password"></wa-input>
+            <wa-select name="role" label="Role" value="" hint="Leave blank for single-role principals; multi-role leads can switch roles after signing in.">
+              <wa-option value="">Default (single role)</wa-option>
+              ${SIGNIN_ROLES.map((role) => html`<wa-option value=${role}>${role}</wa-option>`)}
+            </wa-select>
+            <wa-button type="submit" variant="brand">Sign in</wa-button>
+            ${this.errorBanner ? html`<wa-callout variant="danger">${this.errorBanner}</wa-callout>` : nothing}
+          </form>
+        </main>
+      </wa-page>
     `;
   }
 
-  private renderProjects(): TemplateResult {
-    return html`
-      <div class="row">
-        <wa-select
-          label="Project"
-          .value=${this.project}
-          @change=${(event: Event) => {
-            this.project = valueOf(event);
-            this.chosen = "";
-            void this.readAll();
-          }}
-        >
-          ${this.projects.map((project) => html`<wa-option value=${project.id}>${project.properties.name}</wa-option>`)}
-        </wa-select>
-        ${this.me?.role === LEAD
-          ? html`
-              <wa-input label="New project" .value=${this.draft.project} @input=${(event: Event) => (this.draft = { ...this.draft, project: valueOf(event) })}></wa-input>
-              <wa-button ?disabled=${this.draft.project.trim() === ""} @click=${() => this.addProject()}>Add project</wa-button>
-            `
-          : nothing}
-      </div>
-    `;
-  }
+  // -- Board view ---------------------------------------------------------------------
 
-  private renderBoard(board: Board, makeup: Makeup | null): TemplateResult {
-    return html`
-      <h2>Board</h2>
-      <table>
-        <thead>
-          <tr>
-            <th>Task</th>
-            <th>About</th>
-            <th>State</th>
-            <th>Depends on</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${board.tasks.map((task) => {
-            const state = board.state(task, this.story);
-            return html`
-              <tr class="task" aria-selected=${task.id === this.chosen} @click=${() => (this.chosen = task.id)}>
-                <td>${task.title}</td>
-                <td class="muted">${this.componentName(task, makeup)}</td>
-                <td><wa-tag size="small" variant=${TAGS[state]}>${state}</wa-tag></td>
-                <td class="muted">${task.after.map((id) => board.task(id)?.title ?? id).join(", ")}</td>
-              </tr>
-            `;
-          })}
-        </tbody>
-      </table>
-    `;
-  }
+  private renderBoardView(): TemplateResult {
+    const board = this.board;
+    const tasks = board?.tasks ?? [];
+    const selected = board?.task(this.chosen);
+    const counts = {
+      ready: tasks.filter((t) => board!.state(t, this.story) === "ready").length,
+      working: tasks.filter((t) => ["working", "fixes"].includes(board!.state(t, this.story))).length,
+      review: tasks.filter((t) => board!.state(t, this.story) === "in review").length,
+      escalated: tasks.filter((t) => board!.state(t, this.story) === "escalated").length,
+      done: tasks.filter((t) => board!.state(t, this.story) === "done").length,
+    };
 
-  private componentName(task: Task, makeup: Makeup | null): string {
-    if (task.about === undefined) return "";
-    return makeup?.component(task.about)?.name ?? task.about;
-  }
-
-  private renderTask(board: Board, task: Task, makeup: Makeup | null): TemplateResult {
-    const state = board.state(task, this.story);
-    const happened = this.story.of(task.id);
-    const parked = this.story.parked(task.id);
     return html`
-      <wa-card>
-        <div class="stack">
-          <h2>${task.title}</h2>
-          <wa-tag variant=${TAGS[state]}>${state}</wa-tag>
-          <p>${task.brief}</p>
-          <p class="muted">About: ${task.about === undefined ? "no component" : this.componentName(task, makeup)}</p>
-          ${parked
-            ? html`<wa-callout variant="danger">The turn of ${parked.what} is parked: ${parked.text}. ${this.me?.role === OPERATOR ? "Release it when what was wrong is mended." : "The operator releases it."}</wa-callout>`
-            : nothing}
-          <h3>What happened</h3>
-          ${happened.length === 0
-            ? html`<p class="muted">Nothing yet.</p>`
-            : html`<ol class="history">
-                ${happened.map(
-                  (step) =>
-                    html`<li>
-                      ${step.attempt !== undefined ? html`<span class="muted">[p${step.attempt}]</span> ` : nothing}<strong>${step.kind === "message" ? step.what : step.kind}</strong>
-                      <span class="muted">${step.who}</span>: ${step.text}
-                    </li>`,
-                )}
-              </ol>`}
-          ${this.me?.role === LEAD || this.me?.role === REVIEWER
-            ? html`<h3>The patch</h3>
-                <kindling-patch .task=${task.id} .commit=${this.story.sealed(task.id)} .check=${this.story.checked(task.id)} .heard=${this.story.messages(task.id).length}></kindling-patch>`
-            : nothing}
-          <h3>What the worker's agent did</h3>
-          ${this.renderTrajectories(task.id)}
-          <h3>What you may do now</h3>
-          ${this.renderActions(board, task)}
-          <wa-button size="small" appearance="plain" @click=${() => (this.chosen = "")}>Back to what waits</wa-button>
+      <div class="wa-split wa-align-items-end">
+        <div class="wa-stack wa-gap-2xs">
+          <h1 class="page-title">Board</h1>
+          <div class="wa-cluster wa-gap-xs">
+            <wa-tag size="small" variant="brand">${counts.ready} ready</wa-tag>
+            <wa-tag size="small" variant="warning">${counts.working} working</wa-tag>
+            <wa-tag size="small" variant="brand">${counts.review} in review</wa-tag>
+            ${counts.escalated > 0 ? html`<wa-tag size="small" variant="warning">${counts.escalated} escalated</wa-tag>` : nothing}
+            <wa-tag size="small" variant="success">${counts.done} done</wa-tag>
+          </div>
         </div>
-      </wa-card>
-    `;
-  }
+        <div class="wa-cluster wa-gap-xs">
+          ${this.me?.role === LEAD && this.projects.length > 0
+            ? html`<wa-button size="small" variant="brand" @click=${() => (this.showNewTask = !this.showNewTask)}>
+                <wa-icon slot="start" name="plus"></wa-icon>
+                New task
+              </wa-button>`
+            : nothing}
+        </div>
+      </div>
 
-  private renderActions(board: Board, task: Task): TemplateResult {
-    const role = this.me?.role;
-    if (role === LEAD) {
-      const state = board.state(task, this.story);
-      const others = board.tasks.filter((other) => other.id !== task.id && !task.after.includes(other.id));
-      const depend = html`<div class="row">
-        <wa-select label="Depends on" .value=${this.draft.after} @change=${(event: Event) => (this.draft = { ...this.draft, after: valueOf(event) })}>
-          ${others.map((other) => html`<wa-option value=${other.id}>${other.title}</wa-option>`)}
-        </wa-select>
-        <wa-button ?disabled=${this.draft.after === ""} @click=${() => this.dependOn(task, this.draft.after)}>Add</wa-button>
-      </div>`;
-      if (state === "ready" && this.opening !== null) {
-        return html`<wa-button variant="brand" @click=${() => this.assign(board, task)}>Assign</wa-button> ${depend}`;
-      }
-      return html`<p class="muted">Nothing: ${state === "blocked" ? "a task that it depends on is open" : "the task is not open to assign"}.</p>
-        ${unassigned(state) ? depend : nothing}`;
-    }
-    if (role === OPERATOR) {
-      const parked = this.parked.find((turn) => parsePassId(turn.keys.passId)?.task === task.id);
-      if (parked !== undefined) return html`<wa-button @click=${() => this.release(parked)}>Release the parked turn</wa-button>`;
-    }
-    const turn = this.turns.find((one) => parsePassId(one.keys.passId)?.task === task.id);
-    if (role !== REVIEWER || turn === undefined) return html`<p class="muted">Nothing.</p>`;
-    const take = turn.templates.find((template) => template.message === "Take");
-    const ret = turn.templates.find((template) => template.message === "Return");
-    const drop = turn.templates.find((template) => template.message === "Drop");
-    return html`
-      <div class="stack">
-        ${take ? html`<wa-button variant="success" @click=${() => this.review(take)}>Take the patch, ${String(take.in.commit).slice(0, 12)}</wa-button>` : nothing}
-        ${ret || drop
-          ? html`
-              <wa-textarea label="What to fix or why to drop" .value=${this.draft.fix} @input=${(event: Event) => (this.draft = { ...this.draft, fix: valueOf(event) })}></wa-textarea>
-              <div class="row">
-                ${ret ? html`<wa-button variant="neutral" ?disabled=${this.draft.fix.trim() === ""} @click=${() => this.review(ret)}>Send back</wa-button>` : nothing}
-                ${drop ? html`<wa-button variant="danger" ?disabled=${this.draft.fix.trim() === ""} @click=${() => this.review(drop)}>Drop: end as not done</wa-button>` : nothing}
-              </div>
-            `
-          : nothing}
+      ${this.showNewTask
+        ? html`<div class="inspector-card wa-stack wa-gap-s">
+            <h3 class="section-heading">New task (${this.project || this.projects[0]?.id})</h3>
+            <wa-input
+              label="Title"
+              size="small"
+              .value=${this.draft.taskTitle}
+              @input=${(e: Event) => (this.draft = { ...this.draft, taskTitle: valueOf(e) })}
+            ></wa-input>
+            <wa-textarea
+              label="Brief"
+              size="small"
+              rows="3"
+              .value=${this.draft.taskBrief}
+              @input=${(e: Event) => (this.draft = { ...this.draft, taskBrief: valueOf(e) })}
+            ></wa-textarea>
+            <div class="wa-cluster wa-gap-xs">
+              <wa-button size="small" variant="brand" ?disabled=${this.draft.taskTitle.trim() === ""} @click=${() => this.createTask(true)}>Create &amp; triage</wa-button>
+              <wa-button size="small" appearance="outlined" ?disabled=${this.draft.taskTitle.trim() === ""} @click=${() => this.createTask(false)}>Create only</wa-button>
+              <wa-button size="small" appearance="plain" @click=${() => (this.showNewTask = false)}>Cancel</wa-button>
+            </div>
+          </div>`
+        : nothing}
+
+      <div class="workspace-split">
+        <div class="data-panel">
+          ${tasks.length === 0
+            ? html`<div class="empty-state">No tasks in this view. Create one or sync from Forgejo on the Projects tab.</div>`
+            : html`<table class="data-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Task</th>
+                    <th>Class</th>
+                    <th>State</th>
+                    <th>PR</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${tasks.map((task) => {
+                    const state = board!.state(task, this.story);
+                    return html`
+                      <tr class="clickable" aria-selected=${task.id === this.chosen} @click=${() => (this.chosen = task.id)}>
+                        <td class="mono muted">${task.id}</td>
+                        <td>
+                          <div class="wa-stack wa-gap-3xs">
+                            <span>${task.title}</span>
+                            ${task.after.length > 0 ? html`<span class="muted">after ${task.after.join(", ")}</span>` : nothing}
+                          </div>
+                        </td>
+                        <td>
+                          ${task.priority || task.kind
+                            ? html`<span class="mono muted">${task.priority ?? ""} ${task.kind ?? ""}</span>`
+                            : html`<span class="muted">—</span>`}
+                        </td>
+                        <td><wa-tag size="small" variant=${STATE_VARIANT[state]}>${state}</wa-tag></td>
+                        <td>
+                          ${task.prUrl
+                            ? html`<a class="inline-link mono" href=${task.prUrl} target="_blank" rel="noreferrer" @click=${(e: Event) => e.stopPropagation()}>#${task.prNumber}</a>`
+                            : html`<span class="muted">—</span>`}
+                        </td>
+                      </tr>
+                    `;
+                  })}
+                </tbody>
+              </table>`}
+        </div>
+
+        <div>${board && selected ? this.renderTaskInspector(board, selected) : this.renderEmptyInspector()}</div>
       </div>
     `;
   }
 
-  private renderTrajectories(task: string): TemplateResult {
-    const passes = this.story.passes(task);
-    if (passes.length <= 1) {
-      return html`<kindling-trajectory .role=${WORKER} .keys=${{ passId: passes[0] ?? passId(task, 1) }}></kindling-trajectory>`;
-    }
-    return html`${passes.map((id) => {
-      const attempt = parsePassId(id)?.attempt;
-      return html`<div class="stack">
-        <span class="muted">Pass ${attempt ?? id}</span>
-        <kindling-trajectory .role=${WORKER} .keys=${{ passId: id }}></kindling-trajectory>
-      </div>`;
-    })}`;
-  }
-
-  private renderWaiting(): TemplateResult {
-    if (this.me?.role !== REVIEWER) return html`<p class="muted">Choose a task to see what happened to it.</p>`;
-    return html`
-      <h2>Waiting for you</h2>
-      ${this.turns.length === 0
-        ? html`<p class="muted">Nothing waits for a review.</p>`
-        : html`<ul>
+  private renderEmptyInspector(): TemplateResult {
+    if (this.me?.role === REVIEWER && this.turns.length > 0) {
+      return html`
+        <div class="inspector-card wa-stack wa-gap-s">
+          <h3 class="section-heading">Review queue</h3>
+          <ul class="timeline-list">
             ${this.turns.map((turn) => {
               const parsed = parsePassId(turn.keys.passId);
               const id = parsed?.task ?? String(turn.keys.passId);
-              return html`<li>
-                <a href="#" @click=${(event: Event) => (event.preventDefault(), (this.chosen = id))}>${this.board?.task(id)?.title ?? id}</a>
-                ${parsed !== undefined ? html` <span class="muted">(pass ${parsed.attempt})</span>` : nothing}
+              return html`<li class="timeline-item wa-split wa-align-items-center">
+                <a class="inline-link" href="#" @click=${(e: Event) => (e.preventDefault(), (this.chosen = id))}>${this.board?.task(id)?.title ?? id}</a>
+                <span class="mono muted">pass ${parsed?.attempt ?? 1}</span>
               </li>`;
             })}
-          </ul>`}
+          </ul>
+        </div>
+      `;
+    }
+    return html`<div class="inspector-card empty-state">Select a task to inspect its timeline, diff, agent runs, and actions.</div>`;
+  }
+
+  private renderTaskInspector(board: Board, task: Task): TemplateResult {
+    const state = board.state(task, this.story);
+    const happened = this.story.of(task.id);
+    const parked = this.story.parked(task.id);
+    const passes = this.story.passes(task.id);
+    const passKeys = passes.length > 0 ? passes : task.passId ? [task.passId] : [];
+    const commit = this.story.sealed(task.id) ?? task.commit;
+    const check = this.story.checked(task.id) ?? task.check;
+
+    return html`
+      <div class="inspector-card wa-stack wa-gap-m">
+        <div class="wa-split wa-align-items-start">
+          <div class="wa-stack wa-gap-2xs">
+            <div class="wa-cluster wa-gap-xs wa-align-items-center">
+              <span class="mono muted">${task.id}</span>
+              <wa-tag size="small" variant=${STATE_VARIANT[state]}>${state}</wa-tag>
+              ${task.issueUrl ? html`<a class="inline-link mono" href=${task.issueUrl} target="_blank" rel="noreferrer">${task.externalRef}</a>` : nothing}
+              ${task.prUrl ? html`<a class="inline-link mono" href=${task.prUrl} target="_blank" rel="noreferrer">PR #${task.prNumber}</a>` : nothing}
+            </div>
+            <h2 class="section-heading">${task.title}</h2>
+          </div>
+          <wa-button size="small" appearance="plain" aria-label="Close inspector" @click=${() => (this.chosen = "")}>
+            <wa-icon name="xmark"></wa-icon>
+          </wa-button>
+        </div>
+
+        ${task.brief ? html`<p class="muted">${task.brief}</p>` : nothing}
+
+        ${task.triageBand || task.kind
+          ? html`<div class="wa-cluster wa-gap-xs">
+              ${task.kind ? html`<wa-tag size="small" variant="neutral">${task.kind}</wa-tag>` : nothing}
+              ${task.priority ? html`<wa-tag size="small" variant="neutral">${task.priority}</wa-tag>` : nothing}
+              ${task.risk ? html`<wa-tag size="small" variant=${task.risk === "high" ? "danger" : task.risk === "medium" ? "warning" : "success"}>risk: ${task.risk}</wa-tag>` : nothing}
+              ${task.confidence !== undefined ? html`<wa-tag size="small" variant="neutral">confidence ${(task.confidence * 100).toFixed(1)}%</wa-tag>` : nothing}
+              ${task.triageBand ? html`<wa-tag size="small" variant=${task.triageBand === "auto" ? "success" : "warning"}>${task.triageBand}</wa-tag>` : nothing}
+            </div>`
+          : nothing}
+        ${task.triageReason ? html`<p class="muted">${task.triageReason}</p>` : nothing}
+
+        ${parked
+          ? html`<wa-callout variant="danger">Turn for <strong>${parked.what}</strong> is parked: ${parked.text}</wa-callout>`
+          : nothing}
+
+        <!-- Actions right at the top -->
+        <div class="action-box wa-stack wa-gap-s">
+          <span class="health-label">Actions</span>
+          ${this.renderTaskActions(board, task)}
+        </div>
+
+        <!-- Tabbed details -->
+        <wa-tab-group>
+          <wa-tab panel="timeline">Timeline (${happened.length})</wa-tab>
+          <wa-tab panel="patch">Patch &amp; Check</wa-tab>
+          <wa-tab panel="runs">Agent Runs</wa-tab>
+
+          <wa-tab-panel name="timeline" active>
+            ${happened.length === 0
+              ? html`<p class="muted">No protocol events recorded yet.</p>`
+              : html`<ol class="timeline-list">
+                  ${happened.map(
+                    (step) => html`<li class="timeline-item">
+                      <div class="wa-cluster wa-gap-xs wa-align-items-center">
+                        <wa-tag size="small" variant="neutral">${step.protocol}</wa-tag>
+                        ${step.attempt !== undefined ? html`<span class="mono muted">p${step.attempt}</span>` : nothing}
+                        <strong>${step.kind === "message" ? step.what : step.kind}</strong>
+                        <span class="muted">${step.who}</span>
+                      </div>
+                      ${step.text ? html`<div class="muted">${step.text}</div>` : nothing}
+                    </li>`,
+                  )}
+                </ol>`}
+          </wa-tab-panel>
+
+          <wa-tab-panel name="patch">
+            <kindling-patch .task=${task.id} .commit=${commit} .check=${check} .heard=${this.story.messages(task.id).length}></kindling-patch>
+          </wa-tab-panel>
+
+          <wa-tab-panel name="runs">
+            ${passKeys.length === 0
+              ? html`<p class="muted">No work passes started yet.</p>`
+              : html`<div class="wa-stack wa-gap-m">
+                  ${passKeys.map((pid) => {
+                    const attempt = parsePassId(pid)?.attempt;
+                    return html`<div class="wa-stack wa-gap-xs">
+                      <span class="health-label">Pass ${attempt ?? pid}</span>
+                      <kindling-trajectory .role=${WORKER} .keys=${{ passId: pid }}></kindling-trajectory>
+                      <kindling-trajectory .role=${REVIEWER} .keys=${{ passId: pid }}></kindling-trajectory>
+                    </div>`;
+                  })}
+                </div>`}
+          </wa-tab-panel>
+        </wa-tab-group>
+      </div>
     `;
   }
 
-  private renderMakeup(makeup: Makeup | null): TemplateResult {
-    if (makeup === null || makeup.components.length === 0) {
-      return html`<p class="muted">Nothing is written of what this project is made of. The operator puts it in with <code>python -m kindling.makeup</code>.</p>`;
+  private renderTaskActions(board: Board, task: Task): TemplateResult {
+    const role = this.me?.role;
+    const state = board.state(task, this.story);
+
+    // Triage/lead escalation decision
+    if (state === "escalated") {
+      if (role === TRIAGE_LEAD) {
+        return html`
+          <div class="wa-stack wa-gap-xs">
+            <wa-input
+              size="small"
+              label="Decision note"
+              placeholder="Optional reason for override, deferral, or drop"
+              .value=${this.draft.triageNote}
+              @input=${(e: Event) => (this.draft = { ...this.draft, triageNote: valueOf(e) })}
+            ></wa-input>
+            <div class="wa-cluster wa-gap-xs">
+              <wa-button size="small" variant="success" @click=${() => this.decideTriage(task, "proceed")}>Approve (proceed)</wa-button>
+              <wa-button size="small" variant="neutral" appearance="outlined" @click=${() => this.decideTriage(task, "deferred")}>Defer</wa-button>
+              <wa-button size="small" variant="danger" appearance="outlined" @click=${() => this.decideTriage(task, "dropped")}>Drop</wa-button>
+            </div>
+          </div>
+        `;
+      }
+      if (this.me?.roles.includes(TRIAGE_LEAD)) {
+        return html`<wa-button size="small" variant="warning" @click=${() => this.switchRole(TRIAGE_LEAD)}>Switch to Triage/lead to decide</wa-button>`;
+      }
+      return html`<span class="muted">Waiting for Triage/lead decision.</span>`;
     }
-    return html`<div class="stack">${makeup.components.map((component) => this.renderComponent(component))}</div>`;
+
+    // Work/lead actions
+    if (role === LEAD) {
+      const others = board.tasks.filter((other) => other.id !== task.id && !task.after.includes(other.id));
+      const hasForge = this.forgeProjects.some((fp) => fp.project === task.project);
+      return html`
+        <div class="wa-stack wa-gap-s">
+          <div class="wa-cluster wa-gap-xs">
+            ${state === "ready" && this.opening !== null
+              ? html`<wa-button size="small" variant="brand" @click=${() => this.assign(task)}>
+                  <wa-icon slot="start" name="play"></wa-icon>
+                  Assign pass 1
+                </wa-button>`
+              : nothing}
+            ${!task.triageBand && this.me?.roles.includes(TRIAGE_LEAD)
+              ? html`<wa-button size="small" appearance="outlined" @click=${() => this.switchRole(TRIAGE_LEAD)}>Switch to Triage/lead</wa-button>`
+              : nothing}
+            ${hasForge && (state === "done" || state === "in review")
+              ? html`<wa-button size="small" appearance="outlined" @click=${() => this.publishPr(task)}>
+                  <wa-icon slot="start" name="code-pull-request"></wa-icon>
+                  ${task.prNumber ? `Sync PR #${task.prNumber}` : "Open Forgejo PR"}
+                </wa-button>`
+              : nothing}
+            ${task.commit && state !== "done"
+              ? html`<wa-button size="small" appearance="outlined" @click=${() => this.enqueueTask(task)}>
+                  <wa-icon slot="start" name="layer-group"></wa-icon>
+                  Enqueue merge
+                </wa-button>`
+              : nothing}
+          </div>
+          ${others.length > 0 && (state === "ready" || state === "blocked")
+            ? html`<div class="wa-cluster wa-gap-xs wa-align-items-end">
+                <wa-select
+                  size="small"
+                  label="Add dependency"
+                  .value=${this.draft.after}
+                  @change=${(e: Event) => (this.draft = { ...this.draft, after: valueOf(e) })}
+                >
+                  ${others.map((other) => html`<wa-option value=${other.id}>${other.id} — ${other.title}</wa-option>`)}
+                </wa-select>
+                <wa-button size="small" appearance="outlined" ?disabled=${this.draft.after === ""} @click=${() => this.dependOn(task, this.draft.after)}>Link</wa-button>
+              </div>`
+            : nothing}
+          ${state !== "ready" && state !== "blocked" && !(hasForge && (state === "done" || state === "in review"))
+            ? html`<span class="muted">No lead actions available in state "${state}".</span>`
+            : nothing}
+        </div>
+      `;
+    }
+
+    // Triage/lead submit untriaged task
+    if (role === TRIAGE_LEAD) {
+      if (!task.triageBand && this.opening !== null) {
+        return html`<wa-button size="small" variant="brand" @click=${() => this.submitToTriage(task)}>Submit to Triage</wa-button>`;
+      }
+      return html`<span class="muted">Already triaged (${task.triageBand ?? "pending"}).</span>`;
+    }
+
+    // Operator parked turn release
+    if (role === OPERATOR) {
+      const parked = this.parked.find((turn) => parsePassId(turn.keys.passId)?.task === task.id || turn.keys.taskId === task.id);
+      if (parked !== undefined) {
+        return html`<wa-button size="small" variant="warning" @click=${() => this.release(parked)}>Release parked turn</wa-button>`;
+      }
+      return html`<span class="muted">No parked turns for this task.</span>`;
+    }
+
+    // Reviewer Take / Return / Drop
+    if (role === REVIEWER) {
+      const turn = this.turns.find((one) => parsePassId(one.keys.passId)?.task === task.id);
+      if (turn === undefined) return html`<span class="muted">Not currently awaiting review.</span>`;
+      const take = turn.templates.find((t) => t.message === "Take");
+      const ret = turn.templates.find((t) => t.message === "Return");
+      const drop = turn.templates.find((t) => t.message === "Drop");
+      return html`
+        <div class="wa-stack wa-gap-s">
+          ${take
+            ? html`<wa-button size="small" variant="success" @click=${() => this.review(take)}>
+                <wa-icon slot="start" name="check"></wa-icon>
+                Approve &amp; merge (${String(take.in.commit).slice(0, 10)})
+              </wa-button>`
+            : nothing}
+          ${ret || drop
+            ? html`
+                <wa-textarea
+                  size="small"
+                  rows="2"
+                  label="Feedback or drop reason"
+                  .value=${this.draft.fix}
+                  @input=${(e: Event) => (this.draft = { ...this.draft, fix: valueOf(e) })}
+                ></wa-textarea>
+                <div class="wa-cluster wa-gap-xs">
+                  ${ret ? html`<wa-button size="small" appearance="outlined" ?disabled=${this.draft.fix.trim() === ""} @click=${() => this.review(ret)}>Return for fixes</wa-button>` : nothing}
+                  ${drop ? html`<wa-button size="small" variant="danger" appearance="outlined" ?disabled=${this.draft.fix.trim() === ""} @click=${() => this.review(drop)}>Drop task</wa-button>` : nothing}
+                </div>
+              `
+            : nothing}
+        </div>
+      `;
+    }
+
+    return html`<span class="muted">No actions available for ${role}.</span>`;
   }
 
-  private renderComponent(component: Component): TemplateResult {
+  // -- Triage view --------------------------------------------------------------------
+
+  private renderTriageView(): TemplateResult {
+    const tasks = this.board?.tasks ?? [];
+    const escalated = tasks.filter((t) => t.triageBand === "escalated" && !t.triageDecision);
+    const triaged = tasks.filter((t) => t.triageBand !== undefined);
+
     return html`
-      <div class="component stack">
-        <h3>${component.name} <span class="muted">${component.group}</span></h3>
-        <p>${component.summary}</p>
+      <div class="wa-split wa-align-items-end">
+        <div class="wa-stack wa-gap-2xs">
+          <h1 class="page-title">Triage</h1>
+          <p class="page-subtitle">Decision-model classification and in-band policy banding. Escalated items wait for lead approval before entering Work.</p>
+        </div>
+        ${this.me?.role !== TRIAGE_LEAD && this.me?.roles.includes(TRIAGE_LEAD)
+          ? html`<wa-button size="small" variant="brand" @click=${() => this.switchRole(TRIAGE_LEAD)}>Switch to Triage/lead</wa-button>`
+          : nothing}
+      </div>
+
+      ${escalated.length > 0
+        ? html`<div class="wa-stack wa-gap-s">
+            <h2 class="section-heading">Escalated (${escalated.length})</h2>
+            <div class="wa-stack wa-gap-s">
+              ${escalated.map(
+                (task) => html`<div class="inspector-card wa-stack wa-gap-s">
+                  <div class="wa-split wa-align-items-center">
+                    <div class="wa-cluster wa-gap-xs wa-align-items-center">
+                      <span class="mono muted">${task.id}</span>
+                      <strong>${task.title}</strong>
+                      ${task.kind ? html`<wa-tag size="small" variant="neutral">${task.kind}</wa-tag>` : nothing}
+                      ${task.priority ? html`<wa-tag size="small" variant="neutral">${task.priority}</wa-tag>` : nothing}
+                      ${task.risk ? html`<wa-tag size="small" variant=${task.risk === "high" ? "danger" : "warning"}>risk: ${task.risk}</wa-tag>` : nothing}
+                      ${task.confidence !== undefined ? html`<wa-tag size="small" variant="warning">${(task.confidence * 100).toFixed(1)}%</wa-tag>` : nothing}
+                    </div>
+                  </div>
+                  <p class="muted">${task.triageReason}</p>
+                  ${this.me?.role === TRIAGE_LEAD
+                    ? html`<div class="wa-cluster wa-gap-xs wa-align-items-end">
+                        <wa-input
+                          size="small"
+                          placeholder="Override note"
+                          .value=${this.draft.triageNote}
+                          @input=${(e: Event) => (this.draft = { ...this.draft, triageNote: valueOf(e) })}
+                        ></wa-input>
+                        <wa-button size="small" variant="success" @click=${() => this.decideTriage(task, "proceed")}>Approve</wa-button>
+                        <wa-button size="small" appearance="outlined" @click=${() => this.decideTriage(task, "deferred")}>Defer</wa-button>
+                        <wa-button size="small" variant="danger" appearance="outlined" @click=${() => this.decideTriage(task, "dropped")}>Drop</wa-button>
+                      </div>`
+                    : html`<span class="muted">Switch to Triage/lead to approve, defer, or drop.</span>`}
+                </div>`,
+              )}
+            </div>
+          </div>`
+        : nothing}
+
+      <div class="data-panel">
+        ${triaged.length === 0
+          ? html`<div class="empty-state">No triaged tasks yet.</div>`
+          : html`<table class="data-table">
+              <thead>
+                <tr>
+                  <th>Task</th>
+                  <th>Kind</th>
+                  <th>Priority</th>
+                  <th>Risk</th>
+                  <th>Confidence</th>
+                  <th>Band</th>
+                  <th>Decision</th>
+                  <th>Reason</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${triaged.map(
+                  (task) => html`<tr class="clickable" @click=${() => ((this.chosen = task.id), (this.view = "board"))}>
+                    <td>
+                      <div class="wa-stack wa-gap-3xs">
+                        <span class="mono muted">${task.id}</span>
+                        <span>${task.title}</span>
+                      </div>
+                    </td>
+                    <td class="mono">${task.kind ?? "—"}</td>
+                    <td class="mono">${task.priority ?? "—"}</td>
+                    <td><wa-tag size="small" variant=${task.risk === "high" ? "danger" : task.risk === "medium" ? "warning" : "success"}>${task.risk ?? "—"}</wa-tag></td>
+                    <td class="mono">${task.confidence !== undefined ? `${(task.confidence * 100).toFixed(1)}%` : "—"}</td>
+                    <td><wa-tag size="small" variant=${task.triageBand === "auto" ? "success" : "warning"}>${task.triageBand}</wa-tag></td>
+                    <td>
+                      ${task.triageDecision
+                        ? html`<wa-tag size="small" variant=${task.triageDecision === "proceed" ? "success" : task.triageDecision === "dropped" ? "danger" : "neutral"}>${task.triageDecision}</wa-tag>`
+                        : html`<span class="muted">pending</span>`}
+                    </td>
+                    <td class="muted">${task.triageReason ?? "—"}</td>
+                  </tr>`,
+                )}
+              </tbody>
+            </table>`}
+      </div>
+    `;
+  }
+
+  // -- Plans view ---------------------------------------------------------------------
+
+  private renderPlansView(): TemplateResult {
+    const targetProject = this.project || this.projects[0]?.id || "";
+    return html`
+      <div class="wa-stack wa-gap-2xs">
+        <h1 class="page-title">Plans</h1>
+        <p class="page-subtitle">Break high-level project goals into component-scoped tasks via the planner agent.</p>
+      </div>
+      <kindling-plans
+        .me=${this.me}
+        .project=${targetProject}
+        .story=${this.story}
+        .heard=${this.heard}
+        .makeup=${this.makeup}
+        .turns=${this.me?.role === PLAN_LEAD ? this.turns : []}
+        .opening=${this.me?.role === PLAN_LEAD ? this.opening : null}
+      ></kindling-plans>
+    `;
+  }
+
+  // -- Projects view ------------------------------------------------------------------
+
+  private renderProjectsView(): TemplateResult {
+    const forgeById = new Map(this.forgeProjects.map((fp) => [fp.project, fp]));
+    const canSync = this.me?.role === LEAD || this.me?.role === OPERATOR;
+
+    return html`
+      <div class="wa-split wa-align-items-end">
+        <div class="wa-stack wa-gap-2xs">
+          <h1 class="page-title">Projects</h1>
+          <p class="page-subtitle">Repositories the factory works on: knowledge-base metadata, Forgejo sync grants, task counts, and local checkouts.</p>
+        </div>
+        <div class="wa-cluster wa-gap-xs">
+          ${canSync && this.forgeProjects.length > 0
+            ? html`<wa-button size="small" variant="brand" ?disabled=${this.syncing} @click=${() => this.syncForge()}>
+                <wa-icon slot="start" name="rotate"></wa-icon>
+                ${this.syncing ? "Syncing…" : "Sync Forgejo"}
+              </wa-button>`
+            : nothing}
+          ${this.me?.role === LEAD
+            ? html`<wa-button size="small" appearance="outlined" @click=${() => (this.showNewProject = !this.showNewProject)}>
+                <wa-icon slot="start" name="plus"></wa-icon>
+                Add project
+              </wa-button>`
+            : nothing}
+        </div>
+      </div>
+
+      ${this.showNewProject
+        ? html`<div class="inspector-card wa-cluster wa-gap-s wa-align-items-end">
+            <wa-input
+              size="small"
+              label="Project name"
+              .value=${this.draft.project}
+              @input=${(e: Event) => (this.draft = { ...this.draft, project: valueOf(e) })}
+            ></wa-input>
+            <wa-button size="small" variant="brand" ?disabled=${this.draft.project.trim() === ""} @click=${() => this.addProject()}>Create</wa-button>
+            <wa-button size="small" appearance="plain" @click=${() => (this.showNewProject = false)}>Cancel</wa-button>
+          </div>`
+        : nothing}
+
+      <div class="data-panel">
+        ${this.projects.length === 0
+          ? html`<div class="empty-state">No projects registered yet.</div>`
+          : html`<table class="data-table">
+              <thead>
+                <tr>
+                  <th>Project</th>
+                  <th>Forge</th>
+                  <th>Grants</th>
+                  <th>Tasks</th>
+                  <th>Open</th>
+                  <th>Checkout</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                ${this.projects.map((proj) => {
+                  const p = proj.properties;
+                  const fp = forgeById.get(proj.id);
+                  const projTasks = this.allTasks.filter((t) => t.project === proj.id);
+                  const openCount = projTasks.filter((t) => t.outcome !== "done" && t.outcome !== "not_done").length;
+                  const repo = fp?.repo ?? (typeof p.forge_repo === "string" ? p.forge_repo : undefined);
+                  const branch = fp?.branch ?? (typeof p.branch === "string" ? p.branch : undefined);
+                  const grants = fp?.grants ?? (Array.isArray(p.grants) ? (p.grants as string[]) : []);
+                  const checkout = fp?.checkout ?? (typeof p.checkout === "string" ? p.checkout : undefined);
+                  return html`
+                    <tr class="clickable" @click=${() => ((this.project = proj.id), (this.view = "board"))}>
+                      <td>
+                        <div class="wa-stack wa-gap-3xs">
+                          <strong>${p.name}</strong>
+                          <span class="mono muted">${proj.id}</span>
+                        </div>
+                      </td>
+                      <td class="mono muted">${repo ? `${repo} @ ${branch ?? "main"}` : "—"}</td>
+                      <td class="mono muted">${grants.length > 0 ? grants.join(",") : "—"}</td>
+                      <td class="mono">${projTasks.length}</td>
+                      <td class="mono">${openCount}</td>
+                      <td class="mono muted">${checkout ?? "—"}</td>
+                      <td>
+                        ${canSync && fp
+                          ? html`<wa-button
+                              size="small"
+                              appearance="outlined"
+                              ?disabled=${this.syncing}
+                              @click=${(e: Event) => (e.stopPropagation(), this.syncForge(proj.id))}
+                              >Sync</wa-button
+                            >`
+                          : nothing}
+                      </td>
+                    </tr>
+                  `;
+                })}
+              </tbody>
+            </table>`}
+      </div>
+    `;
+  }
+
+  // -- Models view --------------------------------------------------------------------
+
+  private renderModelsView(): TemplateResult {
+    const canProbe = this.me?.role === LEAD || this.me?.role === OPERATOR;
+    return html`
+      <div class="wa-split wa-align-items-end">
+        <div class="wa-stack wa-gap-2xs">
+          <h1 class="page-title">Models</h1>
+          <p class="page-subtitle">Inference endpoints auto-discovered from mounted agents and decision roles. Probes send real lightweight requests; actor refusals stay degraded until a real turn succeeds.</p>
+        </div>
+        ${canProbe
+          ? html`<wa-button size="small" variant="brand" ?disabled=${this.probing} @click=${() => this.probeModels()}>
+              <wa-icon slot="start" name="wave-square"></wa-icon>
+              ${this.probing ? "Probing…" : "Probe all"}
+            </wa-button>`
+          : nothing}
+      </div>
+
+      <div class="data-panel">
+        ${this.models.length === 0
+          ? html`<div class="empty-state">No model endpoints discovered in this deployment.</div>`
+          : html`<table class="data-table">
+              <thead>
+                <tr>
+                  <th>Kind</th>
+                  <th>Model</th>
+                  <th>Endpoint</th>
+                  <th>Status</th>
+                  <th>Probe</th>
+                  <th>Latency</th>
+                  <th>Roles</th>
+                  <th>Actor Error</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${this.models.map(
+                  (m) => html`<tr>
+                    <td><wa-tag size="small" variant="neutral">${m.kind}</wa-tag></td>
+                    <td class="mono">${m.model}</td>
+                    <td class="mono muted">${m.url}</td>
+                    <td><wa-tag size="small" variant=${HEALTH_VARIANT[m.status]}>${m.status}</wa-tag></td>
+                    <td class="mono muted">${m.probe_class}${m.probe_detail ? ` (${m.probe_detail})` : ""}</td>
+                    <td class="mono">${m.latency_ms !== null ? `${m.latency_ms}ms` : "—"}</td>
+                    <td class="mono muted">${m.roles.join(", ") || "—"}</td>
+                    <td class="muted">${m.actor_error ? html`<span class="text-danger">${m.actor_error}</span>` : "—"}</td>
+                  </tr>`,
+                )}
+              </tbody>
+            </table>`}
+      </div>
+    `;
+  }
+
+  // -- Architecture view --------------------------------------------------------------
+
+  private renderArchitectureView(): TemplateResult {
+    const makeup = this.makeup;
+    return html`
+      <div class="wa-stack wa-gap-2xs">
+        <h1 class="page-title">Architecture</h1>
+        <p class="page-subtitle">Components, design docs, and decision records imported into the knowledge base via <span class="mono">python -m kindling.makeup</span>.</p>
+      </div>
+      ${makeup === null || makeup.components.length === 0
+        ? html`<div class="inspector-card empty-state">No architecture components imported for this project yet.</div>`
+        : html`<div class="wa-stack wa-gap-m">
+            ${makeup.components.map((component) => this.renderComponentCard(component))}
+          </div>`}
+    `;
+  }
+
+  private renderComponentCard(component: Component): TemplateResult {
+    return html`
+      <div class="inspector-card wa-stack wa-gap-s">
+        <div class="wa-cluster wa-gap-xs wa-align-items-center">
+          <h3 class="section-heading">${component.name}</h3>
+          ${component.group ? html`<wa-tag size="small" variant="neutral">${component.group}</wa-tag>` : nothing}
+        </div>
+        ${component.summary ? html`<p class="muted">${component.summary}</p>` : nothing}
         ${component.documents.map(
-          (document) => html`
-            <wa-details summary=${`${document.title} (${document.path}${document.kind === "decision" ? ", a decision" : ""})`} @wa-show=${(event: Event) => this.open(event, document)}>
-              ${(this.read.get(document.id) ?? []).map((section) => html`<h4>${section.heading}</h4><pre class="section">${section.text}</pre>`)}
+          (doc) => html`
+            <wa-details summary=${`${doc.title} (${doc.path}${doc.kind === "decision" ? " · ADR" : ""})`} @wa-show=${(event: Event) => this.openDoc(event, doc)}>
+              <div class="wa-stack wa-gap-s">
+                ${(this.read.get(doc.id) ?? []).map(
+                  (section) => html`<div class="wa-stack wa-gap-2xs">
+                    <strong>${section.heading}</strong>
+                    <pre class="code-block">${section.text}</pre>
+                  </div>`,
+                )}
+              </div>
             </wa-details>
           `,
         )}
@@ -651,38 +1324,233 @@ export class KindlingApp extends LitElement {
     `;
   }
 
-  private renderOperator(): TemplateResult {
+  // -- Merge Queue view ---------------------------------------------------------------
+
+  private async enqueueTask(task: Task): Promise<void> {
+    await this.act(async () => {
+      const res = await api.integrateEnqueue(task.project, task.id, task.commit || undefined, true);
+      this.noticeBanner = res.batch_id ? `Enqueued ${task.id} and opened batch ${res.batch_id}.` : `Enqueued ${task.id} into ${task.project} merge train.`;
+    });
+  }
+
+  private async flushQueue(): Promise<void> {
+    this.flushing = true;
+    try {
+      await this.act(async () => {
+        const res = await api.integrateFlush(this.project || undefined);
+        this.noticeBanner = res.started.length > 0 ? `Started batches: ${res.started.join(", ")}.` : "No queued items ready to flush.";
+      });
+    } finally {
+      this.flushing = false;
+    }
+  }
+
+  private async reviewBatch(batchId: string, approve: boolean, resolvedCommit: string): Promise<void> {
+    const turn = this.turns.find((t) => t.keys.batchId === batchId);
+    if (!turn) return;
+    const msg = approve ? "ApproveResolution" : "RejectResolution";
+    const template = turn.templates.find((t) => t.message === msg);
+    if (!template) return;
+    const values = approve ? { takenCommit: resolvedCommit } : { dropReason: this.draft.fix.trim() || "Rejected by reviewer" };
+    await this.act(
+      () => api.send(template, values),
+      approve ? `Approved conflict resolution for ${batchId}.` : `Rejected conflict resolution for ${batchId}.`,
+    );
+  }
+
+  private renderQueueView(): TemplateResult {
+    const canWrite = this.me?.role === LEAD || this.me?.role === INTEGRATE_LEAD || this.me?.role === OPERATOR;
+    const isIntegrateReviewer = this.me?.role === INTEGRATE_REVIEWER;
+    const items = Object.values(this.queue?.projects ?? {}).flat();
+    const batches = [...(this.queue?.batches ?? [])].reverse();
+    const badgeOf = (status: string): string => {
+      if (status === "landed") return "success";
+      if (status === "failed") return "danger";
+      if (status === "resolving" || status === "in_review" || status === "split") return "warning";
+      return "brand";
+    };
+
     return html`
-      <h2>Operator</h2>
-      <h3>The parts of the deployment</h3>
-      <kindling-parts></kindling-parts>
-      <div class="columns">
-        <div class="stack">
-          <h3>Parked turns</h3>
-          ${this.parked.length === 0
-            ? html`<p class="muted">None.</p>`
-            : this.parked.map(
-                (turn) => html`<div class="row">
-                  <span>${turn.role} ${JSON.stringify(turn.keys)}: ${turn.error}, ${turn.why} <span class="muted">(${turn.reason})</span></span>
-                  <wa-button size="small" @click=${() => this.release(turn)}>Release</wa-button>
-                </div>`,
-              )}
+      <div class="wa-split wa-align-items-end">
+        <div class="wa-stack wa-gap-2xs">
+          <h1 class="page-title">Merge Queue</h1>
+          <p class="page-subtitle">Disjoint-file merge train, automatic bisection on semantic failure, and agent conflict resolution with mandatory review.</p>
         </div>
-        <div class="stack">
-          <h3>Consumers of the log</h3>
-          ${this.consumers.map(
-            (consumer) => html`<div class="row">
-              <span>${consumer.name}: ${consumer.offset} of ${consumer.end}, ${consumer.set_aside.length} set aside</span>
-              ${consumer.set_aside.length > 0 ? html`<wa-button size="small" @click=${() => this.retry(consumer.name)}>Retry</wa-button>` : nothing}
-            </div>`,
-          )}
+        <div class="wa-cluster wa-gap-xs">
+          ${canWrite
+            ? html`<wa-button size="small" variant="brand" ?disabled=${this.flushing} @click=${() => this.flushQueue()}>
+                <wa-icon slot="start" name="play"></wa-icon>
+                ${this.flushing ? "Flushing…" : "Flush queue"}
+              </wa-button>`
+            : nothing}
+          <wa-button size="small" appearance="outlined" @click=${() => void this.readAll()}>
+            <wa-icon slot="start" name="rotate"></wa-icon>
+            Refresh
+          </wa-button>
+        </div>
+      </div>
+
+      <div class="wa-stack wa-gap-m">
+        <h2 class="section-heading">Integration batches (${batches.length})</h2>
+        <div class="data-panel">
+          ${batches.length === 0
+            ? html`<div class="empty-state">No integration batches recorded yet.</div>`
+            : html`<table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Batch</th>
+                    <th>Project</th>
+                    <th>Tasks</th>
+                    <th>Status</th>
+                    <th>Check</th>
+                    <th>Result / Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${batches.map((b) => {
+                    const checkVal = b.resolved_check ?? b.check;
+                    return html`<tr>
+                      <td class="mono">${b.batch_id}</td>
+                      <td>${b.project}</td>
+                      <td class="mono">${b.task_ids.join(", ")}</td>
+                      <td><wa-tag size="small" variant=${badgeOf(b.status)}>${b.status}</wa-tag></td>
+                      <td>
+                        ${checkVal
+                          ? html`<wa-tag size="small" variant=${checkVal === "passed" ? "success" : checkVal === "failed" ? "danger" : "neutral"}>${checkVal}</wa-tag>`
+                          : html`<span class="muted">—</span>`}
+                      </td>
+                      <td>
+                        <div class="wa-stack wa-gap-2xs">
+                          ${b.merge_sha ? html`<span class="mono">merge ${b.merge_sha.slice(0, 12)}</span>` : nothing}
+                          ${b.split_left.length > 0 || b.split_right.length > 0
+                            ? html`<span class="muted mono">L:[${b.split_left.join(",")}] · R:[${b.split_right.join(",")}]</span>`
+                            : nothing}
+                          ${b.conflict_task
+                            ? html`<span class="muted">conflict: <span class="mono">${b.conflict_task}</span>${b.conflict_files.length ? ` (${b.conflict_files.join(", ")})` : ""}</span>`
+                            : nothing}
+                          ${b.reason ? html`<span class="text-danger">${b.reason}</span>` : nothing}
+                          ${b.status === "in_review" && b.resolved_commit && isIntegrateReviewer
+                            ? html`<div class="wa-cluster wa-gap-xs">
+                                <wa-button size="small" variant="success" @click=${() => this.reviewBatch(b.batch_id, true, b.resolved_commit!)}>Approve</wa-button>
+                                <wa-button size="small" variant="danger" appearance="outlined" @click=${() => this.reviewBatch(b.batch_id, false, b.resolved_commit!)}>Reject</wa-button>
+                              </div>`
+                            : nothing}
+                          ${b.status === "in_review" && !isIntegrateReviewer && this.me?.roles.includes(INTEGRATE_REVIEWER)
+                            ? html`<wa-button size="small" variant="warning" appearance="outlined" @click=${() => this.switchRole(INTEGRATE_REVIEWER)}>Switch to Integrate/reviewer</wa-button>`
+                            : nothing}
+                          ${b.conflict_task
+                            ? html`<wa-details summary="Resolver &amp; Reviewer runs">
+                                <div class="wa-stack wa-gap-xs">
+                                  <kindling-trajectory .role=${INTEGRATE_RESOLVER} .keys=${{ batchId: b.batch_id }}></kindling-trajectory>
+                                  <kindling-trajectory .role=${INTEGRATE_REVIEWER} .keys=${{ batchId: b.batch_id }}></kindling-trajectory>
+                                </div>
+                              </wa-details>`
+                            : nothing}
+                        </div>
+                      </td>
+                    </tr>`;
+                  })}
+                </tbody>
+              </table>`}
+        </div>
+
+        <h2 class="section-heading">Queued &amp; tracked tasks (${items.length})</h2>
+        <div class="data-panel">
+          ${items.length === 0
+            ? html`<div class="empty-state">No tasks in the merge queue.</div>`
+            : html`<table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Task</th>
+                    <th>Project</th>
+                    <th>Commit</th>
+                    <th>Touched files</th>
+                    <th>Status</th>
+                    <th>Batch</th>
+                    <th>Outcome</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${items.map(
+                    (it) => html`<tr>
+                      <td class="mono">${it.task_id}</td>
+                      <td>${it.project}</td>
+                      <td class="mono">${it.commit.slice(0, 10)}</td>
+                      <td class="mono muted">${it.touched_files.slice(0, 4).join(", ") || "—"}</td>
+                      <td><wa-tag size="small" variant=${badgeOf(it.status)}>${it.status}</wa-tag></td>
+                      <td class="mono">${it.batch_id ?? "—"}</td>
+                      <td>${it.merge_sha ? html`<span class="mono">${it.merge_sha.slice(0, 12)}</span>` : it.reason ? html`<span class="text-danger">${it.reason}</span>` : html`<span class="muted">—</span>`}</td>
+                    </tr>`,
+                  )}
+                </tbody>
+              </table>`}
         </div>
       </div>
     `;
   }
+
+  // -- Operations view ----------------------------------------------------------------
+
+  private renderOperationsView(): TemplateResult {
+    const isOp = this.me?.role === OPERATOR;
+    return html`
+      <div class="wa-stack wa-gap-2xs">
+        <h1 class="page-title">Operations</h1>
+        <p class="page-subtitle">Deployment plugins, parked protocol turns, and log consumer progress.</p>
+      </div>
+
+      ${isOp
+        ? html`<div class="wa-stack wa-gap-l">
+            <div class="wa-stack wa-gap-s">
+              <h2 class="section-heading">Plugins</h2>
+              <kindling-parts></kindling-parts>
+            </div>
+            <div class="workspace-split">
+              <div class="inspector-card wa-stack wa-gap-s">
+                <h3 class="section-heading">Parked turns (${this.parked.length})</h3>
+                ${this.parked.length === 0
+                  ? html`<p class="muted">None.</p>`
+                  : html`<ul class="timeline-list">
+                      ${this.parked.map(
+                        (turn) => html`<li class="timeline-item wa-stack wa-gap-xs">
+                          <div class="wa-split wa-align-items-center">
+                            <strong class="mono">${turn.role} ${JSON.stringify(turn.keys)}</strong>
+                            <wa-button size="small" variant="warning" @click=${() => this.release(turn)}>Release</wa-button>
+                          </div>
+                          <span class="text-danger">${turn.error}: ${turn.why} (${turn.reason}, attempts=${turn.attempts})</span>
+                        </li>`,
+                      )}
+                    </ul>`}
+              </div>
+
+              <div class="inspector-card wa-stack wa-gap-s">
+                <h3 class="section-heading">Log consumers (${this.consumers.length})</h3>
+                ${this.consumers.length === 0
+                  ? html`<p class="muted">None attached.</p>`
+                  : html`<ul class="timeline-list">
+                      ${this.consumers.map(
+                        (con) => html`<li class="timeline-item wa-stack wa-gap-xs">
+                          <div class="wa-split wa-align-items-center">
+                            <strong class="mono">${con.name}</strong>
+                            <span class="mono muted">${con.offset} / ${con.end} (lag ${con.end - con.offset})</span>
+                          </div>
+                          ${con.set_aside.length > 0
+                            ? html`<div class="wa-stack wa-gap-2xs">
+                                ${con.set_aside.map((sa) => html`<span class="text-danger mono">@${sa.offset} ${sa.error}: ${sa.why}</span>`)}
+                                <wa-button size="small" appearance="outlined" @click=${() => this.retry(con.name)}>Retry set-aside</wa-button>
+                              </div>`
+                            : html`<span class="muted">No set-aside entries.</span>`}
+                        </li>`,
+                      )}
+                    </ul>`}
+              </div>
+            </div>
+          </div>`
+        : html`<wa-callout variant="neutral">Sign in as <strong>operator</strong> (oscar) to view deployment plugins, release parked turns, and retry consumers.</wa-callout>`}
+    `;
+  }
 }
 
-/** A task that nobody has assigned can still be given a dependency. */
-function unassigned(state: State): boolean {
-  return state === "ready" || state === "blocked";
+function shortModel(name: string): string {
+  return name.length > 22 ? name.slice(0, 22) + "…" : name;
 }

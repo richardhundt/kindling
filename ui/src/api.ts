@@ -1,5 +1,5 @@
-// Tinderbox's HTTP surface, as the page calls it: with the session cookie,
-// never a token in the page's hands (docs/server.md, "For a page in a browser").
+// Kindling HTTP client: authenticates via Tinderbox's HttpOnly session cookie
+// (never handling bearer tokens in JavaScript).
 
 export const API = import.meta.env.VITE_API ?? "http://localhost:8765";
 
@@ -55,7 +55,6 @@ export interface Parked {
   attempts: number;
 }
 
-/** One event of AG-UI as the trajectory keeps it (docs/trajectory.md). */
 export interface Kept {
   place: number;
   run: number;
@@ -64,7 +63,6 @@ export interface Kept {
   event: Json & { type: string };
 }
 
-/** One ask of a turn of an agent, with its events in order. */
 export interface Run {
   run: number;
   turn: { protocol: string; role: string; keys: Json };
@@ -81,13 +79,11 @@ export interface Consumer {
   set_aside: { offset: number; error: string; why: string }[];
 }
 
-/** What a failed part of the deployment failed with: no traceback. */
 export interface PartError {
   error: string;
   why: string;
 }
 
-/** One part of the deployment, as Kindling's own plugin lists it (GET /parts). */
 export interface Part {
   id: string;
   kind: string;
@@ -97,12 +93,10 @@ export interface Part {
 }
 
 export interface Parts {
-  /** The number of the next change: the stream starts there. */
   at: number;
   parts: Part[];
 }
 
-/** One change of a part, as the kernel told it (GET /parts/events). */
 export interface Change {
   number: number;
   event: "changed" | "removed" | "failed";
@@ -112,9 +106,6 @@ export interface Change {
   task: boolean | null;
 }
 
-/** The patch of a task, as Kindling's workshop gives it
- * (GET /workspaces/{task}/patch?commit=): what the task's branch changed from
- * the commit that its workspace began from up to a commit, as git computes it. */
 export interface Patch {
   task: string;
   project: string;
@@ -125,21 +116,113 @@ export interface Patch {
   diff: string;
 }
 
-/** The project's check of a sealed commit, as Kindling's workshop kept it
- * (GET /workspaces/{task}/check?commit=). */
 export interface Checked {
   task: string;
   commit: string;
-  /** The command, as the deployment names it. */
   check: string;
   result: "passed" | "failed";
-  /** The exit status; null when the check was ended at its time limit. */
   status: number | null;
-  /** The status or the time limit, then the end of what the check printed. */
   output: string;
 }
 
-/** What Tinderbox refused: its status, the name of its error and what it said. */
+export interface EndpointHealth {
+  id: string;
+  kind: "chat" | "decision";
+  url: string;
+  model: string;
+  roles: string[];
+  plugins: string[];
+  status: "healthy" | "degraded" | "down" | "unknown";
+  probe_class: string;
+  probe_detail: string | null;
+  latency_ms: number | null;
+  checked_at: number | null;
+  actor_error: string | null;
+  actor_class: string | null;
+  actor_failed_at: number | null;
+}
+
+export interface ProjectSyncResult {
+  project: string;
+  repo: string;
+  open_issues: number;
+  created: string[];
+  skipped: string[];
+  drifted: string[];
+  triaged: string[];
+}
+
+export interface SyncReport {
+  projects: ProjectSyncResult[];
+}
+
+export interface ForgeProjectStatus {
+  project: string;
+  name: string;
+  repo: string;
+  branch: string;
+  remote: string;
+  grants: string[];
+  auto_triage: boolean;
+  pr_on: string;
+  checkout: string | null;
+  last_sync: ProjectSyncResult | null;
+}
+
+export interface PullRequestResult {
+  task_id: string;
+  project: string;
+  repo: string;
+  branch: string;
+  base: string;
+  pushed: boolean;
+  pr_number: number | null;
+  pr_url: string | null;
+  created: boolean;
+  commented: boolean;
+}
+
+export interface QueueItem {
+  task_id: string;
+  project: string;
+  commit: string;
+  branch: string;
+  touched_files: string[];
+  status: "queued" | "in_batch" | "landed" | "failed";
+  batch_id: string | null;
+  merge_sha: string | null;
+  reason: string | null;
+  requeues: number;
+  enqueued_at: string;
+}
+
+export interface BatchSummary {
+  batch_id: string;
+  project: string;
+  target_branch: string;
+  base_sha: string;
+  task_ids: string[];
+  status: "open" | "resolving" | "in_review" | "landed" | "split" | "failed";
+  outcome: string | null;
+  merge_sha: string | null;
+  check: string | null;
+  conflict_task: string | null;
+  conflict_files: string[];
+  conflict_reason: string | null;
+  resolution_summary: string | null;
+  resolved_commit: string | null;
+  resolved_check: string | null;
+  split_left: string[];
+  split_right: string[];
+  reason: string | null;
+}
+
+export interface QueueSnapshot {
+  projects: Record<string, QueueItem[]>;
+  active_batches: Record<string, string | null>;
+  batches: BatchSummary[];
+}
+
 export class Refused extends Error {
   constructor(
     readonly status: number,
@@ -170,7 +253,8 @@ async function call<T>(method: string, path: string, body?: unknown, form?: URLS
 }
 
 function query(parameters: Record<string, string>): string {
-  return "?" + new URLSearchParams(parameters).toString();
+  const encoded = new URLSearchParams(parameters).toString();
+  return encoded ? "?" + encoded : "";
 }
 
 export const api = {
@@ -200,19 +284,24 @@ export const api = {
   parts: () => call<Parts>("GET", "/parts"),
   check: (task: string, commit: string) => call<Checked>("GET", `/workspaces/${encodeURIComponent(task)}/check` + query({ commit })),
   patch: (task: string, commit?: string) => call<Patch>("GET", `/workspaces/${encodeURIComponent(task)}/patch` + (commit === undefined ? "" : query({ commit }))),
+
+  healthModels: () => call<EndpointHealth[]>("GET", "/health/models"),
+  probeModels: () => call<EndpointHealth[]>("POST", "/health/models/probe"),
+
+  forgeProjects: () => call<ForgeProjectStatus[]>("GET", "/forge/projects"),
+  forgeSync: (project?: string) => call<SyncReport>("POST", "/forge/sync" + (project ? query({ project }) : "")),
+  forgePr: (task: string) => call<PullRequestResult>("POST", `/forge/pr/${encodeURIComponent(task)}`),
+
+  integrateQueue: (project?: string) => call<QueueSnapshot>("GET", "/integrate/queue" + (project ? query({ project }) : "")),
+  integrateEnqueue: (project: string, task_id: string, commit?: string, flush = true) =>
+    call<{ item: QueueItem; batch_id: string | null }>("POST", "/integrate/enqueue", { project, task_id, ...(commit ? { commit } : {}), flush }),
+  integrateFlush: (project?: string) => call<{ started: string[] }>("POST", "/integrate/flush", project ? { project } : {}),
 };
 
-/** Whether *error* is the answer to a route that is not there now: the
- * plugin that adds it is not mounted, as the routes of the runtime are not
- * while the runtime is failed.  FastAPI's own 404 has no name of an error,
- * where a route's 404 names one (ResourceNotFoundError, NotFoundError). */
-// friction 022
 export function routeGone(error: unknown): boolean {
   return error instanceof Refused && error.status === 404 && error.why === JSON.stringify("Not Found");
 }
 
-/** A template filled with what its role supplies: `in` is left out and
- * `out` has each value of `supply` (docs/runtime.md, beside POST /messages). */
 export function fill(template: Template, values: Json): Json {
   return { protocol: template.protocol, message: template.message, keys: template.keys, out: values };
 }

@@ -39,3 +39,18 @@
 #       url: DECISION_ENDPOINT  # /v1 base URL of a /v1/systemone decision model endpoint
 #       name: DECISION_MODEL
 #       key_env: KINDLING_DECISION_KEY
+
+# Optional: uncomment when composing with `--patch apps/kindling/integrate-agent.yml`.
+# - id: resolver-agent
+#   config:
+#     model:
+#       url: ENDPOINT
+#       name: MODEL
+#       key_env: KINDLING_MODEL_KEY
+#
+# - id: integrate-reviewer-agent
+#   config:
+#     model:
+#       url: ENDPOINT
+#       name: MODEL
+#       key_env: KINDLING_MODEL_KEY

@@ -1,13 +1,6 @@
-// The patch of a task, for whoever takes part in it: the files that its
-// branch changed and the difference, as git computes it, from Kindling's
-// workshop, up to the commit of the last patch that the workshop sealed.
-// That commit is in the workshop's message, so the patch is there when the
-// message is heard.  It is read when the task's page opens and each time a
-// message of the task is heard; "Read again" reads it once more.  Beside it,
-// what the project's check said of that commit, which the workshop's
-// message carries, and the check's output.
+// Diff and verification check viewer for a task's sealed commit.
 
-import { LitElement, css, html, nothing, type PropertyValues, type TemplateResult } from "lit";
+import { LitElement, html, nothing, type PropertyValues, type TemplateResult } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 
 import { api, Refused, type Checked, type Patch } from "./api";
@@ -15,13 +8,9 @@ import { checkSaid } from "./story";
 
 @customElement("kindling-patch")
 export class KindlingPatch extends LitElement {
-  /** The task's id. */
   @property() task = "";
-  /** The commit of the last sealed patch; with none, the branch's last commit. */
   @property() commit: string | undefined = undefined;
-  /** What the project's check said of that commit: passed, failed or none. */
   @property() check: string | undefined = undefined;
-  /** How many messages of the task the page has heard: a change reads the patch again. */
   @property({ type: Number }) heard = 0;
 
   @state() private patch: Patch | null = null;
@@ -29,35 +18,9 @@ export class KindlingPatch extends LitElement {
   @state() private checked: Checked | null = null;
   @state() private checkRefused = "";
 
-  static styles = css`
-    :host {
-      display: block;
-    }
-    pre {
-      white-space: pre-wrap;
-      word-break: break-word;
-      font-size: var(--wa-font-size-xs);
-      max-height: 32rem;
-      overflow: auto;
-      margin: var(--wa-space-2xs) 0;
-    }
-    .added {
-      color: var(--wa-color-success-on-quiet);
-    }
-    .removed {
-      color: var(--wa-color-danger-on-quiet);
-    }
-    .passed {
-      color: var(--wa-color-success-on-quiet);
-    }
-    .failed {
-      color: var(--wa-color-danger-on-quiet);
-    }
-    .muted {
-      color: var(--wa-color-text-quiet);
-      font-size: var(--wa-font-size-s);
-    }
-  `;
+  protected createRenderRoot(): HTMLElement {
+    return this;
+  }
 
   protected updated(changed: PropertyValues<this>): void {
     if (changed.has("task") || changed.has("commit") || changed.has("heard")) void this.read();
@@ -81,8 +44,8 @@ export class KindlingPatch extends LitElement {
       this.said = "";
     } catch (error) {
       this.patch = null;
-      if (error instanceof Refused && error.status === 404) this.said = "No workspace: the task is not assigned, or the workshop could not make one.";
-      else if (error instanceof Refused && error.status === 403) this.said = "Only the roles of Work that take part in the task read its patch.";
+      if (error instanceof Refused && error.status === 404) this.said = "No workspace exists for this task yet.";
+      else if (error instanceof Refused && error.status === 403) this.said = "Switch to Work/lead or Work/reviewer to inspect diffs.";
       else this.said = String(error);
     }
   }
@@ -90,37 +53,62 @@ export class KindlingPatch extends LitElement {
   render(): TemplateResult {
     const patch = this.patch;
     return html`
-      ${patch === null
-        ? html`<p class="muted">${this.said}</p>`
-        : html`
-            <p class="muted">
-              ${patch.files.length === 0 ? "Nothing changed yet" : `${patch.files.length} file${patch.files.length === 1 ? "" : "s"}: ${patch.files.join(", ")}`}, from
-              <code>${patch.base.slice(0, 12)}</code> to <code>${patch.head.slice(0, 12)}</code>${patch.ended ? ", and the workspace has ended" : ""}.
-            </p>
-            ${patch.diff === "" ? nothing : html`<pre>${patch.diff.split("\n").map((line) => html`<span class=${kind(line)}>${line}</span>\n`)}</pre>`}
-          `}
-      ${this.renderCheck()}
-      <wa-button size="small" appearance="plain" @click=${() => this.read()}>Read again</wa-button>
+      <div class="wa-stack wa-gap-s">
+        ${this.renderCheck()}
+        ${patch === null
+          ? html`<p class="muted">${this.said || "No diff available."}</p>`
+          : html`
+              <div class="wa-split wa-align-items-center">
+                <div class="wa-cluster wa-gap-xs">
+                  <span class="muted">
+                    ${patch.files.length === 0 ? "No file changes" : `${patch.files.length} file${patch.files.length === 1 ? "" : "s"} changed`}
+                  </span>
+                  <span class="mono muted">${patch.base.slice(0, 10)}..${patch.head.slice(0, 10)}</span>
+                  ${patch.ended ? html`<wa-tag size="small" variant="neutral">merged / closed</wa-tag>` : nothing}
+                </div>
+                <wa-button size="small" appearance="plain" @click=${() => this.read()}>
+                  <wa-icon slot="start" name="rotate"></wa-icon>
+                  Refresh
+                </wa-button>
+              </div>
+              ${patch.files.length > 0
+                ? html`<div class="wa-cluster wa-gap-2xs">
+                    ${patch.files.map((file) => html`<wa-tag size="small" variant="neutral" class="mono">${file}</wa-tag>`)}
+                  </div>`
+                : nothing}
+              ${patch.diff === ""
+                ? nothing
+                : html`<pre class="code-block">${patch.diff.split("\n").map((line) => html`<span class=${diffClass(line)}>${line}</span>\n`)}</pre>`}
+            `}
+      </div>
     `;
   }
 
   private renderCheck(): TemplateResult | typeof nothing {
     if (this.check === undefined) return nothing;
     const checked = this.checked;
+    const variant = this.check === "passed" ? "success" : this.check === "failed" ? "danger" : "neutral";
     return html`
-      <p class=${this.check}><strong>${checkSaid(this.check)}</strong>${checked === null ? "" : html`: <code>${checked.check}</code>`}</p>
-      ${checked === null
-        ? this.checkRefused === "" ? nothing : html`<p class="muted">The check's output is not there: ${this.checkRefused}</p>`
-        : html`<details>
-            <summary class="muted">What the check printed</summary>
-            <pre>${checked.output}</pre>
-          </details>`}
+      <div class="wa-stack wa-gap-xs">
+        <div class="wa-cluster wa-gap-xs wa-align-items-center">
+          <wa-tag size="small" variant=${variant}>${checkSaid(this.check)}</wa-tag>
+          ${checked !== null ? html`<span class="mono muted">${checked.check}</span>` : nothing}
+        </div>
+        ${checked === null
+          ? this.checkRefused === ""
+            ? nothing
+            : html`<p class="muted">Check output unavailable: ${this.checkRefused}</p>`
+          : html`<wa-details summary="Check output">
+              <pre class="code-block">${checked.output}</pre>
+            </wa-details>`}
+      </div>
     `;
   }
 }
 
-function kind(line: string): string {
-  if (line.startsWith("+") && !line.startsWith("+++")) return "added";
-  if (line.startsWith("-") && !line.startsWith("---")) return "removed";
+function diffClass(line: string): string {
+  if (line.startsWith("+") && !line.startsWith("+++")) return "diff-add";
+  if (line.startsWith("-") && !line.startsWith("---")) return "diff-del";
+  if (line.startsWith("@@")) return "diff-hunk";
   return "";
 }

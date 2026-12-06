@@ -1,0 +1,222 @@
+roleType User
+roleType Service
+
+/// Batched merge train and conflict resolution for a project's target branch:
+/// the lead (or the Integrator service acting as `Integrate/lead`) opens a
+/// batch of approved task commits (`batchId @key`) against the current target
+/// branch HEAD (`baseSha`).
+///
+/// The coordinator merges the batch in an isolated integration worktree and
+/// runs the project's containerized check once:
+///   - Clean merge + green check: fast-forwards targetBranch and sends `Landed`
+///     (zero LLM tokens, no extra review needed).
+///   - Multi-task conflict or semantic check failure: emits `Split` with left
+///     and right sub-batches so clean tasks land immediately and culprits are
+///     isolated via bisection.
+///   - Single-task textual conflict or semantic failure: prepares the conflict
+///     worktree and sends `NeedsResolve` to `resolver`.
+///   - After `resolver` sends `Resolved`, `coordinator` verifies no conflict
+///     markers remain, commits, runs the containerized check, and sends
+///     `SealedResolution` to `reviewer`.
+///   - `reviewer` must `ApproveResolution` before `coordinator` can land
+///     (`LandedResolved` or `LandFailed`), or `RejectResolution` (`Rejected`).
+///
+/// Public: what every enactment ends by binding (`batchId`..`outcome`).
+/// Private: branch-specific merge, split, resolution, and review artifacts.
+protocol Integrate {
+  roles {
+    lead: User;
+    coordinator: Service;
+    resolver: Agent;
+    reviewer: User;
+  }
+
+  bindings {
+    batchId: String @key;
+    projectId: String;
+    targetBranch: String;
+    baseSha: String;
+    taskIds: String;
+    commitsJson: String;
+    outcome: "landed" | "split" | "failed";
+    mergeSha: String @private;
+    check: "passed" | "failed" | "none" @private;
+    splitLeft: String @private;
+    splitRight: String @private;
+    abortReason: String @private;
+    conflictTask: String @private;
+    conflictFiles: String @private;
+    conflictWorkspace: String @private;
+    conflictReason: String @private;
+    resolutionSummary: String @private;
+    resolvedCommit: String @private;
+    resolvedCheck: "passed" | "failed" | "none" @private;
+    takenCommit: String @private;
+    dropReason: String @private;
+    landError: String @private;
+  }
+
+  messages {
+    /// Open an integration batch of one or more approved task commits.
+    lead -> coordinator.OpenBatch {
+      out batchId;
+      out projectId;
+      out targetBranch;
+      out baseSha;
+      out taskIds;
+      out commitsJson;
+    }
+
+    /// Clean deterministic merge and passing check: targetBranch advanced.
+    coordinator -> lead.Landed {
+      in batchId;
+      in projectId;
+      in targetBranch;
+      in baseSha;
+      in taskIds;
+      in commitsJson;
+      out mergeSha;
+      out check;
+      out outcome;
+      nil splitLeft;
+      nil splitRight;
+      nil abortReason;
+      nil conflictTask;
+    }
+
+    /// Multi-task batch hit a conflict or semantic check failure: bisect into child batches.
+    coordinator -> lead.Split {
+      in batchId;
+      in projectId;
+      in targetBranch;
+      in baseSha;
+      in taskIds;
+      in commitsJson;
+      out splitLeft;
+      out splitRight;
+      out check;
+      out outcome;
+      nil mergeSha;
+      nil abortReason;
+      nil conflictTask;
+    }
+
+    /// Batch could not be opened or landed (e.g., target branch moved or missing commit).
+    coordinator -> lead.Aborted {
+      in batchId;
+      in projectId;
+      in targetBranch;
+      in baseSha;
+      in taskIds;
+      in commitsJson;
+      out abortReason;
+      out outcome;
+      nil mergeSha;
+      nil splitLeft;
+      nil splitRight;
+      nil conflictTask;
+    }
+
+    /// Single-task textual merge conflict or isolated check failure: hand conflict worktree to resolver.
+    coordinator -> resolver.NeedsResolve {
+      in batchId;
+      in projectId;
+      in targetBranch;
+      in baseSha;
+      in taskIds;
+      in commitsJson;
+      out conflictTask;
+      out conflictFiles;
+      out conflictWorkspace;
+      out conflictReason;
+      nil mergeSha;
+      nil splitLeft;
+      nil splitRight;
+      nil abortReason;
+    }
+
+    /// Resolver reports how it resolved the conflict in the integration worktree.
+    resolver -> coordinator.Resolved {
+      in batchId;
+      in projectId;
+      in targetBranch;
+      in baseSha;
+      in conflictTask;
+      in conflictFiles;
+      in conflictWorkspace;
+      in conflictReason;
+      out resolutionSummary;
+    }
+
+    /// Coordinator seals the resolved commit and runs the project's check before review.
+    coordinator -> reviewer.SealedResolution {
+      in batchId;
+      in projectId;
+      in targetBranch;
+      in baseSha;
+      in conflictTask;
+      in conflictFiles;
+      in conflictReason;
+      in resolutionSummary;
+      out resolvedCommit;
+      out resolvedCheck;
+    }
+
+    /// Reviewer approves the exact sealed resolution commit for landing.
+    reviewer -> coordinator.ApproveResolution {
+      in batchId;
+      in conflictTask;
+      in resolutionSummary;
+      in resolvedCommit;
+      in resolvedCheck;
+      out takenCommit;
+      nil dropReason;
+    }
+
+    /// Reviewer rejects the conflict resolution.
+    reviewer -> coordinator.RejectResolution {
+      in batchId;
+      in conflictTask;
+      in resolutionSummary;
+      in resolvedCommit;
+      in resolvedCheck;
+      out dropReason;
+      nil takenCommit;
+    }
+
+    /// Approved resolution landed on targetBranch.
+    coordinator -> lead.LandedResolved {
+      in batchId;
+      in projectId;
+      in targetBranch;
+      in conflictTask;
+      in takenCommit;
+      in resolvedCheck;
+      out mergeSha;
+      out outcome;
+      nil landError;
+    }
+
+    /// Approved resolution could not fast-forward targetBranch (e.g., branch moved during review).
+    coordinator -> lead.LandFailed {
+      in batchId;
+      in projectId;
+      in targetBranch;
+      in conflictTask;
+      in takenCommit;
+      out landError;
+      out outcome;
+      nil mergeSha;
+    }
+
+    /// Resolution was rejected by the reviewer; integration worktree cleaned up.
+    coordinator -> lead.Rejected {
+      in batchId;
+      in projectId;
+      in targetBranch;
+      in conflictTask;
+      in dropReason;
+      out outcome;
+    }
+  }
+}

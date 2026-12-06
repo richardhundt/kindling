@@ -516,6 +516,111 @@ def pr(
     typer.echo(f"{action} PR #{res['pr_number']}: {res['pr_url']}")
 
 
+@app.command("queue")
+def queue_status(
+    project: Annotated[str | None, typer.Option("--project", "-p", help="Filter merge queue by project id.")] = None,
+    api: ApiOpt = DEFAULT_API,
+    principal: Annotated[str, typer.Option("--as", envvar="KINDLING_AS")] = "olga",
+    role: Annotated[str | None, typer.Option("--role")] = "Work/lead",
+    key: KeyOpt = None,
+    as_json: JsonOpt = False,
+) -> None:
+    """Show the batched merge train queue and integration batches."""
+    params = {"project": project} if project else None
+    with _connect(api, principal, role, key) as client:
+        snap = client.get("/integrate/queue", params=params)
+    if as_json:
+        typer.echo(json.dumps(snap, indent=2))
+        return
+    items = [it for plist in snap.get("projects", {}).values() for it in plist]
+    batches = snap.get("batches", [])
+    if not items and not batches:
+        typer.echo("Merge queue is empty.")
+        return
+    if items:
+        typer.echo("Queued / tracked tasks:")
+        _print_table(
+            ["PROJECT", "TASK", "STATUS", "BATCH", "COMMIT", "MERGE", "FILES"],
+            [
+                [
+                    it["project"],
+                    it["task_id"],
+                    it["status"],
+                    it.get("batch_id") or "-",
+                    (it.get("commit") or "")[:10],
+                    (it.get("merge_sha") or "-")[:10],
+                    ",".join(it.get("touched_files", [])[:3]) or "-",
+                ]
+                for it in items
+            ],
+        )
+    if batches:
+        if items:
+            typer.echo("")
+        typer.echo("Integration batches:")
+        _print_table(
+            ["BATCH", "PROJECT", "STATUS", "TASKS", "CHECK", "MERGE / DETAIL"],
+            [
+                [
+                    b["batch_id"],
+                    b["project"],
+                    b["status"],
+                    ",".join(b.get("task_ids", [])),
+                    b.get("resolved_check") or b.get("check") or "-",
+                    (b.get("merge_sha") or "")[:10]
+                    or (f"conflict:{b['conflict_task']}" if b.get("conflict_task") else b.get("reason") or "-"),
+                ]
+                for b in batches
+            ],
+        )
+
+
+@app.command("enqueue")
+def queue_enqueue(
+    project: Annotated[str, typer.Argument(help="Project id.")],
+    task_id: Annotated[str, typer.Argument(help="Task id whose branch/commit to enqueue.")],
+    commit: Annotated[str | None, typer.Option("--commit", "-c", help="Explicit commit SHA (defaults to branch HEAD).")] = None,
+    no_flush: Annotated[bool, typer.Option("--no-flush", help="Queue without immediately starting a batch.")] = False,
+    api: ApiOpt = DEFAULT_API,
+    principal: Annotated[str, typer.Option("--as", envvar="KINDLING_AS")] = "olga",
+    role: Annotated[str | None, typer.Option("--role")] = "Work/lead",
+    key: KeyOpt = None,
+    as_json: JsonOpt = False,
+) -> None:
+    """Add a task branch or commit to a project's merge train."""
+    body: dict[str, Any] = {"project": project, "task_id": task_id, "flush": not no_flush}
+    if commit is not None:
+        body["commit"] = commit
+    with _connect(api, principal, role, key) as client:
+        res = client.post("/integrate/enqueue", json_body=body)
+    if as_json:
+        typer.echo(json.dumps(res, indent=2))
+        return
+    it = res["item"]
+    batch = res.get("batch_id")
+    typer.echo(f"Enqueued {it['task_id']} ({it['commit'][:10]}) on {it['project']}" + (f" -> started batch {batch}" if batch else ""))
+
+
+@app.command("flush")
+def queue_flush(
+    project: Annotated[str | None, typer.Option("--project", "-p", help="Flush one project (defaults to all).")] = None,
+    api: ApiOpt = DEFAULT_API,
+    principal: Annotated[str, typer.Option("--as", envvar="KINDLING_AS")] = "olga",
+    role: Annotated[str | None, typer.Option("--role")] = "Work/lead",
+    key: KeyOpt = None,
+    as_json: JsonOpt = False,
+) -> None:
+    """Start the next merge batch for queued tasks."""
+    body = {"project": project} if project is not None else {}
+    with _connect(api, principal, role, key) as client:
+        res = client.post("/integrate/flush", json_body=body)
+    if as_json:
+        typer.echo(json.dumps(res, indent=2))
+        return
+    started = res.get("started", [])
+    typer.echo(f"Started batches: {', '.join(started)}" if started else "No queued tasks to flush.")
+
+
 def main() -> None:
     app()
 

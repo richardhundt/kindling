@@ -217,10 +217,11 @@ def sent(entries: list[Json]) -> list[str]:
 
 @asynccontextmanager
 async def signed_in(deployment: Deployment, name: str, role: str | None = None) -> AsyncIterator[Person]:
-    """A session of *name*, in *role*: the lead has two roles, the one of
-    ``Work`` and the one of ``Plan``, and a session is for one of them
-    (friction 016)."""
-    form = {"username": name, "password": deployment.key(name)} | ({} if role is None else {"scope": role})
+    """A session of *name*, in *role*: multi-role principals (``olga`` and
+    ``rita``) name a role; ``rita`` defaults to ``Work/reviewer`` when
+    omitted by older single-role tests."""
+    effective_role = "Work/reviewer" if role is None and name == "rita" else role
+    form = {"username": name, "password": deployment.key(name)} | ({} if effective_role is None else {"scope": effective_role})
     async with httpx.AsyncClient(base_url=deployment.url, timeout=5.0) as client:
         answer = await client.post("/session", data=form)
         assert answer.status_code == 200, answer.text

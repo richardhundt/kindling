@@ -38,7 +38,7 @@ from tinderbox.mcp import McpConfig, McpTools
 from tinderbox.runtime import Toolsets
 
 from kindling.workshop import COMMIT, Checked, WorkshopInfo
-from kindling.workspace import Directory, Git, Workspace, WorkspaceError, parse_pass_id
+from kindling.workspace import Directory, Git, Workspace, WorkspaceError, batch_workspace_id, parse_pass_id
 
 VARIABLE = "KINDLING_WORKSPACES"
 DIFF_CAP = 16_000
@@ -119,20 +119,30 @@ class Review:
         self.directory = directory
 
     def workspace(self, ctx: McpContext) -> Workspace:
-        """The workspace of the task whose ``Work`` pass turn makes the call."""
+        """The workspace of the task (``Work``) or batch (``Integrate``) whose turn makes the call."""
         meta = ctx.request_context.meta if ctx.request_context is not None else None
         turn: dict[str, Any] = dict((meta or {}).get("tinderbox") or {})
-        given = (turn.get("keys") or {}).get("passId")
-        if turn.get("protocol") != "Work" or not isinstance(given, str):
-            raise NotATurnOfWork(f"this call is not made in a turn of a task of Work: its _meta says {turn or 'nothing'}")
-        try:
-            task, _ = parse_pass_id(given)
-            found = self.directory.get(task)
-        except WorkspaceError as error:
-            raise Refused(str(error)) from None
-        if found is None:
-            raise NoWorkspaceYet(f"the task {task} has no workspace yet")
-        return found
+        protocol = turn.get("protocol")
+        keys = turn.get("keys") or {}
+        if protocol == "Work" and isinstance(keys.get("passId"), str):
+            try:
+                task, _ = parse_pass_id(keys["passId"])
+                found = self.directory.get(task)
+            except WorkspaceError as error:
+                raise Refused(str(error)) from None
+            if found is None:
+                raise NoWorkspaceYet(f"the task {task} has no workspace yet")
+            return found
+        if protocol == "Integrate" and isinstance(keys.get("batchId"), str):
+            try:
+                key = batch_workspace_id(keys["batchId"])
+                found = self.directory.get(key)
+            except WorkspaceError as error:
+                raise Refused(str(error)) from None
+            if found is None:
+                raise NoWorkspaceYet(f"the integration batch {keys['batchId']} has no workspace yet")
+            return found
+        raise NotATurnOfWork(f"this call is not made in a turn of Work or Integrate: its _meta says {turn or 'nothing'}")
 
     def commit(self, workspace: Workspace, given: str) -> str:
         """Validate that *given* is a hex SHA on *workspace*'s branch and
