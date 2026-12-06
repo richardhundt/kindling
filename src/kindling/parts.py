@@ -190,7 +190,7 @@ class Parts(Plugin[PluginConfig]):
         async def allowed(caller: Caller) -> None:
             """The caller's role holds ``kindling.parts:read``; otherwise
             the gate's ``PermissionDeniedError``, which is 403."""
-            (await gate.effective_scopes(caller.role)).require("read", NOUN)
+            (await gate.effective_scopes_for(caller.roles)).require("read", NOUN)
 
         allowed_only = [Depends(allowed)]
 

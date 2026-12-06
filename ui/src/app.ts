@@ -29,6 +29,7 @@ import "./patch";
 import "./plans";
 import "./trajectory";
 
+const ALL_ROLES = "*";
 const LEAD = "Work/lead";
 const TRIAGE_LEAD = "Triage/lead";
 const INTEGRATE_LEAD = "Integrate/lead";
@@ -85,7 +86,7 @@ export class KindlingApp extends LitElement {
   @state() read = new Map<string, Section[]>();
   @state() drawer: DetailDrawer = null;
   @state() turns: Turn[] = [];
-  @state() opening: Template | null = null;
+  @state() openings: Record<string, Template | null> = {};
   @state() parked: Parked[] = [];
   @state() consumers: Consumer[] = [];
   @state() errorBanner = "";
@@ -124,6 +125,15 @@ export class KindlingApp extends LitElement {
     this.live?.stop();
     if (this.noticeTimer !== undefined) window.clearTimeout(this.noticeTimer);
     super.disconnectedCallback();
+  }
+
+  private hasRole(role: string): boolean {
+    if (this.me === null) return false;
+    return this.me.role === role || (this.me.role === ALL_ROLES && this.me.roles.includes(role));
+  }
+
+  private openingOf(role: string): Template | null {
+    return this.openings[role] ?? null;
   }
 
   private flashNotice(message: string): void {
@@ -216,22 +226,25 @@ export class KindlingApp extends LitElement {
     this.queue = await api.integrateQueue(this.project || undefined).catch(() => null);
 
     try {
-      if (role === LEAD || role === REVIEWER || role === PLAN_LEAD || role === TRIAGE_LEAD || role === INTEGRATE_LEAD || role === INTEGRATE_REVIEWER) {
+      if ([LEAD, REVIEWER, PLAN_LEAD, TRIAGE_LEAD, INTEGRATE_LEAD, INTEGRATE_REVIEWER].some((r) => this.hasRole(r))) {
         this.turns = await api.turns();
       } else {
         this.turns = [];
       }
-      if (role === LEAD || role === PLAN_LEAD || role === TRIAGE_LEAD || role === INTEGRATE_LEAD) {
-        this.opening = (await api.opening()).templates[0] ?? null;
-      } else {
-        this.opening = null;
+      const nextOpenings: Record<string, Template | null> = {};
+      for (const openRole of [LEAD, PLAN_LEAD, TRIAGE_LEAD]) {
+        if (this.hasRole(openRole)) {
+          const got = await api.opening(role === ALL_ROLES ? openRole : undefined).catch(() => null);
+          nextOpenings[openRole] = got?.templates[0] ?? null;
+        }
       }
-      if (role === OPERATOR || role === LEAD || role === TRIAGE_LEAD || role === INTEGRATE_LEAD) {
+      this.openings = nextOpenings;
+      if ([OPERATOR, LEAD, TRIAGE_LEAD, INTEGRATE_LEAD].some((r) => this.hasRole(r))) {
         this.parked = await api.parked().catch(() => []);
       } else {
         this.parked = [];
       }
-      if (role === OPERATOR) {
+      if (this.hasRole(OPERATOR)) {
         this.consumers = await api.consumers().catch(() => []);
       } else {
         this.consumers = [];
@@ -241,7 +254,7 @@ export class KindlingApp extends LitElement {
       if (!routeGone(error)) throw error;
       this.runtimeAway = true;
       this.turns = [];
-      this.opening = null;
+      this.openings = {};
     }
   }
 
@@ -296,7 +309,7 @@ export class KindlingApp extends LitElement {
       return;
     }
     this.turns = [];
-    this.opening = null;
+    this.openings = {};
     this.parked = [];
     this.consumers = [];
     await this.signedIn();
@@ -341,13 +354,20 @@ export class KindlingApp extends LitElement {
       this.showNewTask = false;
       this.drawer = { kind: "task", id };
       if (submitTriage && this.me?.roles.includes(TRIAGE_LEAD)) {
-        const previous = this.me.role;
-        if (previous !== TRIAGE_LEAD) this.me = await api.switchRole(TRIAGE_LEAD);
-        const opening = (await api.opening()).templates[0];
-        if (opening) {
-          await api.send(opening, { taskId: id, projectId: targetProject, title, brief, submittedBy: this.me?.principal ?? "" });
+        if (this.hasRole(TRIAGE_LEAD)) {
+          const opening = this.openingOf(TRIAGE_LEAD) ?? (await api.opening(this.me.role === ALL_ROLES ? TRIAGE_LEAD : undefined)).templates[0];
+          if (opening) {
+            await api.send(opening, { taskId: id, projectId: targetProject, title, brief, submittedBy: this.me?.principal ?? "" });
+          }
+        } else {
+          const previous = this.me.role;
+          this.me = await api.switchRole(TRIAGE_LEAD);
+          const opening = (await api.opening()).templates[0];
+          if (opening) {
+            await api.send(opening, { taskId: id, projectId: targetProject, title, brief, submittedBy: this.me?.principal ?? "" });
+          }
+          this.me = await api.switchRole(previous);
         }
-        if (previous !== TRIAGE_LEAD) this.me = await api.switchRole(previous);
       }
     }, `Created task ${id}${submitTriage ? " and submitted to Triage" : ""}.`);
   }
@@ -360,8 +380,8 @@ export class KindlingApp extends LitElement {
   }
 
   private assign(task: Task): Promise<void> {
-    const opening = this.opening;
-    if (opening === null || this.me?.role !== LEAD) return Promise.resolve();
+    const opening = this.openingOf(LEAD);
+    if (opening === null || !this.hasRole(LEAD)) return Promise.resolve();
     return this.act(
       () =>
         api.send(opening, {
@@ -380,8 +400,8 @@ export class KindlingApp extends LitElement {
   }
 
   private submitToTriage(task: Task): Promise<void> {
-    if (this.me?.role !== TRIAGE_LEAD || this.opening === null) return Promise.resolve();
-    const opening = this.opening;
+    const opening = this.openingOf(TRIAGE_LEAD);
+    if (!this.hasRole(TRIAGE_LEAD) || opening === null) return Promise.resolve();
     return this.act(
       () =>
         api.send(opening, {
@@ -478,7 +498,7 @@ export class KindlingApp extends LitElement {
       Object.values(this.queue?.projects ?? {}).flat().filter((it) => it.status === "queued").length;
     const unhealthyModels = this.models.filter((m) => m.status === "down" || m.status === "degraded").length;
     const opsIssues = this.parked.length;
-    const canProbe = this.me.role === LEAD || this.me.role === OPERATOR;
+    const canProbe = this.hasRole(LEAD) || this.hasRole(OPERATOR);
 
     return html`
       <wa-page class="factory-shell" mobile-breakpoint="920">
@@ -538,18 +558,18 @@ export class KindlingApp extends LitElement {
           <div class="wa-cluster wa-gap-s wa-align-items-center">
             <span class="muted"><strong>${this.me.principal}</strong></span>
             ${this.me.roles.length > 1
-              ? html`<div class="wa-cluster wa-gap-2xs">
-                  ${this.me.roles.map(
-                    (role) => html`<wa-button
-                      size="small"
-                      variant=${role === this.me?.role ? "brand" : "neutral"}
-                      appearance=${role === this.me?.role ? "filled" : "outlined"}
-                      ?disabled=${role === this.me?.role}
-                      @click=${() => this.switchRole(role)}
-                      >${role}</wa-button
-                    >`,
-                  )}
-                </div>`
+              ? html`<wa-select
+                  size="small"
+                  aria-label="Active role"
+                  .value=${this.me.role}
+                  @change=${(event: Event) => {
+                    const next = valueOf(event);
+                    if (next && next !== this.me?.role) void this.switchRole(next);
+                  }}
+                >
+                  <wa-option value=${ALL_ROLES}>All my roles (*)</wa-option>
+                  ${this.me.roles.map((role) => html`<wa-option value=${role}>${role}</wa-option>`)}
+                </wa-select>`
               : html`<wa-tag size="small" variant="neutral">${this.me.role}</wa-tag>`}
             <wa-button size="small" appearance="outlined" @click=${() => this.signOut()}>Sign out</wa-button>
           </div>
@@ -664,10 +684,11 @@ export class KindlingApp extends LitElement {
               <span class="brand-name">kindling</span>
               <span class="brand-eyebrow">factory</span>
             </div>
-            <p class="muted">Sign in with a principal name and key file from <span class="mono">.data/keys/</span>.</p>
-            <wa-input name="name" label="Principal" required autocomplete="username" placeholder="olga"></wa-input>
-            <wa-input name="key" label="Key" type="password" password-toggle required autocomplete="current-password"></wa-input>
-            <wa-select name="role" label="Role" value="" hint="Leave blank for single-role principals; multi-role leads can switch roles after signing in.">
+            <p class="muted">Sign in with your principal name and password or key.</p>
+            <wa-input name="name" label="Principal" required autocomplete="username" placeholder="richard"></wa-input>
+            <wa-input name="key" label="Password / key" type="password" password-toggle required autocomplete="current-password"></wa-input>
+            <wa-select name="role" label="Role" value=${ALL_ROLES} hint="Use 'All my roles (*)' to act across every role bound to you without switching, or pick one role.">
+              <wa-option value=${ALL_ROLES}>All my roles (*)</wa-option>
               <wa-option value="">Default (single role)</wa-option>
               ${SIGNIN_ROLES.map((role) => html`<wa-option value=${role}>${role}</wa-option>`)}
             </wa-select>
@@ -705,7 +726,7 @@ export class KindlingApp extends LitElement {
           </div>
         </div>
         <div class="wa-cluster wa-gap-xs">
-          ${this.me?.role === LEAD && this.projects.length > 0
+          ${this.hasRole(LEAD) && this.projects.length > 0
             ? html`<wa-button size="small" variant="brand" @click=${() => (this.showNewTask = !this.showNewTask)}>
                 <wa-icon slot="start" name="plus"></wa-icon>
                 New task
@@ -914,13 +935,13 @@ export class KindlingApp extends LitElement {
   }
 
   private renderTaskActions(board: Board, task: Task): TemplateResult {
-    const role = this.me?.role;
     const state = board.state(task, this.story);
+    const sections: TemplateResult[] = [];
 
-    // Triage/lead escalation decision
+    // 1. Triage escalation decision
     if (state === "escalated") {
-      if (role === TRIAGE_LEAD) {
-        return html`
+      if (this.hasRole(TRIAGE_LEAD)) {
+        sections.push(html`
           <div class="wa-stack wa-gap-xs">
             <wa-input
               size="small"
@@ -935,115 +956,115 @@ export class KindlingApp extends LitElement {
               <wa-button size="small" variant="danger" appearance="outlined" @click=${() => this.decideTriage(task, "dropped")}>Drop</wa-button>
             </div>
           </div>
-        `;
+        `);
+      } else if (this.me?.roles.includes(TRIAGE_LEAD)) {
+        sections.push(html`<wa-button size="small" variant="warning" @click=${() => this.switchRole(TRIAGE_LEAD)}>Switch to Triage/lead to decide</wa-button>`);
       }
-      if (this.me?.roles.includes(TRIAGE_LEAD)) {
-        return html`<wa-button size="small" variant="warning" @click=${() => this.switchRole(TRIAGE_LEAD)}>Switch to Triage/lead to decide</wa-button>`;
-      }
-      return html`<span class="muted">Waiting for Triage/lead decision.</span>`;
     }
 
-    // Work/lead actions
-    if (role === LEAD) {
-      const others = board.tasks.filter((other) => other.id !== task.id && !task.after.includes(other.id));
-      const hasForge = this.forgeProjects.some((fp) => fp.project === task.project);
-      return html`
-        <div class="wa-stack wa-gap-s">
-          <div class="wa-cluster wa-gap-xs">
-            ${state === "ready" && this.opening !== null
-              ? html`<wa-button size="small" variant="brand" @click=${() => this.assign(task)}>
-                  <wa-icon slot="start" name="play"></wa-icon>
-                  Assign pass 1
-                </wa-button>`
-              : nothing}
-            ${!task.triageBand && this.me?.roles.includes(TRIAGE_LEAD)
-              ? html`<wa-button size="small" appearance="outlined" @click=${() => this.switchRole(TRIAGE_LEAD)}>Switch to Triage/lead</wa-button>`
-              : nothing}
-            ${hasForge && (state === "done" || state === "in review")
-              ? html`<wa-button size="small" appearance="outlined" @click=${() => this.publishPr(task)}>
-                  <wa-icon slot="start" name="code-pull-request"></wa-icon>
-                  ${task.prNumber ? `Sync PR #${task.prNumber}` : "Open Forgejo PR"}
-                </wa-button>`
-              : nothing}
-            ${task.commit && state !== "done"
-              ? html`<wa-button size="small" appearance="outlined" @click=${() => this.enqueueTask(task)}>
-                  <wa-icon slot="start" name="layer-group"></wa-icon>
-                  Enqueue merge
-                </wa-button>`
-              : nothing}
-          </div>
-          ${others.length > 0 && (state === "ready" || state === "blocked")
-            ? html`<div class="wa-cluster wa-gap-xs wa-align-items-end">
-                <wa-select
-                  size="small"
-                  label="Add dependency"
-                  .value=${this.draft.after}
-                  @change=${(e: Event) => (this.draft = { ...this.draft, after: valueOf(e) })}
-                >
-                  ${others.map((other) => html`<wa-option value=${other.id}>${other.id} — ${other.title}</wa-option>`)}
-                </wa-select>
-                <wa-button size="small" appearance="outlined" ?disabled=${this.draft.after === ""} @click=${() => this.dependOn(task, this.draft.after)}>Link</wa-button>
-              </div>`
-            : nothing}
-          ${state !== "ready" && state !== "blocked" && !(hasForge && (state === "done" || state === "in review"))
-            ? html`<span class="muted">No lead actions available in state "${state}".</span>`
-            : nothing}
-        </div>
-      `;
-    }
-
-    // Triage/lead submit untriaged task
-    if (role === TRIAGE_LEAD) {
-      if (!task.triageBand && this.opening !== null) {
-        return html`<wa-button size="small" variant="brand" @click=${() => this.submitToTriage(task)}>Submit to Triage</wa-button>`;
-      }
-      return html`<span class="muted">Already triaged (${task.triageBand ?? "pending"}).</span>`;
-    }
-
-    // Operator parked turn release
-    if (role === OPERATOR) {
+    // 2. Operator parked turn release
+    if (this.hasRole(OPERATOR)) {
       const parked = this.parked.find((turn) => parsePassId(turn.keys.passId)?.task === task.id || turn.keys.taskId === task.id);
       if (parked !== undefined) {
-        return html`<wa-button size="small" variant="warning" @click=${() => this.release(parked)}>Release parked turn</wa-button>`;
+        sections.push(html`<wa-button size="small" variant="warning" @click=${() => this.release(parked)}>Release parked turn</wa-button>`);
       }
-      return html`<span class="muted">No parked turns for this task.</span>`;
     }
 
-    // Reviewer Take / Return / Drop
-    if (role === REVIEWER) {
-      const turn = this.turns.find((one) => parsePassId(one.keys.passId)?.task === task.id);
-      if (turn === undefined) return html`<span class="muted">Not currently awaiting review.</span>`;
-      const take = turn.templates.find((t) => t.message === "Take");
-      const ret = turn.templates.find((t) => t.message === "Return");
-      const drop = turn.templates.find((t) => t.message === "Drop");
-      return html`
-        <div class="wa-stack wa-gap-s">
-          ${take
-            ? html`<wa-button size="small" variant="success" @click=${() => this.review(take)}>
-                <wa-icon slot="start" name="check"></wa-icon>
-                Approve &amp; merge (${String(take.in.commit).slice(0, 10)})
-              </wa-button>`
-            : nothing}
-          ${ret || drop
-            ? html`
-                <wa-textarea
-                  size="small"
-                  rows="2"
-                  label="Feedback or drop reason"
-                  .value=${this.draft.fix}
-                  @input=${(e: Event) => (this.draft = { ...this.draft, fix: valueOf(e) })}
-                ></wa-textarea>
-                <div class="wa-cluster wa-gap-xs">
-                  ${ret ? html`<wa-button size="small" appearance="outlined" ?disabled=${this.draft.fix.trim() === ""} @click=${() => this.review(ret)}>Return for fixes</wa-button>` : nothing}
-                  ${drop ? html`<wa-button size="small" variant="danger" appearance="outlined" ?disabled=${this.draft.fix.trim() === ""} @click=${() => this.review(drop)}>Drop task</wa-button>` : nothing}
-                </div>
-              `
-            : nothing}
-        </div>
-      `;
+    // 3. Reviewer Take / Return / Drop
+    if (this.hasRole(REVIEWER)) {
+      const turn = this.turns.find((one) => one.role === REVIEWER && parsePassId(one.keys.passId)?.task === task.id);
+      if (turn !== undefined) {
+        const take = turn.templates.find((t) => t.message === "Take");
+        const ret = turn.templates.find((t) => t.message === "Return");
+        const drop = turn.templates.find((t) => t.message === "Drop");
+        sections.push(html`
+          <div class="wa-stack wa-gap-s">
+            ${take
+              ? html`<wa-button size="small" variant="success" @click=${() => this.review(take)}>
+                  <wa-icon slot="start" name="check"></wa-icon>
+                  Approve &amp; merge (${String(take.in.commit).slice(0, 10)})
+                </wa-button>`
+              : nothing}
+            ${ret || drop
+              ? html`
+                  <wa-textarea
+                    size="small"
+                    rows="2"
+                    label="Feedback or drop reason"
+                    .value=${this.draft.fix}
+                    @input=${(e: Event) => (this.draft = { ...this.draft, fix: valueOf(e) })}
+                  ></wa-textarea>
+                  <div class="wa-cluster wa-gap-xs">
+                    ${ret ? html`<wa-button size="small" appearance="outlined" ?disabled=${this.draft.fix.trim() === ""} @click=${() => this.review(ret)}>Return for fixes</wa-button>` : nothing}
+                    ${drop ? html`<wa-button size="small" variant="danger" appearance="outlined" ?disabled=${this.draft.fix.trim() === ""} @click=${() => this.review(drop)}>Drop task</wa-button>` : nothing}
+                  </div>
+                `
+              : nothing}
+          </div>
+        `);
+      }
     }
 
-    return html`<span class="muted">No actions available for ${role}.</span>`;
+    // 4. Work/lead & Triage/lead actions
+    if (this.hasRole(LEAD) || this.hasRole(TRIAGE_LEAD)) {
+      const others = board.tasks.filter((other) => other.id !== task.id && !task.after.includes(other.id));
+      const hasForge = this.forgeProjects.some((fp) => fp.project === task.project);
+      const canAssign = this.hasRole(LEAD) && state === "ready" && this.openingOf(LEAD) !== null;
+      const canSubmitTriage = this.hasRole(TRIAGE_LEAD) && !task.triageBand && this.openingOf(TRIAGE_LEAD) !== null;
+      const canPr = this.hasRole(LEAD) && hasForge && (state === "done" || state === "in review");
+      const canEnqueue = this.hasRole(LEAD) && Boolean(task.commit) && state !== "done";
+      const canDep = this.hasRole(LEAD) && others.length > 0 && (state === "ready" || state === "blocked");
+
+      if (canAssign || canSubmitTriage || canPr || canEnqueue || canDep) {
+        sections.push(html`
+          <div class="wa-stack wa-gap-s">
+            ${canAssign || canSubmitTriage || canPr || canEnqueue
+              ? html`<div class="wa-cluster wa-gap-xs">
+                  ${canAssign
+                    ? html`<wa-button size="small" variant="brand" @click=${() => this.assign(task)}>
+                        <wa-icon slot="start" name="play"></wa-icon>
+                        Assign pass 1
+                      </wa-button>`
+                    : nothing}
+                  ${canSubmitTriage
+                    ? html`<wa-button size="small" appearance="outlined" @click=${() => this.submitToTriage(task)}>Submit to Triage</wa-button>`
+                    : nothing}
+                  ${canPr
+                    ? html`<wa-button size="small" appearance="outlined" @click=${() => this.publishPr(task)}>
+                        <wa-icon slot="start" name="code-pull-request"></wa-icon>
+                        ${task.prNumber ? `Sync PR #${task.prNumber}` : "Open Forgejo PR"}
+                      </wa-button>`
+                    : nothing}
+                  ${canEnqueue
+                    ? html`<wa-button size="small" appearance="outlined" @click=${() => this.enqueueTask(task)}>
+                        <wa-icon slot="start" name="layer-group"></wa-icon>
+                        Enqueue merge
+                      </wa-button>`
+                    : nothing}
+                </div>`
+              : nothing}
+            ${canDep
+              ? html`<div class="wa-cluster wa-gap-xs wa-align-items-end">
+                  <wa-select
+                    size="small"
+                    label="Add dependency"
+                    .value=${this.draft.after}
+                    @change=${(e: Event) => (this.draft = { ...this.draft, after: valueOf(e) })}
+                  >
+                    ${others.map((other) => html`<wa-option value=${other.id}>${other.id} — ${other.title}</wa-option>`)}
+                  </wa-select>
+                  <wa-button size="small" appearance="outlined" ?disabled=${this.draft.after === ""} @click=${() => this.dependOn(task, this.draft.after)}>Link</wa-button>
+                </div>`
+              : nothing}
+          </div>
+        `);
+      }
+    }
+
+    if (sections.length === 0) {
+      return html`<span class="muted">No actions available in state "${state}".</span>`;
+    }
+    return html`<div class="wa-stack wa-gap-s">${sections}</div>`;
   }
 
   // -- Triage view --------------------------------------------------------------------
@@ -1059,7 +1080,7 @@ export class KindlingApp extends LitElement {
           <h1 class="page-title">Triage</h1>
           <p class="page-subtitle">Decision-model classification and in-band policy banding. Escalated items wait for lead approval before entering Work.</p>
         </div>
-        ${this.me?.role !== TRIAGE_LEAD && this.me?.roles.includes(TRIAGE_LEAD)
+        ${!this.hasRole(TRIAGE_LEAD) && this.me?.roles.includes(TRIAGE_LEAD)
           ? html`<wa-button size="small" variant="brand" @click=${() => this.switchRole(TRIAGE_LEAD)}>Switch to Triage/lead</wa-button>`
           : nothing}
       </div>
@@ -1081,7 +1102,7 @@ export class KindlingApp extends LitElement {
                     </div>
                   </div>
                   <p class="muted">${task.triageReason}</p>
-                  ${this.me?.role === TRIAGE_LEAD
+                  ${this.hasRole(TRIAGE_LEAD)
                     ? html`<div class="wa-cluster wa-gap-xs wa-align-items-end">
                         <wa-input
                           size="small"
@@ -1163,8 +1184,8 @@ export class KindlingApp extends LitElement {
         .story=${this.story}
         .heard=${this.heard}
         .makeup=${this.makeup}
-        .turns=${this.me?.role === PLAN_LEAD ? this.turns : []}
-        .opening=${this.me?.role === PLAN_LEAD ? this.opening : null}
+        .turns=${this.hasRole(PLAN_LEAD) ? this.turns.filter((t) => t.role === PLAN_LEAD) : []}
+        .opening=${this.hasRole(PLAN_LEAD) ? this.openingOf(PLAN_LEAD) : null}
       ></kindling-plans>
     `;
   }
@@ -1173,7 +1194,7 @@ export class KindlingApp extends LitElement {
 
   private renderProjectsView(): TemplateResult {
     const forgeById = new Map(this.forgeProjects.map((fp) => [fp.project, fp]));
-    const canSync = this.me?.role === LEAD || this.me?.role === OPERATOR;
+    const canSync = this.hasRole(LEAD) || this.hasRole(OPERATOR);
 
     return html`
       <div class="wa-split wa-align-items-end">
@@ -1188,7 +1209,7 @@ export class KindlingApp extends LitElement {
                 ${this.syncing ? "Syncing…" : "Sync Forgejo"}
               </wa-button>`
             : nothing}
-          ${this.me?.role === LEAD
+          ${this.hasRole(LEAD)
             ? html`<wa-button size="small" appearance="outlined" @click=${() => (this.showNewProject = !this.showNewProject)}>
                 <wa-icon slot="start" name="plus"></wa-icon>
                 Add project
@@ -1271,7 +1292,7 @@ export class KindlingApp extends LitElement {
   // -- Models view --------------------------------------------------------------------
 
   private renderModelsView(): TemplateResult {
-    const canProbe = this.me?.role === LEAD || this.me?.role === OPERATOR;
+    const canProbe = this.hasRole(LEAD) || this.hasRole(OPERATOR);
     return html`
       <div class="wa-split wa-align-items-end">
         <div class="wa-stack wa-gap-2xs">
@@ -1399,8 +1420,8 @@ export class KindlingApp extends LitElement {
   }
 
   private renderQueueView(): TemplateResult {
-    const canWrite = this.me?.role === LEAD || this.me?.role === INTEGRATE_LEAD || this.me?.role === OPERATOR;
-    const isIntegrateReviewer = this.me?.role === INTEGRATE_REVIEWER;
+    const canWrite = this.hasRole(LEAD) || this.hasRole(INTEGRATE_LEAD) || this.hasRole(OPERATOR);
+    const isIntegrateReviewer = this.hasRole(INTEGRATE_REVIEWER);
     const items = Object.values(this.queue?.projects ?? {}).flat();
     const batches = [...(this.queue?.batches ?? [])].reverse();
     const badgeOf = (status: string): string => {
@@ -1517,7 +1538,7 @@ export class KindlingApp extends LitElement {
   }
 
   private renderBatchInspectorBody(b: BatchSummary): TemplateResult {
-    const isIntegrateReviewer = this.me?.role === INTEGRATE_REVIEWER;
+    const isIntegrateReviewer = this.hasRole(INTEGRATE_REVIEWER);
     const checkVal = b.resolved_check ?? b.check;
     const badgeOf = (status: string): string => {
       if (status === "landed") return "success";
@@ -1614,7 +1635,7 @@ export class KindlingApp extends LitElement {
   // -- Operations view ----------------------------------------------------------------
 
   private renderOperationsView(): TemplateResult {
-    const isOp = this.me?.role === OPERATOR;
+    const isOp = this.hasRole(OPERATOR);
     return html`
       <div class="wa-stack wa-gap-2xs">
         <h1 class="page-title">Operations</h1>

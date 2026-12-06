@@ -721,7 +721,7 @@ class Workshop(RoleActor[WorkshopConfig]):
             For a role of Work whose record has the task: the lead, the
             worker once the workspace is ready, and the reviewer once a
             patch was sealed."""
-            if not self.has_task(runtime, work, caller.role, task):
+            if not any(self.has_task(runtime, work, role_name, task) for role_name in caller.roles):
                 raise NotOfTheTask(f"{caller.role} has no record of the task {task} of {work}")
             return await asyncio.to_thread(self.patch, directory, task, commit)
 
@@ -733,7 +733,7 @@ class Workshop(RoleActor[WorkshopConfig]):
         ) -> Checked:
             """The project's check of a sealed commit of a task: its command,
             its result and its output.  For the roles that read the patch."""
-            if not self.has_task(runtime, work, caller.role, task):
+            if not any(self.has_task(runtime, work, role_name, task) for role_name in caller.roles):
                 raise NotOfTheTask(f"{caller.role} has no record of the task {task} of {work}")
             return await asyncio.to_thread(self.check, directory, task, commit)
 

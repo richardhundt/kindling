@@ -1179,10 +1179,10 @@ class Integrator(RoleActor[IntegratorConfig]):
         router = APIRouter(tags=["integrate"])
 
         async def can_read(caller: Caller) -> None:
-            (await gate.effective_scopes(caller.role)).require("read", NOUN)
+            (await gate.effective_scopes_for(caller.roles)).require("read", NOUN)
 
         async def can_write(caller: Caller) -> None:
-            (await gate.effective_scopes(caller.role)).require("write", NOUN)
+            (await gate.effective_scopes_for(caller.roles)).require("write", NOUN)
 
         @router.get("/integrate/queue", dependencies=[Depends(can_read)])
         async def get_queue(project: str | None = Query(default=None)) -> QueueSnapshot:

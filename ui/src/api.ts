@@ -270,8 +270,8 @@ export const api = {
   links: (parameters: Record<string, string>) => call<Link[]>("GET", "/links" + query(parameters)),
   link: (link: Link) => call<void>("PUT", "/links", link),
 
-  turns: () => call<Turn[]>("GET", "/turns" + query({ limit: "100" })),
-  opening: () => call<Turn>("GET", "/opening"),
+  turns: (role?: string) => call<Turn[]>("GET", "/turns" + query({ limit: "100", ...(role ? { role } : {}) })),
+  opening: (role?: string) => call<Turn>("GET", "/opening" + (role ? query({ role }) : "")),
   send: (template: Template, values: Json) => call<Json>("POST", "/messages", { transaction: fill(template, values) }),
 
   trajectories: (role: string, keys: Json) => call<Run[]>("GET", "/trajectories" + query({ role, keys: JSON.stringify(keys) })),

@@ -34,7 +34,7 @@ export class KindlingPlans extends LitElement {
   }
 
   private get leading(): boolean {
-    return this.me?.role === PLAN_LEAD;
+    return this.me !== null && (this.me.role === PLAN_LEAD || (this.me.role === "*" && this.me.roles.includes(PLAN_LEAD)));
   }
 
   private async act(what: () => Promise<unknown>): Promise<void> {

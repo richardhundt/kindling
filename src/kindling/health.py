@@ -369,10 +369,10 @@ class InferenceHealth(Plugin[HealthConfig]):
         router = APIRouter(tags=["health"])
 
         async def can_read(caller: Caller) -> None:
-            (await gate.effective_scopes(caller.role)).require("read", NOUN)
+            (await gate.effective_scopes_for(caller.roles)).require("read", NOUN)
 
         async def can_write(caller: Caller) -> None:
-            (await gate.effective_scopes(caller.role)).require("write", NOUN)
+            (await gate.effective_scopes_for(caller.roles)).require("write", NOUN)
 
         @router.get("/health/models", dependencies=[Depends(can_read)])
         async def list_health() -> list[EndpointHealth]:
