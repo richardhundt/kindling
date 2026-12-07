@@ -464,7 +464,7 @@ export class KindlingApp extends LitElement {
       const created = report.projects.reduce((acc, r) => acc + r.created.length, 0);
       const skipped = report.projects.reduce((acc, r) => acc + r.skipped.length, 0);
       const drifted = report.projects.reduce((acc, r) => acc + r.drifted.length, 0);
-      this.flashNotice(`Forgejo sync complete: ${created} imported, ${skipped} existing, ${drifted} drifted.`);
+      this.flashNotice(`Forge sync complete: ${created} imported, ${skipped} existing, ${drifted} drifted.`);
       await this.readAll();
     } catch (error) {
       this.fail(error);
@@ -761,7 +761,7 @@ export class KindlingApp extends LitElement {
 
       <div class="data-panel">
         ${tasks.length === 0
-          ? html`<div class="empty-state">No tasks in this view. Create one or sync from Forgejo on the Projects tab.</div>`
+          ? html`<div class="empty-state">No tasks in this view. Create one or sync from a forge on the Projects tab.</div>`
           : html`<table class="data-table">
               <thead>
                 <tr>
@@ -1032,7 +1032,7 @@ export class KindlingApp extends LitElement {
                   ${canPr
                     ? html`<wa-button size="small" appearance="outlined" @click=${() => this.publishPr(task)}>
                         <wa-icon slot="start" name="code-pull-request"></wa-icon>
-                        ${task.prNumber ? `Sync PR #${task.prNumber}` : "Open Forgejo PR"}
+                        ${task.prNumber ? `Sync PR #${task.prNumber}` : "Open PR"}
                       </wa-button>`
                     : nothing}
                   ${canEnqueue
@@ -1200,13 +1200,13 @@ export class KindlingApp extends LitElement {
       <div class="wa-split wa-align-items-end">
         <div class="wa-stack wa-gap-2xs">
           <h1 class="page-title">Projects</h1>
-          <p class="page-subtitle">Repositories the factory works on: knowledge-base metadata, Forgejo sync grants, task counts, and local checkouts.</p>
+          <p class="page-subtitle">Repositories the factory works on: knowledge-base metadata, forge sync grants, task counts, and local checkouts.</p>
         </div>
         <div class="wa-cluster wa-gap-xs">
           ${canSync && this.forgeProjects.length > 0
             ? html`<wa-button size="small" variant="brand" ?disabled=${this.syncing} @click=${() => this.syncForge()}>
                 <wa-icon slot="start" name="rotate"></wa-icon>
-                ${this.syncing ? "Syncing…" : "Sync Forgejo"}
+                ${this.syncing ? "Syncing…" : "Sync forge"}
               </wa-button>`
             : nothing}
           ${this.hasRole(LEAD)
@@ -1264,7 +1264,7 @@ export class KindlingApp extends LitElement {
                           <span class="mono muted">${proj.id}</span>
                         </div>
                       </td>
-                      <td class="mono muted">${repo ? `${repo} @ ${branch ?? "main"}` : "—"}</td>
+                      <td class="mono muted">${repo ? `${fp?.provider ? `${fp.provider}:` : ""}${repo} @ ${branch ?? "main"}` : "—"}</td>
                       <td class="mono muted">${grants.length > 0 ? grants.join(",") : "—"}</td>
                       <td class="mono">${projTasks.length}</td>
                       <td class="mono">${openCount}</td>

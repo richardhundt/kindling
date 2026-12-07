@@ -159,6 +159,8 @@ export interface SyncReport {
 export interface ForgeProjectStatus {
   project: string;
   name: string;
+  provider?: "forgejo" | "github";
+  url?: string;
   repo: string;
   branch: string;
   remote: string;

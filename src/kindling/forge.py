@@ -1,12 +1,14 @@
-"""Forgejo integration for Kindling: project registration, idempotent open-issue
-intake into the knowledge base + ``Triage``, and grant-checked branch push +
-pull-request/comment publishing.
+"""Git forge integration (GitHub and Forgejo) for Kindling: project registration,
+idempotent open-issue intake into the knowledge base + ``Triage``, and
+grant-checked branch push + pull-request/comment/label publishing.
+
+GitHub example::
 
     - id: forge
       name: kindling.forge:ForgeSync
       config:
-        url: https://git.example.org
-        token_env: KINDLING_FORGE_TOKEN
+        provider: github
+        token_env: GITHUB_TOKEN
         projects:
           demo:
             name: Demo
@@ -16,9 +18,27 @@ pull-request/comment publishing.
             auto_triage: true
             pr_on: merged
 
-All Forgejo credentials, network calls, and ``git push`` operations remain on
-the host inside this trusted plugin—worker containers stay ``--network none``
-and reviewer MCP tools stay strictly read-only.
+Forgejo example (and per-project overrides for mixed deployments)::
+
+    - id: forge
+      name: kindling.forge:ForgeSync
+      config:
+        provider: forgejo
+        url: https://git.example.org
+        token_env: KINDLING_FORGE_TOKEN
+        projects:
+          demo:
+            name: Demo
+            repo: owner/demo
+          oss:
+            name: Public Repo
+            provider: github
+            token_env: GITHUB_TOKEN
+            repo: owner/public-repo
+
+All forge credentials, network calls, and ``git push`` operations remain on the
+host inside this trusted plugin—worker containers stay ``--network none`` and
+reviewer MCP tools stay strictly read-only.
 """
 
 # No ``from __future__ import annotations``: FastAPI reads route annotations at runtime.
@@ -29,7 +49,7 @@ import os
 import re
 import subprocess
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Protocol
 
 import httpx
 from fastapi import APIRouter, Depends, Query
@@ -50,7 +70,11 @@ log = logging.getLogger(__name__)
 
 OWNER = "forge"
 NOUN = f"{OWNER}.sync"
-"""Gate scope noun guarding Forgejo HTTP routes: ``forge.sync:read`` / ``forge.sync:write``."""
+"""Gate scope noun guarding forge HTTP routes: ``forge.sync:read`` / ``forge.sync:write``."""
+
+ForgeProvider = Literal["forgejo", "github"]
+GITHUB_API_URL = "https://api.github.com"
+GITHUB_API_VERSION = "2022-11-28"
 
 VALID_GRANTS = frozenset({"labels", "comment", "push", "pr"})
 _REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
@@ -58,25 +82,67 @@ _EXTERNAL_REF_RE = re.compile(r"^([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)#([0-9]+)$")
 
 
 class ForgeError(RuntimeError):
-    """Sanitized Forgejo HTTP or git-push failure (never contains credentials)."""
+    """Sanitized forge HTTP or git-push failure (never contains credentials)."""
 
 
 class ForgeGrantError(PermissionError):
-    """Raised when a Forgejo action is not granted on the target project (HTTP 403)."""
+    """Raised when a forge action is not granted on the target project (HTTP 403)."""
+
+
+def _resolve_token(
+    token_env: str | None,
+    token_file: Path | None,
+    root: Path,
+    *,
+    label: str = "forge",
+) -> str | None:
+    """Read an API token from *token_env* or *token_file*, raising ``BadEntry`` if misconfigured."""
+    if token_env is not None and token_file is not None:
+        raise BadEntry(f"set either token_env or token_file on {label}, not both")
+    if token_env is not None:
+        token = os.environ.get(token_env)
+        if not token:
+            raise BadEntry(f"environment variable {token_env} for {label} token is not set")
+        return token.strip()
+    if token_file is not None:
+        path = token_file if token_file.is_absolute() else root / token_file
+        if not path.is_file():
+            raise BadEntry(f"{label} token file does not exist: {path}")
+        token = path.read_text(encoding="utf-8").strip()
+        if not token:
+            raise BadEntry(f"{label} token file is empty: {path}")
+        return token
+    return None
+
+
+def _normalize_github_url(url: str) -> str:
+    """Normalize a GitHub base URL so ``https://github.com`` maps to ``https://api.github.com``."""
+    stripped = url.rstrip("/")
+    if stripped in ("https://github.com", "http://github.com"):
+        return GITHUB_API_URL
+    return stripped
 
 
 # -- Configuration models --------------------------------------------------------------
 
 
 class ForgeProjectConfig(BaseModel):
-    """One Forgejo repository linked to a Kindling project."""
+    """One GitHub or Forgejo repository linked to a Kindling project."""
 
     model_config = ConfigDict(extra="forbid")
 
     name: str
     """Human-readable display name of the Project entity."""
     repo: str
-    """Forgejo repository slug in ``owner/name`` form."""
+    """Repository slug in ``owner/name`` form."""
+    provider: ForgeProvider | None = None
+    """Optional per-project forge provider override (``forgejo`` or ``github``)."""
+    url: str | None = None
+    """Optional per-project API base URL override."""
+    token_env: str | None = None
+    """Optional per-project environment variable holding the API token."""
+    token_file: Path | None = None
+    """Optional per-project file containing the API token (relative to deployment root)."""
     branch: str = "main"
     """Target base branch for pull requests."""
     remote: str = "origin"
@@ -84,11 +150,11 @@ class ForgeProjectConfig(BaseModel):
     checkout: Path | None = None
     """Optional explicit local repository checkout; falls back to ``WorkshopInfo``."""
     grants: tuple[str, ...] = ("comment", "push", "pr")
-    """Permitted Forgejo mutations: subset of ``labels``, ``comment``, ``push``, ``pr``."""
+    """Permitted forge mutations: subset of ``labels``, ``comment``, ``push``, ``pr``."""
     auto_triage: bool = True
     """Submit newly imported issues to ``Triage`` automatically."""
     pr_on: Literal["merged", "sealed", "manual"] = "merged"
-    """When to automatically push the task branch and open a Forgejo PR."""
+    """When to automatically push the task branch and open a pull request."""
 
     @field_validator("repo")
     @classmethod
@@ -109,46 +175,74 @@ class ForgeProjectConfig(BaseModel):
 class ForgeConfig(PluginConfig):
     """Configuration for the ``ForgeSync`` plugin."""
 
-    url: str
-    """Forgejo base URL (for example, ``https://git.example.org``)."""
+    provider: ForgeProvider = "forgejo"
+    """Default forge provider for projects without a per-project override."""
+    url: str | None = None
+    """Default forge base URL (defaults to ``https://api.github.com`` when ``provider == 'github'``)."""
     token_env: str | None = None
-    """Environment variable holding the Forgejo API token (never stored in YAML)."""
+    """Default environment variable holding the forge API token (never stored in YAML)."""
     token_file: Path | None = None
-    """Path to a file containing the Forgejo API token (resolved relative to deployment root)."""
+    """Default path to a file containing the forge API token (resolved relative to deployment root)."""
     as_role: str = Field(default="forge", alias="as")
     """Knowledge-base role used for project and task updates."""
     poll_interval: float = Field(default=0.0, ge=0.0)
     """Optional background sync interval in seconds (``0`` disables polling)."""
     timeout: float = Field(default=15.0, gt=0.0)
-    """HTTP timeout in seconds for Forgejo API calls."""
+    """HTTP timeout in seconds for forge API calls."""
     projects: dict[str, ForgeProjectConfig] = {}
-    """Configured Forgejo projects keyed by Kindling ``project_id``."""
+    """Configured forge projects keyed by Kindling ``project_id``."""
 
     def resolve_token(self, root: Path) -> str | None:
-        """Read the API token from ``token_env`` or ``token_file``, raising ``BadEntry`` if configured but absent."""
-        if self.token_env is not None and self.token_file is not None:
-            raise BadEntry("set either token_env or token_file on forge, not both")
-        if self.token_env is not None:
-            token = os.environ.get(self.token_env)
-            if not token:
-                raise BadEntry(f"environment variable {self.token_env} for forge token is not set")
-            return token.strip()
-        if self.token_file is not None:
-            path = self.token_file if self.token_file.is_absolute() else root / self.token_file
-            if not path.is_file():
-                raise BadEntry(f"forge token file does not exist: {path}")
-            token = path.read_text(encoding="utf-8").strip()
-            if not token:
-                raise BadEntry(f"forge token file is empty: {path}")
-            return token
+        """Read the default API token from ``token_env`` or ``token_file``."""
+        return _resolve_token(self.token_env, self.token_file, root, label="forge")
+
+    def resolve_default_url(self) -> str | None:
+        """Resolve the default base URL for ``self.provider``."""
+        if self.url is not None:
+            return _normalize_github_url(self.url) if self.provider == "github" else self.url.rstrip("/")
+        if self.provider == "github":
+            return GITHUB_API_URL
         return None
+
+    def resolve_project_endpoint(
+        self,
+        project_id: str,
+        cfg: ForgeProjectConfig,
+        root: Path,
+        default_token: str | None,
+    ) -> tuple[ForgeProvider, str, str | None]:
+        """Resolve ``(provider, base_url, token)`` for one project.
+
+        Inherits the top-level token only when the project targets the same
+        provider and base URL so credentials are never sent to a different host.
+        """
+        provider: ForgeProvider = cfg.provider or self.provider
+        default_url = self.resolve_default_url()
+
+        if cfg.url is not None:
+            base_url = _normalize_github_url(cfg.url) if provider == "github" else cfg.url.rstrip("/")
+        elif provider == self.provider and default_url is not None:
+            base_url = default_url
+        elif provider == "github":
+            base_url = GITHUB_API_URL
+        else:
+            raise BadEntry(f"forge project '{project_id}' uses provider '{provider}' and requires a url")
+
+        if cfg.token_env is not None or cfg.token_file is not None:
+            token = _resolve_token(cfg.token_env, cfg.token_file, root, label=f"forge project '{project_id}'")
+        elif provider == self.provider and base_url == default_url:
+            token = default_token
+        else:
+            token = None
+
+        return provider, base_url, token
 
 
 # -- Wire / API response models --------------------------------------------------------
 
 
 class ForgeIssue(BaseModel):
-    """An open issue fetched from Forgejo."""
+    """An open issue fetched from a git forge."""
 
     number: int
     title: str
@@ -159,7 +253,7 @@ class ForgeIssue(BaseModel):
 
 
 class ForgePull(BaseModel):
-    """A Forgejo pull request."""
+    """A pull request fetched from or opened on a git forge."""
 
     number: int
     title: str
@@ -170,7 +264,7 @@ class ForgePull(BaseModel):
 
 
 class ProjectSyncResult(BaseModel):
-    """Outcome of reconciling one Forgejo project's open issues."""
+    """Outcome of reconciling one forge project's open issues."""
 
     project: str
     repo: str
@@ -188,7 +282,7 @@ class SyncReport(BaseModel):
 
 
 class PullRequestResult(BaseModel):
-    """Result of pushing a task branch and opening or reusing a Forgejo PR."""
+    """Result of pushing a task branch and opening or reusing a pull request."""
 
     task_id: str
     project: str
@@ -203,10 +297,12 @@ class PullRequestResult(BaseModel):
 
 
 class ForgeProjectStatus(BaseModel):
-    """Configured Forgejo project summary returned by ``GET /forge/projects``."""
+    """Configured forge project summary returned by ``GET /forge/projects``."""
 
     project: str
     name: str
+    provider: ForgeProvider = "forgejo"
+    url: str = ""
     repo: str
     branch: str
     remote: str
@@ -217,25 +313,39 @@ class ForgeProjectStatus(BaseModel):
     last_sync: ProjectSyncResult | None
 
 
-# -- Forgejo REST client ---------------------------------------------------------------
+# -- Forge adapter protocol & REST clients ---------------------------------------------
 
 
-class ForgeClient:
-    """Thin async HTTP client for Forgejo's ``/api/v1`` REST surface."""
+class ForgeAdapter(Protocol):
+    """Minimal async interface required by ``ForgeSync`` for any git forge."""
 
-    def __init__(self, base_url: str, token: str | None, *, timeout: float = 15.0) -> None:
-        self.base_url = base_url.rstrip("/")
+    async def list_open_issues(self, repo: str) -> list[ForgeIssue]: ...
+    async def list_open_pulls(self, repo: str) -> list[ForgePull]: ...
+    async def create_pull(self, repo: str, *, title: str, body: str, head: str, base: str) -> ForgePull: ...
+    async def create_comment(self, repo: str, number: int, body: str) -> None: ...
+    async def add_labels(self, repo: str, number: int, names: list[str]) -> list[str]: ...
+
+
+class _BaseRestClient:
+    """Shared async HTTP request plumbing for Forgejo and GitHub REST clients."""
+
+    def __init__(self, api_base: str, token: str | None, *, timeout: float = 15.0) -> None:
+        self.api_base = api_base.rstrip("/")
         self._token = token
         self._timeout = timeout
 
     def _headers(self) -> dict[str, str]:
-        headers = {"Accept": "application/json"}
-        if self._token:
-            headers["Authorization"] = f"token {self._token}"
-        return headers
+        raise NotImplementedError
 
-    async def _request(self, method: str, path: str, *, params: dict[str, Any] | None = None, json_body: Any = None) -> Any:
-        url = f"{self.base_url}/api/v1{path}"
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json_body: Any = None,
+    ) -> Any:
+        url = f"{self.api_base}{path}"
         try:
             async with httpx.AsyncClient(timeout=self._timeout) as client:
                 response = await client.request(method, url, headers=self._headers(), params=params, json=json_body)
@@ -248,28 +358,74 @@ class ForgeClient:
             return None
         return response.json()
 
+    @staticmethod
+    def _parse_issue(item: dict[str, Any]) -> ForgeIssue:
+        labels = [str(lb.get("name")) for lb in item.get("labels", []) if isinstance(lb, dict) and lb.get("name")]
+        return ForgeIssue(
+            number=int(item["number"]),
+            title=str(item.get("title", "")),
+            body=str(item.get("body") or ""),
+            html_url=str(item.get("html_url") or ""),
+            state=str(item.get("state") or "open"),
+            labels=labels,
+        )
+
+    @staticmethod
+    def _parse_pull(item: dict[str, Any], *, fallback_title: str = "", fallback_head: str = "", fallback_base: str = "") -> ForgePull:
+        head_obj = item.get("head") if isinstance(item.get("head"), dict) else {}
+        base_obj = item.get("base") if isinstance(item.get("base"), dict) else {}
+        return ForgePull(
+            number=int(item["number"]),
+            title=str(item.get("title") or fallback_title),
+            html_url=str(item.get("html_url") or ""),
+            head=str(head_obj.get("ref") or fallback_head),
+            base=str(base_obj.get("ref") or fallback_base),
+            state=str(item.get("state") or "open"),
+        )
+
+    async def create_pull(self, repo: str, *, title: str, body: str, head: str, base: str) -> ForgePull:
+        """Open a pull request from ``head`` into ``base``."""
+        item = await self._request(
+            "POST",
+            f"/repos/{repo}/pulls",
+            json_body={"title": title, "body": body, "head": head, "base": base},
+        )
+        return self._parse_pull(item, fallback_title=title, fallback_head=head, fallback_base=base)
+
+    async def create_comment(self, repo: str, number: int, body: str) -> None:
+        """Post a comment on issue or pull request ``#number``."""
+        await self._request("POST", f"/repos/{repo}/issues/{number}/comments", json_body={"body": body})
+
+
+class ForgejoClient(_BaseRestClient):
+    """Thin async HTTP client for Forgejo's ``/api/v1`` REST surface."""
+
+    def __init__(self, base_url: str, token: str | None, *, timeout: float = 15.0) -> None:
+        self.base_url = base_url.rstrip("/")
+        super().__init__(f"{self.base_url}/api/v1", token, timeout=timeout)
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Accept": "application/json"}
+        if self._token:
+            headers["Authorization"] = f"token {self._token}"
+        return headers
+
     async def list_open_issues(self, repo: str) -> list[ForgeIssue]:
         """Return all open issues (excluding pull requests) for ``owner/name``."""
         found: list[ForgeIssue] = []
         page = 1
         while True:
-            items = await self._request("GET", f"/repos/{repo}/issues", params={"state": "open", "type": "issues", "limit": 50, "page": page})
+            items = await self._request(
+                "GET",
+                f"/repos/{repo}/issues",
+                params={"state": "open", "type": "issues", "limit": 50, "page": page},
+            )
             if not isinstance(items, list) or not items:
                 break
             for item in items:
                 if item.get("pull_request"):
                     continue
-                labels = [str(lb.get("name")) for lb in item.get("labels", []) if isinstance(lb, dict) and lb.get("name")]
-                found.append(
-                    ForgeIssue(
-                        number=int(item["number"]),
-                        title=str(item.get("title", "")),
-                        body=str(item.get("body") or ""),
-                        html_url=str(item.get("html_url") or ""),
-                        state=str(item.get("state") or "open"),
-                        labels=labels,
-                    )
-                )
+                found.append(self._parse_issue(item))
             if len(items) < 50:
                 break
             page += 1
@@ -280,37 +436,7 @@ class ForgeClient:
         items = await self._request("GET", f"/repos/{repo}/pulls", params={"state": "open", "limit": 50})
         if not isinstance(items, list):
             return []
-        pulls: list[ForgePull] = []
-        for item in items:
-            head_obj = item.get("head") if isinstance(item.get("head"), dict) else {}
-            base_obj = item.get("base") if isinstance(item.get("base"), dict) else {}
-            pulls.append(
-                ForgePull(
-                    number=int(item["number"]),
-                    title=str(item.get("title", "")),
-                    html_url=str(item.get("html_url") or ""),
-                    head=str(head_obj.get("ref") or ""),
-                    base=str(base_obj.get("ref") or ""),
-                    state=str(item.get("state") or "open"),
-                )
-            )
-        return pulls
-
-    async def create_pull(self, repo: str, *, title: str, body: str, head: str, base: str) -> ForgePull:
-        """Open a pull request from ``head`` into ``base``."""
-        item = await self._request("POST", f"/repos/{repo}/pulls", json_body={"title": title, "body": body, "head": head, "base": base})
-        return ForgePull(
-            number=int(item["number"]),
-            title=str(item.get("title", title)),
-            html_url=str(item.get("html_url") or ""),
-            head=head,
-            base=base,
-            state=str(item.get("state") or "open"),
-        )
-
-    async def create_comment(self, repo: str, number: int, body: str) -> None:
-        """Post a comment on issue or pull request ``#number``."""
-        await self._request("POST", f"/repos/{repo}/issues/{number}/comments", json_body={"body": body})
+        return [self._parse_pull(item) for item in items]
 
     async def add_labels(self, repo: str, number: int, names: list[str]) -> list[str]:
         """Attach any labels in ``names`` that exist on ``repo`` to issue ``#number``."""
@@ -326,6 +452,94 @@ class ForgeClient:
             return []
         await self._request("POST", f"/repos/{repo}/issues/{number}/labels", json_body={"labels": matched_ids})
         return matched_names
+
+
+class GitHubClient(_BaseRestClient):
+    """Thin async HTTP client for GitHub's REST API (``https://api.github.com`` or GHES)."""
+
+    def __init__(self, base_url: str = GITHUB_API_URL, token: str | None = None, *, timeout: float = 15.0) -> None:
+        self.base_url = _normalize_github_url(base_url)
+        super().__init__(self.base_url, token, timeout=timeout)
+
+    def _headers(self) -> dict[str, str]:
+        headers = {
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": GITHUB_API_VERSION,
+            "User-Agent": "kindling",
+        }
+        if self._token:
+            headers["Authorization"] = f"Bearer {self._token}"
+        return headers
+
+    async def list_open_issues(self, repo: str) -> list[ForgeIssue]:
+        """Return all open issues (excluding pull requests) for ``owner/name``."""
+        found: list[ForgeIssue] = []
+        page = 1
+        while True:
+            items = await self._request(
+                "GET",
+                f"/repos/{repo}/issues",
+                params={"state": "open", "per_page": 100, "page": page},
+            )
+            if not isinstance(items, list) or not items:
+                break
+            for item in items:
+                if item.get("pull_request"):
+                    continue
+                found.append(self._parse_issue(item))
+            if len(items) < 100:
+                break
+            page += 1
+        return found
+
+    async def list_open_pulls(self, repo: str) -> list[ForgePull]:
+        """Return open pull requests for ``owner/name``."""
+        pulls: list[ForgePull] = []
+        page = 1
+        while True:
+            items = await self._request(
+                "GET",
+                f"/repos/{repo}/pulls",
+                params={"state": "open", "per_page": 100, "page": page},
+            )
+            if not isinstance(items, list) or not items:
+                break
+            pulls.extend(self._parse_pull(item) for item in items)
+            if len(items) < 100:
+                break
+            page += 1
+        return pulls
+
+    async def add_labels(self, repo: str, number: int, names: list[str]) -> list[str]:
+        """Attach any labels in ``names`` that already exist on ``repo`` to issue ``#number``."""
+        if not names:
+            return []
+        existing = await self._request("GET", f"/repos/{repo}/labels", params={"per_page": 100})
+        if not isinstance(existing, list):
+            return []
+        existing_names = {str(item["name"]) for item in existing if isinstance(item, dict) and "name" in item}
+        matched_names = [name for name in names if name in existing_names]
+        if not matched_names:
+            return []
+        await self._request("POST", f"/repos/{repo}/issues/{number}/labels", json_body={"labels": matched_names})
+        return matched_names
+
+
+ForgeClient = ForgejoClient
+"""Backwards-compatible alias for ``ForgejoClient``."""
+
+
+def make_client(
+    provider: ForgeProvider,
+    base_url: str,
+    token: str | None,
+    *,
+    timeout: float = 15.0,
+) -> ForgeAdapter:
+    """Instantiate the REST client for *provider* (``forgejo`` or ``github``)."""
+    if provider == "github":
+        return GitHubClient(base_url, token, timeout=timeout)
+    return ForgejoClient(base_url, token, timeout=timeout)
 
 
 # -- Helpers ---------------------------------------------------------------------------
@@ -360,13 +574,25 @@ def _git_push(checkout: Path, remote: str, branch: str) -> None:
 
 
 class ForgeSync(Plugin[ForgeConfig]):
-    """Host-side Forgejo reconciler, PR publisher, and HTTP surface."""
+    """Host-side GitHub/Forgejo reconciler, PR publisher, and HTTP surface."""
 
     needs = (KnowledgeService, Runtime, RestApp, Gate, WorkshopInfo)
 
     async def mount(self, ctx: Context) -> None:
-        token = self.config.resolve_token(ctx.root)
-        client = ForgeClient(self.config.url, token, timeout=self.config.timeout)
+        default_token = self.config.resolve_token(ctx.root)
+        if self.config.projects:
+            endpoints: dict[str, tuple[ForgeProvider, str]] = {}
+            clients: dict[str, ForgeAdapter] = {}
+            for project_id, cfg in self.config.projects.items():
+                provider, base_url, token = self.config.resolve_project_endpoint(project_id, cfg, ctx.root, default_token)
+                endpoints[project_id] = (provider, base_url)
+                clients[project_id] = make_client(provider, base_url, token, timeout=self.config.timeout)
+        else:
+            if self.config.provider == "forgejo" and self.config.resolve_default_url() is None:
+                raise BadEntry("forge with provider 'forgejo' requires url")
+            endpoints = {}
+            clients = {}
+
         service = ctx.get(KnowledgeService)
         runtime = ctx.get(Runtime)
         gate = ctx.get(Gate)
@@ -389,10 +615,11 @@ class ForgeSync(Plugin[ForgeConfig]):
             view = await service.for_role(self.config.as_role)
             for project_id, cfg in self.config.projects.items():
                 checkout = checkout_of(project_id)
+                _, base_url = endpoints[project_id]
                 props: dict[str, Any] = {
                     "project_id": project_id,
                     "name": cfg.name,
-                    "forge_url": self.config.url.rstrip("/"),
+                    "forge_url": base_url,
                     "forge_repo": cfg.repo,
                     "branch": cfg.branch,
                     "grants": list(cfg.grants),
@@ -405,6 +632,7 @@ class ForgeSync(Plugin[ForgeConfig]):
             if project_id not in self.config.projects:
                 raise NotFoundError(f"no forge project '{project_id}'")
             cfg = self.config.projects[project_id]
+            client = clients[project_id]
             await ensure_projects()
             issues = await client.list_open_issues(cfg.repo)
             view = await service.for_role(self.config.as_role)
@@ -492,6 +720,7 @@ class ForgeSync(Plugin[ForgeConfig]):
                 return None
             project_id = project_ids[0]
             cfg = self.config.projects[project_id]
+            client = clients[project_id]
             checkout = checkout_of(project_id)
             if checkout is None:
                 if require_grants:
@@ -635,11 +864,13 @@ class ForgeSync(Plugin[ForgeConfig]):
 
         @router.get("/forge/projects", dependencies=[Depends(can_read)])
         async def list_projects() -> list[ForgeProjectStatus]:
-            """List configured Forgejo projects, their grants, and last sync summary."""
+            """List configured forge projects, their provider, grants, and last sync summary."""
             return [
                 ForgeProjectStatus(
                     project=pid,
                     name=cfg.name,
+                    provider=endpoints[pid][0],
+                    url=endpoints[pid][1],
                     repo=cfg.repo,
                     branch=cfg.branch,
                     remote=cfg.remote,
@@ -654,14 +885,14 @@ class ForgeSync(Plugin[ForgeConfig]):
 
         @router.post("/forge/sync", dependencies=[Depends(can_write)])
         async def trigger_sync(project: Annotated[str | None, Query(description="Optional single project ID to reconcile.")] = None) -> SyncReport:
-            """Reconcile open Forgejo issues into Kindling tasks (idempotent)."""
+            """Reconcile open forge issues into Kindling tasks (idempotent)."""
             targets = [project] if project is not None else list(self.config.projects)
             results = [await sync_project(pid) for pid in targets]
             return SyncReport(projects=results)
 
         @router.post("/forge/pr/{task_id}", dependencies=[Depends(can_write)])
         async def trigger_pr(task_id: str) -> PullRequestResult:
-            """Push ``kindling/<task_id>`` and open (or return existing) Forgejo pull request."""
+            """Push ``kindling/<task_id>`` and open (or return existing) pull request."""
             result = await publish_task(task_id, require_grants=True)
             assert result is not None
             return result

@@ -1,7 +1,7 @@
 # Machine-local overlay for `kindling.yml`.
 #
 # Copy to `kindling.patch.yml` (gitignored) and fill in your model endpoints,
-# project repositories, Docker binary, and optional Forgejo config. Firebox
+# project repositories, Docker binary, and optional GitHub/Forgejo config. Firebox
 # automatically loads `kindling.patch.yml` beside `kindling.yml` with zero
 # `--patch` flags:
 #
@@ -59,12 +59,13 @@
         branch: main
         check: "python3 -m pytest -q"
 
-# -- Optional: Forgejo issue intake & PR publishing ------------------------------
+# -- Optional: GitHub or Forgejo issue intake & PR publishing --------------------
 # - id: forge
 #   name: kindling.forge:ForgeSync
 #   config:
-#     url: https://git.example.org
-#     token_file: .data/keys/forge
+#     provider: github                   # github (default url: https://api.github.com) | forgejo
+#     # url: https://git.example.org     # required for forgejo or GitHub Enterprise Server
+#     token_env: GITHUB_TOKEN            # or token_file: .data/keys/forge (mode 0600)
 #     poll_interval: 0
 #     projects:
 #       demo:
@@ -75,3 +76,10 @@
 #         grants: [labels, comment, push, pr]
 #         auto_triage: true
 #         pr_on: merged
+#       # Per-project overrides let one deployment mix GitHub and Forgejo repos:
+#       # internal:
+#       #   name: Internal
+#       #   provider: forgejo
+#       #   url: https://git.example.org
+#       #   token_file: .data/keys/forgejo
+#       #   repo: team/internal

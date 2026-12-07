@@ -9,7 +9,7 @@ Kindling turns project goals and issues into tested, reviewed, and merged code t
 - **Formally verified workflow protocols:** Four [Charter](https://github.com/richardhundt/charter) protocols (`Plan`, `Triage`, `Work`, and `Integrate`) enforce task planning, calibrated policy banding, multi-pass worker ↔ reviewer loops, and batched merge-train conflict resolution. Any role can be played by an LLM agent, a decision model, a Python function, or a human with no code changes.
 - **Fail-closed container sandboxing:** Every worker pass and project test check executes inside an ephemeral Docker container with `--network none`, a read-only root filesystem, memory/PID/CPU caps, dropped Linux capabilities, and bind mounts limited to the task's git worktree. Reviewers receive read-only git plumbing MCP tools and zero shell access.
 - **Batched merge train & conflict resolution:** Disjoint-file commits pack into speculative merge batches verified in containers, with automatic semantic bisection on failure. Single-task merge conflicts route to an autonomous conflict resolver (`Integrate/resolver`) behind a mandatory review gate (`Integrate/reviewer`).
-- **Bundled Web UI, CLI & Forgejo sync:** Ships with a Web Awesome dark-foundry console served directly from Kindling's HTTP server (no separate Vite server required in production), a `kindling` operator CLI, real inference endpoint health probes, and optional grant-enforced Forgejo issue intake and PR publishing.
+- **Bundled Web UI, CLI & GitHub/Forgejo sync:** Ships with a Web Awesome dark-foundry console served directly from Kindling's HTTP server (no separate Vite server required in production), a `kindling` operator CLI, real inference endpoint health probes, and optional grant-enforced GitHub and Forgejo issue intake and PR publishing.
 - **Self-contained YAML deployment:** No external database cluster or message broker—state lives in SQLite files under `.data/`, composed via [Firebox](https://github.com/richardhundt/firebox) with zero-flag local patch overlays (`kindling.patch.yml`).
 
 ## Quickstart
@@ -27,7 +27,7 @@ cd ui && pnpm install && pnpm run build && cd ..
 # (keys are written to .data/keys/<name>, never printed)
 ./setup.sh
 
-# Configure machine-local model endpoints, repositories, and optional Forgejo
+# Configure machine-local model endpoints, repositories, and optional GitHub/Forgejo
 cp kindling.patch.example.yml kindling.patch.yml
 
 # Validate the composed deployment plan, then launch
@@ -91,7 +91,7 @@ The `kindling` command (`python -m kindling`) drives the running factory from th
 .venv/bin/kindling triage LDG-7 --as olga
 .venv/bin/kindling assign LDG-7 --as olga
 
-# Batched merge queue & optional Forgejo sync
+# Batched merge queue & optional GitHub / Forgejo sync
 .venv/bin/kindling queue --as olga
 .venv/bin/kindling flush --as olga
 .venv/bin/kindling sync --as olga
@@ -108,7 +108,7 @@ Kindling is designed so autonomous agents cannot damage the host, exfiltrate dat
 | **Filesystem & git scope (`kindling.shell`)** | Only the task's git worktree (read-write, `.git` pointer read-only) and target repository (read-only) are bind-mounted. Path traversal and escaping symlinks are refused. Fails closed if Docker or the configured image is unavailable. |
 | **Read-only review (`kindling.review`)** | `Work/reviewer` and `Integrate/reviewer` receive six read-only git plumbing MCP tools (`review_diff`, `review_list_files`, `review_read_file`, `review_grep`, `review_log`, `review_check`) pinned to the task's branch—zero write tools, zero shell, zero containers. |
 | **Role-scoped RBAC (`tinderbox.gate`)** | Every HTTP route, SSE stream, and KB query enforces explicit `noun:verb` grants. Multi-role sessions (`scope="*"`) compute the strict union of bound role grants while verifying protocol message attribution against the declared sender role. |
-| **Host-side Forgejo (`kindling.forge`)** | Forgejo tokens live only on the host (`token_file` or `token_env`), never inside worker containers or YAML. Outbound actions require explicit per-project `grants` (`labels`, `comment`, `push`, `pr`). |
+| **Host-side git forge (`kindling.forge`)** | GitHub and Forgejo tokens live only on the host (`token_file` or `token_env`), never inside worker containers or YAML, and are never sent across different hosts. Outbound actions require explicit per-project `grants` (`labels`, `comment`, `push`, `pr`). |
 
 ## Configuration, principals & operations
 
@@ -154,7 +154,7 @@ done
 | `src/kindling/shell.py`, `review.py` | Confined workspace/Docker MCP server (`ShellMcp`) and read-only git review MCP server (`ReviewMcp`). |
 | `src/kindling/triage.py` | `Triage/policy` banding plugin (with optional `auto_assign`) and deterministic offline classifier fallback. |
 | `src/kindling/integrate.py` | `Integrate/coordinator` batched merge train, semantic bisector, conflict-marker guard, and KB outcome sync. |
-| `src/kindling/forge.py` | Host-side Forgejo client and `ForgeSync` plugin (issue intake, drift detection, PR/comment/label publishing). |
+| `src/kindling/forge.py` | Host-side GitHub & Forgejo adapters (`GitHubClient`, `ForgejoClient`) and `ForgeSync` plugin (issue intake, drift detection, PR/comment/label publishing). |
 | `src/kindling/health.py`, `parts.py`, `ui.py` | Inference endpoint health probes, Firebox plugin status/SSE inspector, and bundled static UI server. |
 | `src/kindling/cli.py`, `makeup.py` | Operator Typer CLI (`kindling`) and architecture makeup importer. |
 | `prompts/` | Jinja prompt templates for `worker`, `planner`, `reviewer`, `triage`, `resolver`, and `integrate-reviewer`. |

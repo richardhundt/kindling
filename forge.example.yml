@@ -1,7 +1,7 @@
-# Forgejo integration for Kindling: a machine-local composable patch over
-# tinderbox.yml.  Copy this file to forge.yml (gitignored), set your Forgejo
-# base URL, token source (env var or mode-0600 token file — never put tokens
-# in YAML), and projects, then compose with:
+# GitHub / Forgejo integration for Kindling: a machine-local composable patch
+# over tinderbox.yml. Copy this file to forge.yml (gitignored), set your
+# provider, token source (env var or mode-0600 token file — never put tokens in
+# YAML), and projects, then compose with:
 #
 #   .venv/bin/python -m firebox run tinderbox.yml \
 #     --patch repositories.yml \
@@ -10,8 +10,9 @@
 - id: forge
   name: kindling.forge:ForgeSync
   config:
-    url: https://git.example.org
-    token_env: KINDLING_FORGE_TOKEN
+    provider: github                    # github (default url: https://api.github.com) | forgejo
+    # url: https://git.example.org      # required for forgejo or GitHub Enterprise Server
+    token_env: GITHUB_TOKEN
     # token_file: .data/keys/forge      # alternative to token_env (mode 0600 file)
     poll_interval: 0                    # seconds; 0 = manual POST /forge/sync only
     projects:
@@ -23,3 +24,10 @@
         grants: [labels, comment, push, pr]
         auto_triage: true
         pr_on: merged                   # merged | sealed | manual
+      # Optional per-project override to mix GitHub and Forgejo in one deployment:
+      # internal:
+      #   name: Internal Service
+      #   provider: forgejo
+      #   url: https://git.example.org
+      #   token_file: .data/keys/forgejo
+      #   repo: team/internal

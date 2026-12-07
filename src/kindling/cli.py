@@ -514,7 +514,7 @@ def sync(
     key: KeyOpt = None,
     as_json: JsonOpt = False,
 ) -> None:
-    """Reconcile open Forgejo issues into Kindling tasks."""
+    """Reconcile open forge (GitHub or Forgejo) issues into Kindling tasks."""
     with _connect(api, principal, role, key) as client:
         params = {"project": project} if project else None
         report = client.post("/forge/sync", params=params)
@@ -534,7 +534,7 @@ def pr(
     key: KeyOpt = None,
     as_json: JsonOpt = False,
 ) -> None:
-    """Push kindling/<task_id> and open or reuse its Forgejo pull request."""
+    """Push kindling/<task_id> and open or reuse its forge pull request."""
     with _connect(api, principal, role, key) as client:
         res = client.post(f"/forge/pr/{task_id}")
     if as_json:

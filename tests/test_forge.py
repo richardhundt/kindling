@@ -19,7 +19,14 @@ from firebox import BadEntry
 from pydantic import ValidationError
 
 from conftest import Deployment, deployed, port_free, PORT, until
-from kindling.forge import ForgeConfig, ForgeProjectConfig, parse_external_ref
+from kindling.forge import (
+    GITHUB_API_URL,
+    GITHUB_API_VERSION,
+    ForgeConfig,
+    ForgeProjectConfig,
+    GitHubClient,
+    parse_external_ref,
+)
 from people import Json, signed_in
 
 
@@ -358,5 +365,281 @@ async def test_forge_auto_publish_pr_push_comment_labels_and_grants(tmp_path: Pa
                 denied = await olga.client.post("/forge/pr/RO-1")
                 assert denied.status_code == 403
                 assert denied.json()["error"] == "ForgeGrantError"
+        finally:
+            deployment.stop()
+
+
+class FakeGitHub:
+    """In-memory GitHub REST API server (``/repos/...``, Bearer auth, string label names)."""
+
+    def __init__(self, expected_token: str) -> None:
+        self.expected_token = expected_token
+        self.issues: dict[str, list[dict[str, Any]]] = {}
+        self.pulls: dict[str, list[dict[str, Any]]] = {}
+        self.comments: dict[tuple[str, int], list[str]] = {}
+        self.repo_labels: dict[str, list[dict[str, Any]]] = {}
+        self.applied_labels: dict[tuple[str, int], list[str]] = {}
+        self.requests: list[dict[str, Any]] = []
+        self._next_pr = 100
+
+    def add_issue(self, repo: str, number: int, title: str, body: str = "", *, is_pr: bool = False) -> None:
+        item: dict[str, Any] = {
+            "number": number,
+            "title": title,
+            "body": body,
+            "state": "open",
+            "html_url": f"https://github.com/{repo}/issues/{number}",
+            "labels": [],
+        }
+        if is_pr:
+            item["pull_request"] = {"url": f"https://api.github.com/repos/{repo}/pulls/{number}"}
+        self.issues.setdefault(repo, []).append(item)
+
+    def set_labels(self, repo: str, names: list[str]) -> None:
+        self.repo_labels[repo] = [{"name": name} for name in names]
+
+    @contextmanager
+    def serve(self) -> Iterator[str]:
+        gh = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def _send(self, status: int, payload: Any) -> None:
+                raw = json.dumps(payload).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def _headers_ok(self) -> bool:
+                return (
+                    self.headers.get("Authorization") == f"Bearer {gh.expected_token}"
+                    and self.headers.get("Accept") == "application/vnd.github+json"
+                    and self.headers.get("X-GitHub-Api-Version") == GITHUB_API_VERSION
+                )
+
+            def do_GET(self) -> None:
+                parsed = urlparse(self.path)
+                gh.requests.append({"method": "GET", "path": parsed.path, "query": parsed.query})
+                if not self._headers_ok():
+                    self._send(401, {"message": "Bad credentials or headers"})
+                    return
+                parts = [p for p in parsed.path.split("/") if p]
+                # /repos/{owner}/{name}/{resource}
+                if len(parts) == 4 and parts[0] == "repos":
+                    repo = f"{parts[1]}/{parts[2]}"
+                    resource = parts[3]
+                    if resource == "issues":
+                        self._send(200, [i for i in gh.issues.get(repo, []) if i["state"] == "open"])
+                        return
+                    if resource == "pulls":
+                        self._send(200, [p for p in gh.pulls.get(repo, []) if p["state"] == "open"])
+                        return
+                    if resource == "labels":
+                        self._send(200, gh.repo_labels.get(repo, []))
+                        return
+                self._send(404, {"message": "Not Found"})
+
+            def do_POST(self) -> None:
+                parsed = urlparse(self.path)
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length)) if length else {}
+                gh.requests.append({"method": "POST", "path": parsed.path, "body": body})
+                if not self._headers_ok():
+                    self._send(401, {"message": "Bad credentials or headers"})
+                    return
+                parts = [p for p in parsed.path.split("/") if p]
+                if len(parts) == 4 and parts[0] == "repos" and parts[3] == "pulls":
+                    repo = f"{parts[1]}/{parts[2]}"
+                    num = gh._next_pr
+                    gh._next_pr += 1
+                    pr = {
+                        "number": num,
+                        "title": body["title"],
+                        "body": body.get("body", ""),
+                        "state": "open",
+                        "html_url": f"https://github.com/{repo}/pull/{num}",
+                        "head": {"ref": body["head"]},
+                        "base": {"ref": body["base"]},
+                    }
+                    gh.pulls.setdefault(repo, []).append(pr)
+                    self._send(201, pr)
+                    return
+                if len(parts) == 6 and parts[0] == "repos" and parts[3] == "issues" and parts[5] == "comments":
+                    repo = f"{parts[1]}/{parts[2]}"
+                    num = int(parts[4])
+                    gh.comments.setdefault((repo, num), []).append(body["body"])
+                    self._send(201, {"id": 1, "body": body["body"]})
+                    return
+                if len(parts) == 6 and parts[0] == "repos" and parts[3] == "issues" and parts[5] == "labels":
+                    repo = f"{parts[1]}/{parts[2]}"
+                    num = int(parts[4])
+                    gh.applied_labels.setdefault((repo, num), []).extend(body.get("labels", []))
+                    self._send(200, [{"name": name} for name in body.get("labels", [])])
+                    return
+                self._send(404, {"message": "Not Found"})
+
+            def log_message(self, format: str, *args: Any) -> None:
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05})
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_address[1]}"
+        finally:
+            server.shutdown()
+            thread.join(10.0)
+            server.server_close()
+
+
+async def test_github_client_and_provider_endpoint_resolution(tmp_path: Path) -> None:
+    """``GitHubClient`` speaks GitHub REST headers/paths/string labels, and
+    ``ForgeConfig.resolve_project_endpoint`` normalizes GitHub URLs and never
+    leaks tokens across providers or hosts."""
+    gh = FakeGitHub("ghp-secret")
+    gh.add_issue("octo/app", 5, "Support CSV export", "Add deterministic CSV export.")
+    gh.add_issue("octo/app", 6, "Ignore PR in /issues", "PR body", is_pr=True)
+    gh.set_labels("octo/app", ["bug", "P1", "feature"])
+
+    with gh.serve() as gh_url:
+        client = GitHubClient(gh_url, "ghp-secret")
+        issues = await client.list_open_issues("octo/app")
+        assert [i.number for i in issues] == [5]
+        assert issues[0].html_url == "https://github.com/octo/app/issues/5"
+
+        pr = await client.create_pull("octo/app", title="Export CSV", body="Closes #5", head="kindling/APP-5", base="main")
+        assert pr.number == 100
+        assert pr.html_url == "https://github.com/octo/app/pull/100"
+
+        pulls = await client.list_open_pulls("octo/app")
+        assert [(p.number, p.head, p.base) for p in pulls] == [(100, "kindling/APP-5", "main")]
+
+        await client.create_comment("octo/app", 5, "Opened PR #100")
+        assert gh.comments[("octo/app", 5)] == ["Opened PR #100"]
+
+        attached = await client.add_labels("octo/app", 5, ["feature", "P1", "nonexistent"])
+        assert attached == ["feature", "P1"]
+        assert gh.applied_labels[("octo/app", 5)] == ["feature", "P1"]
+
+    # Endpoint & token isolation checks.
+    forgejo_tok = tmp_path / "forgejo.tok"
+    forgejo_tok.write_text("fj-secret\n", encoding="utf-8")
+    github_tok = tmp_path / "github.tok"
+    github_tok.write_text("gh-secret\n", encoding="utf-8")
+
+    gh_default = ForgeConfig(provider="github", token_file=github_tok)
+    assert gh_default.resolve_default_url() == GITHUB_API_URL
+    assert ForgeConfig(provider="github", url="https://github.com").resolve_default_url() == GITHUB_API_URL
+
+    mixed = ForgeConfig(
+        provider="forgejo",
+        url="https://git.example.org",
+        token_file=forgejo_tok,
+        projects={
+            "fj": ForgeProjectConfig(name="FJ", repo="owner/fj"),
+            "gh_no_tok": ForgeProjectConfig(name="GH Public", provider="github", repo="owner/public"),
+            "gh_with_tok": ForgeProjectConfig(name="GH Private", provider="github", token_file=github_tok, repo="owner/private"),
+        },
+    )
+    default_tok = mixed.resolve_token(tmp_path)
+    assert mixed.resolve_project_endpoint("fj", mixed.projects["fj"], tmp_path, default_tok) == ("forgejo", "https://git.example.org", "fj-secret")
+    # Switching provider does NOT leak the Forgejo token to GitHub.
+    assert mixed.resolve_project_endpoint("gh_no_tok", mixed.projects["gh_no_tok"], tmp_path, default_tok) == ("github", GITHUB_API_URL, None)
+    assert mixed.resolve_project_endpoint("gh_with_tok", mixed.projects["gh_with_tok"], tmp_path, default_tok) == ("github", GITHUB_API_URL, "gh-secret")
+
+    with pytest.raises(BadEntry, match="requires a url"):
+        no_url = ForgeConfig(provider="forgejo", projects={"fj": ForgeProjectConfig(name="FJ", repo="owner/fj")})
+        no_url.resolve_project_endpoint("fj", no_url.projects["fj"], tmp_path, None)
+
+
+async def test_forge_mixed_github_and_forgejo_sync_and_pr(tmp_path: Path) -> None:
+    """A single ``ForgeSync`` plugin reconciles a GitHub project and a Forgejo
+    project side by side, reporting each provider on ``GET /forge/projects`` and
+    opening a GitHub PR with string labels on ``POST /forge/pr/{task}``."""
+    gh_token = tmp_path / "github.token"
+    gh_token.write_text("gh-test-token\n", encoding="utf-8")
+    fj_token = tmp_path / "forgejo.token"
+    fj_token.write_text("fj-test-token\n", encoding="utf-8")
+
+    gh = FakeGitHub("gh-test-token")
+    gh.add_issue("octo/demo", 3, "Fix empty input crash in parser", "Return [] when parse() receives an empty string.")
+    gh.set_labels("octo/demo", ["bug", "P1"])
+
+    fj = FakeForgejo("fj-test-token")
+    fj.add_issue("internal/tool", 9, "Add CLI version flag", "Print package version when --version is passed.")
+
+    bare_remote = tmp_path / "gh-remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(bare_remote)], check=True)
+
+    with gh.serve() as gh_url, fj.serve() as fj_url:
+        policy_patch = tmp_path / "policy.yml"
+        policy_patch.write_text("- id: policy\n  config:\n    auto_assign: true\n", encoding="utf-8")
+        forge_patch = tmp_path / "forge.yml"
+        forge_patch.write_text(
+            "- id: forge\n"
+            "  name: kindling.forge:ForgeSync\n"
+            "  config:\n"
+            "    provider: github\n"
+            f"    url: {gh_url}\n"
+            f"    token_file: {gh_token}\n"
+            "    projects:\n"
+            "      P-1:\n"
+            "        name: Octo Demo\n"
+            "        repo: octo/demo\n"
+            "        branch: main\n"
+            "        remote: origin\n"
+            "        grants: [labels, comment, push, pr]\n"
+            "        auto_triage: true\n"
+            "        pr_on: merged\n"
+            "      FJ-1:\n"
+            "        name: Internal Tool\n"
+            "        provider: forgejo\n"
+            f"        url: {fj_url}\n"
+            f"        token_file: {fj_token}\n"
+            "        repo: internal/tool\n"
+            "        branch: main\n"
+            "        grants: [comment]\n"
+            "        auto_triage: false\n"
+            "        pr_on: manual\n",
+            encoding="utf-8",
+        )
+
+        deployment = Deployment(tmp_path / "data", port_free(PORT), patches=(policy_patch, forge_patch))
+        deployment.setup()
+        subprocess.run(["git", "-C", str(deployment.repository), "remote", "add", "origin", str(bare_remote)], check=True)
+        subprocess.run(["git", "-C", str(deployment.repository), "push", "-q", "origin", "main"], check=True)
+
+        await deployment.start()
+        try:
+            async with signed_in(deployment, "olga", "Work/lead") as olga, signed_in(deployment, "rita") as rita:
+                listed = await olga.client.get("/forge/projects")
+                assert listed.status_code == 200, listed.text
+                by_id = {p["project"]: p for p in listed.json()}
+                assert by_id["P-1"]["provider"] == "github" and by_id["P-1"]["repo"] == "octo/demo"
+                assert by_id["FJ-1"]["provider"] == "forgejo" and by_id["FJ-1"]["repo"] == "internal/tool"
+
+                synced = await olga.client.post("/forge/sync")
+                assert synced.status_code == 200, synced.text
+                reports = {r["project"]: r for r in synced.json()["projects"]}
+                assert reports["P-1"]["created"] == ["P-1-3"]
+                assert reports["FJ-1"]["created"] == ["FJ-1-9"]
+
+                async def sealed() -> Json | None:
+                    props = await olga.task("P-1-3")
+                    return props if props.get("commit") else None
+
+                await until(sealed, "P-1-3 auto-assigned and sealed")
+                assert (await rita.take("P-1-3", attempt=1)).status_code == 201
+
+                async def published() -> Json | None:
+                    props = await olga.task("P-1-3")
+                    return props if props.get("pr_number") else None
+
+                done = await until(published, "ForgeSync to auto-publish GitHub PR for P-1-3")
+                assert done["pr_number"] == 100
+                assert done["pr_url"] == "https://github.com/octo/demo/pull/100"
+                assert gh.applied_labels[("octo/demo", 3)] == ["bug", "P1"]
+                assert gh.comments[("octo/demo", 3)] == ["Kindling opened pull request #100: https://github.com/octo/demo/pull/100"]
         finally:
             deployment.stop()
