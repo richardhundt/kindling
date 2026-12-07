@@ -1,0 +1,307 @@
+# Full autonomous Kindling software factory deployment.
+#
+# Machine-local settings (model endpoints, project repositories, Docker path,
+# and optional Forgejo integration) go in `kindling.patch.yml` beside this file
+# (gitignored; copy `kindling.patch.example.yml`). Firebox automatically loads
+# `kindling.patch.yml` whenever you run:
+#
+#   .venv/bin/python -m firebox plan kindling.yml
+#   .venv/bin/python -m firebox run kindling.yml
+#
+# Offline tests continue to use `tinderbox.yml` (function fallbacks, no models).
+
+# -- Durable log, per-role state, runtime, and agent trajectories -----------------
+
+- id: log
+  name: sqlite-log
+  config:
+    file: .data/work.log
+
+- id: state
+  name: sqlite-state
+  config:
+    file: .data/work.state
+
+- id: runtime
+  name: runtime
+  config:
+    protocols:
+      - protocols/plan.protocol.json
+      - protocols/triage.protocol.json
+      - protocols/work.protocol.json
+      - protocols/integrate.protocol.json
+    retry: {attempts: 3, delay: 1.0}
+
+- id: trajectory
+  name: trajectory
+  config:
+    file: .data/work.trajectories
+
+# -- Deterministic service roles --------------------------------------------------
+
+- id: workshop
+  name: kindling.workshop:Workshop
+  config:
+    role: Work/workshop
+    directory: .data/workspaces
+    passes: 3
+    containers: 2
+    memory: 1g
+    processes: 256
+    processors: 2
+
+- id: policy
+  name: kindling.triage:Policy
+  config:
+    role: Triage/policy
+    min_confidence: 0.80
+    auto_risks: [low]
+    auto_priorities: [P1, P2, P3]
+    auto_kinds: [bug, feature, refactor, docs, chore]
+    require_actionable: true
+    auto_assign: false
+
+- id: integrator
+  name: kindling.integrate:Integrator
+  config:
+    role: Integrate/coordinator
+    batch_size: 4
+    auto_resolve_conflicts: true
+
+# -- Shared agent toolsets (knowledge base, sandboxed shell, read-only review) ----
+
+- id: knowledge-tools
+  name: knowledge-tools
+  config:
+    roles: [Work/worker, Plan/planner, Work/reviewer, Integrate/resolver, Integrate/reviewer]
+
+- id: shell
+  name: kindling.shell:ShellMcp
+  config:
+    roles: [Work/worker, Integrate/resolver]
+    module: kindling.shell
+    prefix: shell
+    run_limit: 30
+
+- id: review
+  name: kindling.review:ReviewMcp
+  config:
+    roles: [Work/reviewer, Integrate/reviewer]
+    module: kindling.review
+    prefix: review
+
+# -- Autonomous model-backed roles (endpoints configured in kindling.patch.yml) ---
+
+- id: worker-agent
+  name: agent
+  config:
+    role: Work/worker
+    prompts: prompts/worker
+    brief: >-
+      You are the worker of a software factory. A lead assigns you a pass of a task of a project, and a
+      reviewer takes your patch, sends it back with what to fix (`priorFix` on the next pass), or drops
+      it. The task has a workspace, a copy of the project's files on a branch of its own, which your
+      record names: you change its files with the shell tools, and run commands in it, in a container
+      with no network. Each patch that you report is committed and the project's check is run on it, and
+      the reviewer reads what you changed and whether the check passed; your message says what you did
+      and why.
+    instructions:
+      Patch: Report your patch for this pass of the task.
+      patch: What you changed in the workspace, in which files, how it answers priorFix when non-empty, and the document and section it rests on.
+    limits: {request_limit: 15}
+    attempts: 3
+    settings: {temperature: 0.0, timeout: 180, parallel_tool_calls: false}
+
+- id: planner-agent
+  name: agent
+  config:
+    role: Plan/planner
+    prompts: prompts/planner
+    brief: >-
+      You are the planner of a software factory. The lead gives you a goal of a project, one sentence of
+      what the project should be able to do. You propose the tasks that reach it, one at a time: each with
+      a title, a brief that a worker can act on, and the component of the project that it is about.
+    instructions:
+      Propose: Propose the next task that the goal needs.
+      Finish: Say that the goal needs no more tasks.
+      taskId: A new id for the task, which no task of the project has; the plan's id, a dot and a number will do.
+      title: A few words that name the task.
+      brief: What the worker is to do, in two or three sentences.
+      componentId: The id of the component that the task is about, as the knowledge base has it.
+      summary: What you proposed, in a sentence.
+    limits: {request_limit: 12}
+    attempts: 3
+    settings: {temperature: 0.0, timeout: 180, parallel_tool_calls: false}
+
+- id: reviewer-agent
+  name: agent
+  config:
+    role: Work/reviewer
+    prompts: prompts/reviewer
+    brief: >-
+      You are the reviewer of a software factory. After the workshop commits a worker's patch and runs
+      the project's check, you inspect the sealed commit using your read-only git review tools and the
+      knowledge base—never modifying any files—and decide whether to Take the exact commit for merge,
+      Return it with concrete actionable fixes for the next pass, or Drop the task if it cannot be
+      completed as specified.
+    instructions:
+      Take: Accept the sealed commit for merge into the project's branch.
+      Return: Send the sealed patch back to the worker with concrete instructions for the next pass.
+      Drop: Drop the task as not done only when it cannot be completed as specified.
+      taken: The exact commit SHA from Sealed that you inspected and approve.
+      fix: Concrete, actionable instructions describing what failed or is wrong and how to fix it.
+      dropReason: Why the task cannot be completed as specified.
+    limits: {request_limit: 12}
+    attempts: 3
+    settings: {temperature: 0.0, timeout: 180, parallel_tool_calls: false}
+
+- id: classifier-decision
+  name: decision
+  config:
+    role: Triage/classifier
+    ontology: ontology.json
+    prompts: prompts/triage
+    confidence: confidence
+    brief: >-
+      You are the triage classifier of a software factory. Evaluate the incoming task's title and
+      brief to classify its kind, priority, autonomous execution risk, and whether it is specific
+      and actionable enough for an engineer to implement without clarifying questions.
+    instructions:
+      kind: What kind of software engineering task is this?
+      priority: How urgent is this task?
+      risk: What is the risk level of executing this task autonomously?
+      actionable: Is this task specific and actionable enough for an engineer to implement without asking clarifying questions?
+
+- id: resolver-agent
+  name: agent
+  config:
+    role: Integrate/resolver
+    prompts: prompts/resolver
+    brief: >-
+      You are the merge conflict resolver of a software factory. A task branch collided with recent
+      commits on the project's target branch (either a textual git merge conflict or a semantic test
+      failure after merging). Your integration worktree is already checked out with the conflict
+      state. Preserve both the target branch's changes and the task's intended behavior, remove all
+      conflict markers cleanly, run the project's tests in your container, and report your resolution.
+    instructions:
+      Resolved: Report how you resolved the merge conflict or semantic integration failure.
+      resolutionSummary: Concise summary of which files were resolved, how both sides were preserved, and what tests passed.
+    limits: {request_limit: 12}
+    attempts: 3
+    settings: {temperature: 0.0, timeout: 180, parallel_tool_calls: false}
+
+- id: integrate-reviewer-agent
+  name: agent
+  config:
+    role: Integrate/reviewer
+    prompts: prompts/integrate-reviewer
+    brief: >-
+      You are the integration reviewer of a software factory. An agent resolved a merge conflict or
+      semantic integration failure and the coordinator sealed the merge commit and ran the project's
+      check. Inspect the resolved commit with your read-only git review tools—verifying that no
+      conflict markers remain, no existing target-branch behavior or tests were dropped or weakened,
+      and the project check passed—then either ApproveResolution with the exact resolvedCommit SHA
+      or RejectResolution with concrete reasons.
+    instructions:
+      ApproveResolution: Approve the exact sealed resolution commit to land on the target branch.
+      RejectResolution: Reject the resolution if conflict markers remain, tests failed or were weakened, or changes were dropped.
+      takenCommit: The exact resolvedCommit SHA from SealedResolution that you inspected and approve.
+      dropReason: Concrete explanation of why the resolution was rejected.
+    limits: {request_limit: 10}
+    attempts: 3
+    settings: {temperature: 0.0, timeout: 180, parallel_tool_calls: false}
+
+# -- Knowledge base & log-to-KB fact bridge ---------------------------------------
+
+- id: knowledge
+  name: knowledge-server
+  config:
+    directory: .data/kb
+
+- id: bridge
+  name: bridge
+  config:
+    as: bridge
+    facts:
+      Plan:
+        Accept:
+          - {entity: Task, id: taskId, set: {title: title, brief: brief}}
+          - {link: of_project, from: {Task: taskId}, to: {Project: projectId}}
+          - {link: about, from: {Task: taskId}, to: {Component: componentId}}
+      Triage:
+        Classify:
+          - {entity: Task, id: taskId, set: {kind: kind, priority: priority, risk: risk, actionable: actionable, confidence: confidence}}
+        Proceed:
+          - {entity: Task, id: taskId, set: {triage_band: band, triage_decision: decision, triage_reason: policyReason}}
+        Escalate:
+          - {entity: Task, id: taskId, set: {triage_band: band, triage_reason: policyReason}}
+        Decide:
+          - {entity: Task, id: taskId, set: {triage_decision: decision, triage_reason: overrideNote}}
+      Work:
+        Assign:
+          - {entity: Task, id: taskId, set: {pass_id: passId, attempt: attempt, assigned_by: assignedBy}}
+        Unavailable:
+          - {entity: Task, id: taskId, set: {reason: reason, outcome: outcome}}
+        Patch:
+          - {entity: Task, id: taskId, set: {patch: patch}}
+        Sealed:
+          - {entity: Task, id: taskId, set: {commit: commit, check: check}}
+        Returned:
+          - {entity: Task, id: taskId, set: {fix: fix, outcome: outcome}}
+        Dropped:
+          - {entity: Task, id: taskId, set: {reason: dropReason, outcome: outcome}}
+        Merged:
+          - {entity: Task, id: taskId, set: {merge: merge, outcome: outcome}}
+        MergeFailed:
+          - {entity: Task, id: taskId, set: {reason: reason, outcome: outcome}}
+
+# -- HTTP / SSE surface, health monitoring, and supervision -----------------------
+
+- id: rest
+  name: rest
+  config:
+    title: Kindling
+
+- id: knowledge-routes
+  name: knowledge-routes
+
+- id: runtime-routes
+  name: runtime-routes
+
+- id: event-routes
+  name: event-routes
+
+- id: trajectory-routes
+  name: trajectory-routes
+
+- id: session
+  name: session
+  config:
+    cookie: kindling
+
+- id: cors
+  name: cors
+  config:
+    origins: ["http://localhost:5188"]
+
+- id: webserver
+  name: webserver
+  config:
+    host: 127.0.0.1
+    port: 8765
+
+- id: parts
+  name: kindling.parts:Parts
+
+- id: health
+  name: kindling.health:InferenceHealth
+  config:
+    interval: 0
+    timeout: 10.0
+
+- id: supervisor
+  name: supervisor
+  config:
+    restarts: 3
+    within: 60
+    give_up: leave

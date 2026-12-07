@@ -13,9 +13,9 @@ build/
 # The page's packages and its build.
 ui/node_modules/
 ui/dist/
-# This machine's model for the agent at the worker: copy model.example.yml.
+# Machine-local deployment overlay for kindling.yml (copy kindling.patch.example.yml).
+kindling.patch.yml
+# Legacy granular patches (still supported for custom compositions).
 model.yml
-# This machine's repositories of the projects: copy repositories.example.yml.
 repositories.yml
-# This machine's Forgejo configuration: copy forge.example.yml.
 forge.yml

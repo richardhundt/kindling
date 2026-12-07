@@ -1,0 +1,77 @@
+# Machine-local overlay for `kindling.yml`.
+#
+# Copy to `kindling.patch.yml` (gitignored) and fill in your model endpoints,
+# project repositories, Docker binary, and optional Forgejo config. Firebox
+# automatically loads `kindling.patch.yml` beside `kindling.yml` with zero
+# `--patch` flags:
+#
+#   .venv/bin/python -m firebox plan kindling.yml
+#   .venv/bin/python -m firebox run kindling.yml
+
+# -- LLM & decision model endpoints ----------------------------------------------
+
+- id: worker-agent
+  config:
+    model:
+      url: http://localhost:8000/v1
+      name: your-chat-model
+      # key_env: KINDLING_MODEL_KEY
+
+- id: planner-agent
+  config:
+    model:
+      url: http://localhost:8000/v1
+      name: your-chat-model
+
+- id: reviewer-agent
+  config:
+    model:
+      url: http://localhost:8000/v1
+      name: your-chat-model
+
+- id: classifier-decision
+  config:
+    model:
+      url: http://localhost:8001/v1
+      name: your-decision-model
+
+- id: resolver-agent
+  config:
+    model:
+      url: http://localhost:8000/v1
+      name: your-chat-model
+
+- id: integrate-reviewer-agent
+  config:
+    model:
+      url: http://localhost:8000/v1
+      name: your-chat-model
+
+# -- Project repositories & Docker sandbox ---------------------------------------
+
+- id: workshop
+  config:
+    docker: docker
+    image: python:3.13-slim
+    repositories:
+      demo:
+        path: /path/to/your/repo
+        branch: main
+        check: "python3 -m pytest -q"
+
+# -- Optional: Forgejo issue intake & PR publishing ------------------------------
+# - id: forge
+#   name: kindling.forge:ForgeSync
+#   config:
+#     url: https://git.example.org
+#     token_file: .data/keys/forge
+#     poll_interval: 0
+#     projects:
+#       demo:
+#         name: Demo
+#         repo: owner/demo
+#         branch: main
+#         remote: origin
+#         grants: [labels, comment, push, pr]
+#         auto_triage: true
+#         pr_on: merged

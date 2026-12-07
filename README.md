@@ -40,7 +40,11 @@ python3.13 -m venv .venv
 # Each key is written to .data/keys/<name>, and printed nowhere.
 ./setup.sh
 
-# Start the deployment (function worker): HTTP surface at http://localhost:8765 (/docs).
+# Start the full autonomous factory (Firebox auto-loads kindling.patch.yml):
+cp kindling.patch.example.yml kindling.patch.yml   # fill in your models, repos, and optional Forgejo
+.venv/bin/python -m firebox run kindling.yml
+
+# Or run offline with deterministic function fallbacks (no model endpoints needed):
 .venv/bin/python -m firebox run tinderbox.yml
 
 # Optional: import a project's architecture makeup as the operator.
