@@ -420,7 +420,7 @@
       },
       {
         "name": "reviewer",
-        "type": "User"
+        "type": "Agent"
       },
       {
         "name": "worker",
@@ -433,7 +433,7 @@
     ]
   },
   "head": {
-    "hash": "sha256:5fe51121e362852bab4c413375c35919e5f87ee42d33ba6205a31ce2ae39cc15",
+    "hash": "sha256:d315f881d9e7354035811d3e867bc80088d33b087580018ccd7e8ef57e8af1d2",
     "instructions": {
       "Assign": "Assign one pass of a task, of a project, to the workshop.",
       "Drop": "Drop the task: it ends as not done.",
@@ -457,7 +457,7 @@
           ],
           "verdict": "proved"
         },
-        "protocol": "sha256:5fe51121e362852bab4c413375c35919e5f87ee42d33ba6205a31ce2ae39cc15",
+        "protocol": "sha256:d315f881d9e7354035811d3e867bc80088d33b087580018ccd7e8ef57e8af1d2",
         "safe": {
           "by": [
             "transfer"

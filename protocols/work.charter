@@ -17,7 +17,7 @@ protocol Work {
     lead: User;
     workshop: Service;
     worker: Agent;
-    reviewer: User;
+    reviewer: Agent;
   }
 
   bindings {

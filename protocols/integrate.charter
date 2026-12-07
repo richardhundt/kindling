@@ -28,7 +28,7 @@ protocol Integrate {
     lead: User;
     coordinator: Service;
     resolver: Agent;
-    reviewer: User;
+    reviewer: Agent;
   }
 
   bindings {
