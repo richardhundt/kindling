@@ -1,0 +1,225 @@
+# Frozen multi-repo micro-benchmark corpus for Kindling harness evaluation.
+#
+# Each task checks out `repo` at `base_commit` into an isolated ephemeral
+# worktree, runs a Kindling Work enactment using the task's `brief`, and then
+# grades the resulting workspace commit by overlaying `test_files` from
+# `fix_commit` (hidden during worker execution) and executing `test_cmd`.
+#
+# Every task is verified with `kindling eval verify`: `base_commit` must fail
+# `test_cmd` and `fix_commit` must pass `test_cmd`.
+#
+# Splits:
+#   - `train` (8 tasks): visible to proposers during outer-loop search.
+#   - `held_out` (4 tasks): reserved strictly for Tier 2 promotion gating.
+
+tasks:
+  # -- Train split (8 tasks) ----------------------------------------------------
+
+  - id: tb-harness-telemetry
+    split: train
+    difficulty: medium
+    repo: ../tinderbox
+    base_commit: 0efaedd5e1000cc6234e2bbf2b9708ea6a39626b
+    fix_commit: 0badb6d
+    title: Add AG-UI harness/usage telemetry and AgentConfig capabilities
+    brief: >-
+      Emit official AG-UI CustomEvent payloads for `harness` (per-turn canonical
+      `harness_hash` covering prompts, brief, instructions, limits, settings,
+      capabilities, and offered toolset fingerprints) and `usage` (per-step token,
+      request, and tool-call counts, even on UsageLimitExceeded). Roll `harness_hash`
+      and summed `usage` into Recorder's `Run.outcome` JSON, add `Prompts.fingerprint()`,
+      `Toolsets.offer(..., fingerprint=...)`, and `AgentConfig.capabilities`.
+    test_files:
+      - tests/runtime/test_harness_telemetry.py
+      - tests/actors/test_agent.py
+    test_cmd: pytest -q tests/runtime/test_harness_telemetry.py tests/actors/test_agent.py
+
+  - id: fb-apply-nested-group
+    split: train
+    difficulty: easy
+    repo: ../firebox
+    base_commit: 7f4739ade23159046632df8bd55ebd0b2a5ddcfc
+    fix_commit: 5dfef02
+    title: Make Kernel.apply detect changed plugins inside nested groups and includes
+    brief: >-
+      Update `Kernel.apply` in `src/firebox/kernel.py` so live config updates
+      detect and replace changed plugins nested inside groups, including plugins
+      defined in included YAML files, rather than only top-level entries.
+    test_files:
+      - tests/test_changes.py
+    test_cmd: pytest -q tests/test_changes.py
+
+  - id: fb-run-until-stopped
+    split: train
+    difficulty: medium
+    repo: ../firebox
+    base_commit: df5327d09ae6bb113b813fd72f399e843d296347
+    fix_commit: 008375e
+    title: Keep Kernel.run alive until explicitly stopped rather than exiting on task completion
+    brief: >-
+      Change `Kernel.run` lifecycle semantics in `src/firebox/kernel.py` (and CLI
+      / supervisor integration) so a running kernel stays alive until explicitly
+      stopped via `stop()` or signal instead of exiting as soon as background
+      tasks finish.
+    test_files:
+      - tests/test_config.py
+      - tests/test_groups.py
+      - tests/test_kernel.py
+      - tests/test_lifecycle.py
+      - tests/test_supervision.py
+    test_cmd: pytest -q tests/test_kernel.py tests/test_lifecycle.py tests/test_supervision.py
+
+  - id: fb-group-in-place
+    split: train
+    difficulty: hard
+    repo: ../firebox
+    base_commit: bde69bcd9b0683042ee8f51c1515925f5ca53f08
+    fix_commit: bcfc487
+    title: Support in-place group updates and plugin self-revision in Firebox
+    brief: >-
+      Update Firebox (`src/firebox/kernel.py`, `group.py`, `plugin.py`, `config.py`)
+      so plugin metadata is read at each use, groups can be updated in place without
+      tearing down unaffected siblings, and a plugin can revise its own entry.
+    test_files:
+      - tests/kernel_plugins.py
+      - tests/test_changes.py
+      - tests/test_groups.py
+    test_cmd: pytest -q tests/test_changes.py tests/test_groups.py
+
+  - id: ch-rec11-record-slot
+    split: train
+    difficulty: easy
+    repo: ../charter
+    base_commit: 6f1a635adb9d6a035314ceb4c17cbb840c89b3e3
+    fix_commit: 89b84be
+    title: Reject records containing a slot from another enactment (REC-11)
+    brief: >-
+      Enforce rule REC-11 in the engine's record reader so passing a record
+      containing a message slot whose entry keys belong to a different enactment
+      raises an invalid-record error instead of silently accepting it.
+    test_files:
+      - tests/engine/test_record.py
+    test_cmd: pytest -q tests/engine/test_record.py
+
+  - id: ch-typ-rules
+    split: train
+    difficulty: medium
+    repo: ../charter
+    base_commit: 07c55e539aacb01c73fc0d256bf9e1872df58d35
+    fix_commit: 323e63a
+    title: Enforce distinct type validation rules TYP-1 through TYP-5
+    brief: >-
+      Update the model and AIL compiler so invalid parameter types report the
+      specific specification rule IDs TYP-1 through TYP-5 cleanly across model
+      construction and charter compilation.
+    test_files:
+      - tests/bspl/test_param_types.py
+      - tests/wire/test_charter_refusals.py
+      - tests/wire/test_constructors.py
+      - tests/wire/test_decimal_digits.py
+      - tests/wire/test_reader_kinds.py
+    test_cmd: pytest -q tests/bspl/test_param_types.py tests/wire/test_charter_refusals.py tests/wire/test_constructors.py tests/wire/test_decimal_digits.py tests/wire/test_reader_kinds.py
+
+  - id: ch-compact-cells
+    split: train
+    difficulty: hard
+    repo: ../charter
+    base_commit: 6a4b29e24a02e576d37f5a2a4dfb23dcc5109212
+    fix_commit: 2510fd3
+    title: Represent peer records as compact cells storing each value once
+    brief: >-
+      Replace per-message value duplication in peer records with compact cells
+      (`cells` list storing each parameter value once alongside the names of
+      messages referencing it), updating engine reading, application, and record
+      validation accordingly.
+    test_files:
+      - tests/engine/test_record.py
+      - tests/engine/test_engine.py
+    test_cmd: pytest -q tests/engine/test_record.py tests/engine/test_engine.py
+
+  - id: ch-rename-protocol-pkg
+    split: train
+    difficulty: medium
+    repo: ../charter
+    base_commit: 9390200c05e027b58e429d8b8cc13ec514be3060
+    fix_commit: 7bc0bc0
+    title: Rename charter.document package to charter.protocol across sources and tests
+    brief: >-
+      Rename `src/charter/document/` (including `document.py`) to
+      `src/charter/protocol/` and update all internal imports, exports, examples,
+      and tests so `charter.protocol` is the single canonical package path.
+    test_files:
+      - tests/wire/test_document.py
+      - tests/wire/test_charter_documents.py
+    test_cmd: pytest -q tests/wire/test_document.py tests/wire/test_charter_documents.py
+
+  # -- Held-out split (4 tasks — never shown to proposer during search) ---------
+
+  - id: tb-protocol-migration
+    split: held_out
+    difficulty: hard
+    repo: ../tinderbox
+    base_commit: f8ea3ab8a8f3ae36d44cbc4afb81d59286a4bf3f
+    fix_commit: d575b3a
+    title: Support content-addressed protocol versioning and zero-downtime draining
+    brief: >-
+      Lazily record protocol bodies in the host log (`host.protocol/1`,
+      `kind: defined`) and cache them in `StateStore` (`SqliteState.FORM = 2`) so
+      upgraded deployments recover prior versions of configured protocol names as
+      draining protocols from state or full replay, allow empty-log/unused-protocol
+      swaps without StateMismatchError, and span active + draining versions in
+      Runtime, RoleClient, RoleActor (`versions` / `protocol_hash`), Bridge, and REST.
+    test_files:
+      - tests/host/test_host_migration.py
+      - tests/runtime/test_runtime_migration.py
+      - tests/host/test_state.py
+    test_cmd: pytest -q tests/host/test_host_migration.py tests/runtime/test_runtime_migration.py tests/host/test_state.py
+
+  - id: fb-service-realms
+    split: held_out
+    difficulty: hard
+    repo: ../firebox
+    base_commit: bcfc487da8c35525235d698c707dfef2d18eb875
+    fix_commit: 9f07f92
+    title: Add service realms to isolate plugin services across groups
+    brief: >-
+      Implement service realms in Firebox (`src/firebox/kernel.py`, `config.py`,
+      `plugin.py`, `group.py`) so services are shared across the kernel by default
+      and scoped to an isolated realm whenever a plugin or group entry declares one.
+    test_files:
+      - tests/test_realms.py
+      - tests/test_groups.py
+      - tests/test_config.py
+    test_cmd: pytest -q tests/test_realms.py tests/test_groups.py tests/test_config.py
+
+  - id: fb-hmr-plugin
+    split: held_out
+    difficulty: hard
+    repo: ../firebox
+    base_commit: 9f07f92d6fe144928978fffece654c377d4a5761
+    fix_commit: df5327d
+    title: Add HMR plugin to reload changed Python source modules while the kernel runs
+    brief: >-
+      Implement the `hmr` plugin (`src/firebox/hmr.py`) that watches Python source
+      files for changes while the kernel is running, reloads modified modules
+      safely, and remounts affected plugins in place.
+    test_files:
+      - tests/test_hmr.py
+      - tests/hmr_trace.py
+    test_cmd: pytest -q tests/test_hmr.py
+
+  - id: ch-msg9-entry-keys
+    split: held_out
+    difficulty: medium
+    repo: ../charter
+    base_commit: 057eeafdd0b4ddca80730659e2af2b42d31fc3b6
+    fix_commit: 11a6c1b
+    title: Enforce MSG-9 requiring every message to carry every protocol entry key
+    brief: >-
+      Enforce rule MSG-9 in the protocol validator so every message in a protocol
+      must declare every entry key (`@key` parameter), rejecting protocols with
+      messages missing an entry key.
+    test_files:
+      - tests/wire/test_refusals.py
+      - tests/wire/test_charter_refusals.py
+    test_cmd: pytest -q tests/wire/test_refusals.py tests/wire/test_charter_refusals.py

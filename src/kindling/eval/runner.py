@@ -1,0 +1,578 @@
+"""Tier 1 offline harness evaluation runner over frozen multi-repo benchmark tasks.
+
+Each ``BenchmarkTask`` in ``evals/corpus.yml`` pins a real git repository's
+``base_commit`` and ``fix_commit`` along with hidden grading ``test_files`` and
+a targeted ``test_cmd``. For every task, the runner:
+
+1. Clones ``repo`` into an isolated temporary repository on branch ``eval`` at
+   ``base_commit`` (leaving the real checkout untouched).
+2. Grades candidate commits by copying hidden ``test_files`` from ``fix_commit``
+   into an isolated grading checkout and running ``test_cmd`` deterministically.
+3. Supports both fast task verification (``verify_task``: confirms ``base_commit``
+   fails and ``fix_commit`` passes) and full isolated Kindling deployment runs
+   (``run_eval``) that write Meta-Harness archives under ``evals/iter-NNN/``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from charter.engine import Engine
+from firebox import Entry, Kernel, plugins
+from pydantic import BaseModel, ConfigDict
+
+from tinderbox.knowledge import Ontology, Ref
+from tinderbox.log import Log, SqliteLog
+from tinderbox.runtime import Runtime
+from tinderbox.service import KnowledgeService
+from tinderbox.trajectory import SqliteTrajectories
+
+from kindling.workshop import pass_id as make_pass_id
+
+from kindling.eval.diagnostics import (
+    DiagnosticReport,
+    analyze_stores,
+    export_archive,
+    format_report,
+)
+
+
+class BenchmarkTask(BaseModel):
+    """One frozen coding task in ``evals/corpus.yml``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    split: Literal["train", "held_out"]
+    difficulty: Literal["easy", "medium", "hard"] = "medium"
+    repo: str
+    base_commit: str
+    fix_commit: str
+    title: str
+    brief: str
+    test_files: list[str]
+    test_cmd: str
+
+
+class Corpus(BaseModel):
+    """Validated benchmark corpus file."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tasks: list[BenchmarkTask]
+
+
+@dataclass(frozen=True)
+class GradeResult:
+    """Deterministic grading outcome for a single workspace revision."""
+
+    passed: bool
+    returncode: int
+    duration_s: float
+    stdout: str
+    stderr: str
+
+
+@dataclass(frozen=True)
+class VerifyResult:
+    """Sanity check proving a corpus task fails at ``base_commit`` and passes at ``fix_commit``."""
+
+    task_id: str
+    base_failed: bool
+    fix_passed: bool
+    base_grade: GradeResult
+    fix_grade: GradeResult
+
+    @property
+    def valid(self) -> bool:
+        return self.base_failed and self.fix_passed
+
+
+@dataclass
+class TaskEvalResult:
+    """Combined grading and workflow outcome for one evaluated benchmark task."""
+
+    task_id: str
+    split: str
+    passed: bool
+    returncode: int
+    grade_duration_s: float
+    enactment_outcome: str
+    passes: int
+    harness_hashes: list[str] = field(default_factory=list)
+    tokens_in: int = 0
+    tokens_out: int = 0
+    commit: str = ""
+    stderr_tail: str = ""
+
+
+@dataclass
+class EvalRunResult:
+    """Summary of a full Tier 1 evaluation iteration."""
+
+    iteration_dir: Path
+    split: str
+    total: int
+    passed: int
+    pass_rate: float
+    tasks: list[TaskEvalResult]
+    report: DiagnosticReport
+
+
+def load_corpus(
+    corpus_path: str | Path,
+    *,
+    split: Literal["train", "held_out", "all"] = "all",
+    task_ids: Sequence[str] | None = None,
+) -> list[BenchmarkTask]:
+    """Load and filter benchmark tasks from ``corpus_path``."""
+    path = Path(corpus_path)
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    corpus = Corpus.model_validate(raw)
+    tasks = corpus.tasks
+    if split != "all":
+        tasks = [t for t in tasks if t.split == split]
+    if task_ids is not None:
+        wanted = set(task_ids)
+        tasks = [t for t in tasks if t.id in wanted]
+        missing = sorted(wanted - {t.id for t in tasks})
+        if missing:
+            raise ValueError(f"unknown task id(s) in {path}: {', '.join(missing)}")
+    return tasks
+
+
+def resolve_repo(task: BenchmarkTask, root: Path) -> Path:
+    """Resolve ``task.repo`` relative to ``root``."""
+    return (root / task.repo).resolve()
+
+
+def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _git_show_bytes(repo: Path, rev: str, rel_path: str) -> bytes:
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "show", f"{rev}:{rel_path}"],
+        check=True,
+        capture_output=True,
+    )
+    return proc.stdout
+
+
+def _checkout_archive(source_repo: Path, commit: str, dest: Path) -> None:
+    """Materialize ``source_repo`` at ``commit`` into ``dest`` as a clean git repo on branch ``eval``."""
+    dest.mkdir(parents=True, exist_ok=True)
+    # Extract commit tree without mutating the source repository's index or worktree.
+    archive = subprocess.Popen(
+        ["git", "-C", str(source_repo), "archive", commit],
+        stdout=subprocess.PIPE,
+    )
+    assert archive.stdout is not None
+    try:
+        subprocess.run(["tar", "-x", "-C", str(dest)], stdin=archive.stdout, check=True)
+    finally:
+        archive.stdout.close()
+        rc = archive.wait()
+        if rc != 0:
+            raise subprocess.CalledProcessError(rc, ["git", "archive", commit])
+    _git(dest, "init", "-q", "-b", "eval")
+    _git(dest, "config", "user.name", "eval")
+    _git(dest, "config", "user.email", "eval@example.invalid")
+    _git(dest, "add", "-A")
+    _git(dest, "commit", "-q", "-m", f"base {commit[:7]}")
+
+
+def _repo_python(source_repo: Path) -> Path:
+    """Return the repository's local virtualenv Python if it has ``pytest``, else ``sys.executable``."""
+    candidate = source_repo / ".venv" / "bin" / "python"
+    if candidate.is_file():
+        probe = subprocess.run([str(candidate), "-c", "import pytest"], capture_output=True)
+        if probe.returncode == 0:
+            return candidate
+    return Path(sys.executable)
+
+
+def _prepare_test_command(test_cmd: str, python: Path) -> list[str]:
+    parts = shlex.split(test_cmd)
+    if parts and parts[0] == "pytest":
+        return [str(python), "-m", "pytest", *parts[1:]]
+    return parts
+
+
+def grade_workspace(
+    candidate_tree: Path,
+    *,
+    source_repo: Path,
+    fix_commit: str,
+    test_files: Sequence[str],
+    test_cmd: str,
+    timeout: float = 120.0,
+) -> GradeResult:
+    """Overlay hidden ``test_files`` from ``fix_commit`` onto a copy of ``candidate_tree`` and run ``test_cmd``."""
+    with tempfile.TemporaryDirectory(prefix="kindling-grade-") as tmp:
+        grading = Path(tmp) / "tree"
+        shutil.copytree(candidate_tree, grading, ignore=shutil.ignore_patterns(".git", ".venv", "__pycache__", ".pytest_cache"))
+        for rel in test_files:
+            dest = grading / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(_git_show_bytes(source_repo, fix_commit, rel))
+
+        python = _repo_python(source_repo)
+        cmd = _prepare_test_command(test_cmd, python)
+        env = {
+            **os.environ,
+            "PYDANTIC_AI_NO_BANNER": "1",
+            "PYTHONPATH": str(grading / "src"),
+        }
+        started = time.monotonic()
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=str(grading),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+            elapsed = round(time.monotonic() - started, 3)
+            return GradeResult(
+                passed=proc.returncode == 0,
+                returncode=proc.returncode,
+                duration_s=elapsed,
+                stdout=proc.stdout[-4000:],
+                stderr=proc.stderr[-4000:],
+            )
+        except subprocess.TimeoutExpired as error:
+            elapsed = round(time.monotonic() - started, 3)
+            return GradeResult(
+                passed=False,
+                returncode=124,
+                duration_s=elapsed,
+                stdout=(error.stdout.decode("utf-8", errors="replace") if isinstance(error.stdout, bytes) else (error.stdout or ""))[-4000:],
+                stderr=f"timeout after {timeout:g}s",
+            )
+
+
+def verify_task(task: BenchmarkTask, root: Path, *, timeout: float = 120.0) -> VerifyResult:
+    """Verify that ``task`` fails ``test_cmd`` at ``base_commit`` and passes at ``fix_commit``."""
+    repo = resolve_repo(task, root)
+    with tempfile.TemporaryDirectory(prefix=f"kindling-verify-{task.id}-") as tmp:
+        base_dir = Path(tmp) / "base"
+        fix_dir = Path(tmp) / "fix"
+        _checkout_archive(repo, task.base_commit, base_dir)
+        _checkout_archive(repo, task.fix_commit, fix_dir)
+        base_grade = grade_workspace(
+            base_dir,
+            source_repo=repo,
+            fix_commit=task.fix_commit,
+            test_files=task.test_files,
+            test_cmd=task.test_cmd,
+            timeout=timeout,
+        )
+        fix_grade = grade_workspace(
+            fix_dir,
+            source_repo=repo,
+            fix_commit=task.fix_commit,
+            test_files=task.test_files,
+            test_cmd=task.test_cmd,
+            timeout=timeout,
+        )
+    return VerifyResult(
+        task_id=task.id,
+        base_failed=not base_grade.passed,
+        fix_passed=fix_grade.passed,
+        base_grade=base_grade,
+        fix_grade=fix_grade,
+    )
+
+
+def next_iteration_dir(evals_root: Path) -> Path:
+    """Return the next sequential ``evals/iter-NNN`` directory path."""
+    evals_root.mkdir(parents=True, exist_ok=True)
+    existing = [
+        int(p.name.split("-", 1)[1])
+        for p in evals_root.iterdir()
+        if p.is_dir() and p.name.startswith("iter-") and p.name.split("-", 1)[1].isdigit()
+    ]
+    nxt = (max(existing) + 1) if existing else 0
+    return evals_root / f"iter-{nxt:03d}"
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _auto_take_reviewer(turn: Any) -> Any:
+    """Deterministic reviewer that accepts any sealed commit (used for Work/worker solo evals)."""
+    templates = [t for t in turn["templates"] if t["message"] == "Take"]
+    if not templates:
+        return None
+    template = templates[0]
+    commit = template["in"].get("commit", "")
+    return Engine.fill(template, {"taken": commit})
+
+
+async def run_eval_with_actor(
+    tasks: Sequence[BenchmarkTask],
+    *,
+    root: Path,
+    out_dir: Path,
+    split: str,
+    worker_entry: Entry,
+    reviewer_entry: Entry | None = None,
+    extra_entries: Sequence[Entry] = (),
+    workshop_overrides: dict[str, Any] | None = None,
+    passes: int = 1,
+    timeout_per_task: float = 300.0,
+    harness_patch_text: str | None = None,
+    manifest_extra: dict[str, Any] | None = None,
+) -> EvalRunResult:
+    """Execute ``tasks`` in isolated ephemeral Kindling deployments and export a Meta-Harness archive.
+
+    Each task runs against a clean git clone at ``base_commit`` with its own
+    isolated ``Workshop`` workspace, then is graded by overlaying hidden
+    ``test_files`` from ``fix_commit`` and running ``test_cmd``.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    work_proto = (root / "protocols" / "work.protocol.json").resolve()
+    ontology_path = (root / "ontology.yml").resolve()
+    ontology_data = yaml.safe_load(ontology_path.read_text(encoding="utf-8"))
+
+    with tempfile.TemporaryDirectory(prefix="kindling-eval-run-") as tmp:
+        run_root = Path(tmp)
+        data_dir = run_root / "data"
+        data_dir.mkdir()
+        kb_dir = data_dir / "kb"
+        repos_dir = run_root / "repos"
+        repos_dir.mkdir()
+
+        # Prepare ephemeral git clones at base_commit for every task.
+        repo_map: dict[str, dict[str, Any]] = {}
+        task_clones: dict[str, tuple[Path, Path]] = {}
+        for task in tasks:
+            source_repo = resolve_repo(task, root)
+            clone_dir = repos_dir / task.id
+            _checkout_archive(source_repo, task.base_commit, clone_dir)
+            task_clones[task.id] = (source_repo, clone_dir)
+            repo_map[task.id] = {
+                "path": str(clone_dir),
+                "branch": "eval",
+            }
+
+        # Seed KnowledgeBase with one Project + Task per benchmark task.
+        with KnowledgeService.create(kb_dir, Ontology.model_validate(ontology_data)) as service:
+            asyncio.get_running_loop()  # ensure loop active
+            await service.administration.load(json.loads(work_proto.read_text(encoding="utf-8")))
+            for scope in ("Project:read", "Project:write", "Component:read", "Task:read", "Task:write", "knowledge.marks:read", "knowledge.marks:write"):
+                await service.administration.grant("bridge", scope)
+            for scope in ("Project:read", "Component:read", "Task:read"):
+                await service.administration.grant("Work/worker", scope)
+                await service.administration.grant("Work/reviewer", scope)
+            for task in tasks:
+                await service.knowledge.put("Project", {"project_id": task.id, "name": task.id, "branch": "eval"})
+                await service.knowledge.put(
+                    "Task",
+                    {"task_id": task.id, "title": task.title, "brief": task.brief},
+                )
+                await service.knowledge.link(Ref(type="Task", id=task.id), "of_project", Ref(type="Project", id=task.id))
+
+        port = _free_port()
+        reviewer = reviewer_entry or Entry(
+            id="reviewer",
+            name="function",
+            config={"role": "Work/reviewer", "function": f"{__name__}:_auto_take_reviewer"},
+        )
+        entries = [
+            Entry(id="log", name="sqlite-log", config={"file": "data/work.log"}),
+            Entry(id="state", name="sqlite-state", config={"file": "data/work.state"}),
+            Entry(id="knowledge", name="knowledge-server", config={"directory": "data/kb"}),
+            Entry(id="runtime", name="runtime", config={"protocols": [str(work_proto)]}),
+            Entry(id="trajectory", name="trajectory", config={"file": "data/work.trajectories"}),
+            Entry(id="rest", name="rest", config={"title": "Kindling Eval"}),
+            Entry(id="turns", name="runtime-routes"),
+            Entry(id="webserver", name="webserver", config={"host": "127.0.0.1", "port": port}),
+            Entry(
+                id="workshop",
+                name="kindling.workshop:Workshop",
+                config={
+                    "role": "Work/workshop",
+                    "directory": "data/workspaces",
+                    "repositories": repo_map,
+                    "passes": passes,
+                    "containers": 1,
+                    **(workshop_overrides or {}),
+                },
+            ),
+            Entry(id="knowledge-tools", name="knowledge-tools", config={"roles": ["Work/worker", "Work/reviewer"]}),
+            Entry(id="shell", name="kindling.shell:ShellMcp", config={"roles": ["Work/worker"], "module": "kindling.shell", "prefix": "shell", "run_limit": 30}),
+            worker_entry,
+            reviewer,
+            *extra_entries,
+        ]
+
+        kernel = Kernel(plugins(entries), root=run_root)
+        await kernel.start(strict=True)
+        try:
+            runtime = kernel.get(Runtime)
+            log = kernel.get(Log)
+            lead = runtime.acting("Work/lead")
+
+            for task in tasks:
+                opening = lead.opening()
+                assert opening is not None
+                pid = make_pass_id(task.id, 1)
+                tx = Engine.fill(
+                    opening["templates"][0],
+                    {
+                        "passId": pid,
+                        "taskId": task.id,
+                        "projectId": task.id,
+                        "title": task.title,
+                        "brief": task.brief,
+                        "assignedBy": "eval",
+                        "attempt": 1,
+                        "priorCommit": "",
+                        "priorFix": "",
+                    },
+                )
+                lead.submit(tx, by="eval")
+
+                # Wait for this task to reach Merged, Dropped, Unavailable, Returned(not_done), or Parked.
+                async with asyncio.timeout(timeout_per_task):
+                    while True:
+                        entries_so_far = log.read(0, 10000)
+                        finished = False
+                        for kept in entries_so_far:
+                            val = kept.value
+                            if val.get("form") == "host.entry/1" and val.get("kind") == "sent":
+                                msg = val["message"]
+                                seen_pid = (msg.get("keys") or {}).get("passId", "")
+                                if seen_pid.startswith(f"{task.id}.p"):
+                                    mname = msg.get("message")
+                                    out = msg.get("out") or {}
+                                    if mname in ("Merged", "Dropped", "MergeFailed", "Unavailable") or (mname == "Returned" and out.get("outcome") in ("exhausted", "not_done")):
+                                        finished = True
+                                        break
+                            elif val.get("form") == "host.turn/1" and val.get("kind") == "parked":
+                                seen_pid = (val.get("keys") or {}).get("passId", "")
+                                if seen_pid.startswith(f"{task.id}.p"):
+                                    finished = True
+                                    break
+                        if finished:
+                            break
+                        await asyncio.sleep(0.05)
+        finally:
+            await kernel.stop()
+
+        # Kernel cleanly stopped; analyze log + trajectories and grade each task's resulting clone.
+        with SqliteLog.open(data_dir / "work.log") as log_store, SqliteTrajectories.open(data_dir / "work.trajectories") as traj_store:
+            report = analyze_stores(log_store, traj_store)
+            by_task = {rep.task_id: rep for rep in report.enactments}
+            task_results: list[TaskEvalResult] = []
+            for task in tasks:
+                source_repo, clone_dir = task_clones[task.id]
+                head_sha = _git(clone_dir, "rev-parse", "HEAD").stdout.strip()
+                grade = grade_workspace(
+                    clone_dir,
+                    source_repo=source_repo,
+                    fix_commit=task.fix_commit,
+                    test_files=task.test_files,
+                    test_cmd=task.test_cmd,
+                )
+                rep = by_task.get(task.id)
+                task_results.append(
+                    TaskEvalResult(
+                        task_id=task.id,
+                        split=task.split,
+                        passed=grade.passed,
+                        returncode=grade.returncode,
+                        grade_duration_s=grade.duration_s,
+                        enactment_outcome=rep.outcome if rep else "missing",
+                        passes=rep.passes if rep else 0,
+                        harness_hashes=list(rep.harness_hashes) if rep else [],
+                        tokens_in=rep.usage["input_tokens"] if rep else 0,
+                        tokens_out=rep.usage["output_tokens"] if rep else 0,
+                        commit=head_sha,
+                        stderr_tail=(grade.stderr or grade.stdout)[-600:],
+                    )
+                )
+
+            passed_count = sum(1 for r in task_results if r.passed)
+            pass_rate = round(passed_count / len(task_results), 4) if task_results else 0.0
+            scores_doc = {
+                "split": split,
+                "total": len(task_results),
+                "passed": passed_count,
+                "pass_rate": pass_rate,
+                "pass1_take_rate": report.overall.pass1_take_rate,
+                "convergence_rate": report.overall.convergence_rate,
+                "parked_enactments": report.overall.parked_enactments,
+                "avg_tokens_in": report.overall.avg_tokens_in,
+                "avg_tokens_out": report.overall.avg_tokens_out,
+                "tasks": [asdict(r) for r in task_results],
+            }
+            manifest_doc = {
+                "split": split,
+                "task_ids": [t.id for t in tasks],
+                "passes": passes,
+                "created_at": time.time(),
+                **(manifest_extra or {}),
+            }
+            export_archive(
+                out_dir,
+                log=log_store,
+                trajectories=traj_store,
+                report=report,
+                scores=scores_doc,
+                manifest=manifest_doc,
+                harness_patch=harness_patch_text,
+            )
+
+    return EvalRunResult(
+        iteration_dir=out_dir,
+        split=split,
+        total=len(task_results),
+        passed=passed_count,
+        pass_rate=pass_rate,
+        tasks=task_results,
+        report=report,
+    )
+
+
+def format_eval_result(result: EvalRunResult) -> str:
+    """Render a concise terminal summary of an ``EvalRunResult``."""
+    lines = [
+        f"Eval archive: {result.iteration_dir}",
+        f"Split: {result.split}  Passed: {result.passed}/{result.total} ({result.pass_rate * 100:.1f}%)",
+        "",
+    ]
+    for t in result.tasks:
+        mark = "PASS" if t.passed else "FAIL"
+        lines.append(
+            f"  [{mark}] {t.task_id:24s} outcome={t.enactment_outcome:11s} passes={t.passes} "
+            f"grade={t.grade_duration_s:5.1f}s tok={t.tokens_in}/{t.tokens_out}"
+        )
+    lines.append("")
+    lines.append(format_report(result.report))
+    return "\n".join(lines)

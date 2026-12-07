@@ -18,7 +18,9 @@ import typer
 
 app = typer.Typer(name="kindling", help="Operate and inspect a Kindling software factory deployment.", no_args_is_help=True)
 dep_app = typer.Typer(help="Manage task dependencies.")
+eval_app = typer.Typer(help="Run Tier 0 trace diagnostics and Tier 1 offline harness evaluations.", no_args_is_help=True)
 app.add_typer(dep_app, name="dep")
+app.add_typer(eval_app, name="eval")
 
 DEFAULT_API = "http://127.0.0.1:8765"
 DEFAULT_KEYS_DIR = Path(__file__).resolve().parents[2] / ".data" / "keys"
@@ -657,6 +659,134 @@ def queue_flush(
         return
     started = res.get("started", [])
     typer.echo(f"Started batches: {', '.join(started)}" if started else "No queued tasks to flush.")
+
+
+@app.command("diagnostics")
+def diagnostics_cmd(
+    data: Annotated[Path, typer.Option("--data", "-d", help="Directory containing work.log and work.trajectories.")] = Path(".data"),
+    export: Annotated[Path | None, typer.Option("--export", help="Optional directory to write an uncompressed Meta-Harness archive.")] = None,
+    as_json: JsonOpt = False,
+) -> None:
+    """Analyze work.log and work.trajectories for rejected reviews, friction, and usage."""
+    from tinderbox.log import SqliteLog
+    from tinderbox.trajectory import SqliteTrajectories
+    from kindling.eval import analyze_deployment, analyze_stores, export_archive, format_report
+
+    log_path = data / "work.log"
+    if not log_path.is_file():
+        typer.echo(f"error: log file not found: {log_path}", err=True)
+        raise typer.Exit(code=1)
+    if export is not None:
+        traj_path = data / "work.trajectories"
+        with SqliteLog.open(log_path) as log_store:
+            if traj_path.is_file():
+                with SqliteTrajectories.open(traj_path) as traj_store:
+                    report = analyze_stores(log_store, traj_store)
+                    export_archive(export, log=log_store, trajectories=traj_store, report=report, manifest={"source": str(data.resolve())})
+            else:
+                report = analyze_stores(log_store, None)
+                export_archive(export, log=log_store, trajectories=None, report=report, manifest={"source": str(data.resolve())})
+    else:
+        report = analyze_deployment(data)
+    if as_json:
+        typer.echo(json.dumps(report.to_dict(), indent=2))
+        return
+    typer.echo(format_report(report))
+    if export is not None:
+        typer.echo(f"Exported archive to {export}")
+
+
+@eval_app.command("list")
+def eval_list(
+    corpus: Annotated[Path, typer.Option("--corpus", help="Path to corpus.yml.")] = Path("evals/corpus.yml"),
+    split: Annotated[str, typer.Option("--split", help="Filter split: train, held_out, or all.")] = "all",
+    as_json: JsonOpt = False,
+) -> None:
+    """List frozen benchmark tasks in the evaluation corpus."""
+    from kindling.eval import load_corpus
+
+    tasks_found = load_corpus(corpus, split=split)  # type: ignore[arg-type]
+    if as_json:
+        typer.echo(json.dumps([t.model_dump() for t in tasks_found], indent=2))
+        return
+    for t in tasks_found:
+        typer.echo(f"{t.id:24s} {t.split:8s} {t.difficulty:6s} {t.repo:14s} {t.base_commit[:7]}..{t.fix_commit[:7]}  {t.title}")
+
+
+@eval_app.command("verify")
+def eval_verify(
+    corpus: Annotated[Path, typer.Option("--corpus", help="Path to corpus.yml.")] = Path("evals/corpus.yml"),
+    split: Annotated[str, typer.Option("--split", help="Filter split: train, held_out, or all.")] = "all",
+    task: Annotated[list[str] | None, typer.Option("--task", "-t", help="Verify specific task id(s).")] = None,
+    timeout: Annotated[float, typer.Option("--timeout", help="Per-command timeout in seconds.")] = 120.0,
+) -> None:
+    """Verify corpus tasks fail at base_commit and pass at fix_commit."""
+    from kindling.eval import load_corpus, verify_task
+
+    root = corpus.resolve().parent.parent
+    selected = load_corpus(corpus, split=split, task_ids=task)  # type: ignore[arg-type]
+    failures = 0
+    for item in selected:
+        res = verify_task(item, root, timeout=timeout)
+        status = "OK" if res.valid else "BAD"
+        if not res.valid:
+            failures += 1
+        typer.echo(
+            f"[{status:3s}] {item.id:24s} base_fail={res.base_failed} ({res.base_grade.duration_s:.1f}s) "
+            f"fix_pass={res.fix_passed} ({res.fix_grade.duration_s:.1f}s)"
+        )
+    if failures:
+        raise typer.Exit(code=1)
+
+
+@eval_app.command("run")
+def eval_run(
+    corpus: Annotated[Path, typer.Option("--corpus", help="Path to corpus.yml.")] = Path("evals/corpus.yml"),
+    split: Annotated[str, typer.Option("--split", help="Split to run: train, held_out, or all.")] = "train",
+    task: Annotated[list[str] | None, typer.Option("--task", "-t", help="Run specific task id(s).")] = None,
+    deployment: Annotated[Path, typer.Option("--deployment", help="Deployment YAML providing worker-agent config.")] = Path("kindling.yml"),
+    patch: Annotated[Path | None, typer.Option("--patch", help="Optional harness patch overlay YAML.")] = None,
+    with_reviewer: Annotated[bool, typer.Option("--with-reviewer", help="Run the frozen reviewer-agent alongside worker-agent.")] = False,
+    passes: Annotated[int, typer.Option("--passes", help="Max passes per task.")] = 1,
+    timeout: Annotated[float, typer.Option("--timeout", help="Per-task timeout in seconds.")] = 300.0,
+    out: Annotated[Path | None, typer.Option("--out", help="Output archive directory (defaults to next evals/iter-NNN).")] = None,
+) -> None:
+    """Run Tier 1 isolated offline evaluation and export a Meta-Harness archive."""
+    import asyncio
+    from firebox.config import load as load_firebox_config
+    from kindling.eval import format_eval_result, load_corpus, next_iteration_dir, run_eval_with_actor
+
+    root = corpus.resolve().parent.parent
+    selected = load_corpus(corpus, split=split, task_ids=task)  # type: ignore[arg-type]
+    patch_files = [patch] if patch is not None else []
+    entries = load_firebox_config(deployment, patches=patch_files)
+    by_id = {entry.id: entry for entry in entries}
+    if "worker-agent" not in by_id:
+        typer.echo(f"error: no 'worker-agent' entry in {deployment}", err=True)
+        raise typer.Exit(code=1)
+
+    worker_entry = by_id["worker-agent"]
+    reviewer_entry = by_id.get("reviewer-agent") if with_reviewer else None
+    extra = [by_id["skills"]] if "skills" in by_id else []
+    out_dir = out or next_iteration_dir(corpus.resolve().parent)
+    patch_text = patch.read_text(encoding="utf-8") if patch is not None and patch.is_file() else None
+
+    result = asyncio.run(
+        run_eval_with_actor(
+            selected,
+            root=root,
+            out_dir=out_dir,
+            split=split,
+            worker_entry=worker_entry,
+            reviewer_entry=reviewer_entry,
+            extra_entries=extra,
+            passes=passes,
+            timeout_per_task=timeout,
+            harness_patch_text=patch_text,
+            manifest_extra={"deployment": str(deployment), "patch": str(patch) if patch else None, "with_reviewer": with_reviewer},
+        )
+    )
+    typer.echo(format_eval_result(result))
 
 
 def main() -> None:

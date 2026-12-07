@@ -90,6 +90,12 @@
     module: kindling.review
     prefix: review
 
+- id: skills
+  name: kindling.skills:SkillsPlugin
+  config:
+    directory: harness/skills
+    roles: [Work/worker, Plan/planner, Work/reviewer, Integrate/resolver, Integrate/reviewer]
+
 # -- Autonomous model-backed roles (endpoints configured in kindling.patch.yml) ---
 
 - id: worker-agent

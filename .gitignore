@@ -13,6 +13,9 @@ build/
 # The page's packages and its build.
 ui/node_modules/
 ui/dist/
+# Evaluation run archives (corpus.yml stays tracked).
+evals/iter-*/
+
 # Machine-local deployment overlay for kindling.yml (copy kindling.patch.example.yml).
 kindling.patch.yml
 # Legacy granular patches (still supported for custom compositions).
