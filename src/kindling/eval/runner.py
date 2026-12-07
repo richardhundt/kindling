@@ -45,9 +45,12 @@ from kindling.workshop import pass_id as make_pass_id
 
 from kindling.eval.diagnostics import (
     DiagnosticReport,
+    EnactmentReport,
     analyze_stores,
     export_archive,
     format_report,
+    summarize_enactments,
+    write_task_traces,
 )
 
 
@@ -355,41 +358,50 @@ async def run_eval_with_actor(
     ``test_files`` from ``fix_commit`` and running ``test_cmd``.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
+    traces_dir = out_dir / "traces"
+    traces_dir.mkdir(parents=True, exist_ok=True)
     work_proto = (root / "protocols" / "work.protocol.json").resolve()
+    work_proto_json = json.loads(work_proto.read_text(encoding="utf-8"))
     ontology_path = (root / "ontology.yml").resolve()
     ontology_data = yaml.safe_load(ontology_path.read_text(encoding="utf-8"))
+    ontology = Ontology.model_validate(ontology_data)
+
+    reviewer = reviewer_entry or Entry(
+        id="reviewer",
+        name="function",
+        config={"role": "Work/reviewer", "function": f"{__name__}:_auto_take_reviewer"},
+    )
+
+    all_enactments: list[EnactmentReport] = []
+    task_results: list[TaskEvalResult] = []
 
     with tempfile.TemporaryDirectory(prefix="kindling-eval-run-") as tmp:
         run_root = Path(tmp)
-        data_dir = run_root / "data"
-        data_dir.mkdir()
-        kb_dir = data_dir / "kb"
         repos_dir = run_root / "repos"
         repos_dir.mkdir()
 
-        # Prepare ephemeral git clones at base_commit for every task.
-        repo_map: dict[str, dict[str, Any]] = {}
-        task_clones: dict[str, tuple[Path, Path]] = {}
         for task in tasks:
+            # Each task gets its own isolated repo clone, KB, SQLite stores,
+            # port, Docker container, and Kernel so a timeout on one task can
+            # never starve or leak state into the next task.
             source_repo = resolve_repo(task, root)
             clone_dir = repos_dir / task.id
             _checkout_archive(source_repo, task.base_commit, clone_dir)
-            task_clones[task.id] = (source_repo, clone_dir)
-            repo_map[task.id] = {
-                "path": str(clone_dir),
-                "branch": "eval",
-            }
+            repo_map = {task.id: {"path": str(clone_dir), "branch": "eval"}}
 
-        # Seed KnowledgeBase with one Project + Task per benchmark task.
-        with KnowledgeService.create(kb_dir, Ontology.model_validate(ontology_data)) as service:
-            asyncio.get_running_loop()  # ensure loop active
-            await service.administration.load(json.loads(work_proto.read_text(encoding="utf-8")))
-            for scope in ("Project:read", "Project:write", "Component:read", "Task:read", "Task:write", "knowledge.marks:read", "knowledge.marks:write"):
-                await service.administration.grant("bridge", scope)
-            for scope in ("Project:read", "Component:read", "Task:read"):
-                await service.administration.grant("Work/worker", scope)
-                await service.administration.grant("Work/reviewer", scope)
-            for task in tasks:
+            task_root = run_root / "tasks" / task.id
+            data_dir = task_root / "data"
+            data_dir.mkdir(parents=True)
+            kb_dir = data_dir / "kb"
+
+            with KnowledgeService.create(kb_dir, ontology) as service:
+                asyncio.get_running_loop()  # ensure loop active
+                await service.administration.load(work_proto_json)
+                for scope in ("Project:read", "Project:write", "Component:read", "Task:read", "Task:write", "knowledge.marks:read", "knowledge.marks:write"):
+                    await service.administration.grant("bridge", scope)
+                for scope in ("Project:read", "Component:read", "Task:read"):
+                    await service.administration.grant("Work/worker", scope)
+                    await service.administration.grant("Work/reviewer", scope)
                 await service.knowledge.put("Project", {"project_id": task.id, "name": task.id, "branch": "eval"})
                 await service.knowledge.put(
                     "Task",
@@ -397,48 +409,43 @@ async def run_eval_with_actor(
                 )
                 await service.knowledge.link(Ref(type="Task", id=task.id), "of_project", Ref(type="Project", id=task.id))
 
-        port = _free_port()
-        reviewer = reviewer_entry or Entry(
-            id="reviewer",
-            name="function",
-            config={"role": "Work/reviewer", "function": f"{__name__}:_auto_take_reviewer"},
-        )
-        entries = [
-            Entry(id="log", name="sqlite-log", config={"file": "data/work.log"}),
-            Entry(id="state", name="sqlite-state", config={"file": "data/work.state"}),
-            Entry(id="knowledge", name="knowledge-server", config={"directory": "data/kb"}),
-            Entry(id="runtime", name="runtime", config={"protocols": [str(work_proto)]}),
-            Entry(id="trajectory", name="trajectory", config={"file": "data/work.trajectories"}),
-            Entry(id="rest", name="rest", config={"title": "Kindling Eval"}),
-            Entry(id="turns", name="runtime-routes"),
-            Entry(id="webserver", name="webserver", config={"host": "127.0.0.1", "port": port}),
-            Entry(
-                id="workshop",
-                name="kindling.workshop:Workshop",
-                config={
-                    "role": "Work/workshop",
-                    "directory": "data/workspaces",
-                    "repositories": repo_map,
-                    "passes": passes,
-                    "containers": 1,
-                    **(workshop_overrides or {}),
-                },
-            ),
-            Entry(id="knowledge-tools", name="knowledge-tools", config={"roles": ["Work/worker", "Work/reviewer"]}),
-            Entry(id="shell", name="kindling.shell:ShellMcp", config={"roles": ["Work/worker"], "module": "kindling.shell", "prefix": "shell", "run_limit": 30}),
-            worker_entry,
-            reviewer,
-            *extra_entries,
-        ]
+            port = _free_port()
+            entries = [
+                Entry(id="log", name="sqlite-log", config={"file": "data/work.log"}),
+                Entry(id="state", name="sqlite-state", config={"file": "data/work.state"}),
+                Entry(id="knowledge", name="knowledge-server", config={"directory": "data/kb"}),
+                Entry(id="runtime", name="runtime", config={"protocols": [str(work_proto)]}),
+                Entry(id="trajectory", name="trajectory", config={"file": "data/work.trajectories"}),
+                Entry(id="rest", name="rest", config={"title": "Kindling Eval"}),
+                Entry(id="turns", name="runtime-routes"),
+                Entry(id="webserver", name="webserver", config={"host": "127.0.0.1", "port": port}),
+                Entry(
+                    id="workshop",
+                    name="kindling.workshop:Workshop",
+                    config={
+                        "role": "Work/workshop",
+                        "directory": "data/workspaces",
+                        "repositories": repo_map,
+                        "passes": passes,
+                        "containers": 1,
+                        **(workshop_overrides or {}),
+                    },
+                ),
+                Entry(id="knowledge-tools", name="knowledge-tools", config={"roles": ["Work/worker", "Work/reviewer"]}),
+                Entry(id="shell", name="kindling.shell:ShellMcp", config={"roles": ["Work/worker"], "module": "kindling.shell", "prefix": "shell", "run_limit": 30}),
+                worker_entry,
+                reviewer,
+                *extra_entries,
+            ]
 
-        kernel = Kernel(plugins(entries), root=run_root)
-        await kernel.start(strict=True)
-        try:
-            runtime = kernel.get(Runtime)
-            log = kernel.get(Log)
-            lead = runtime.acting("Work/lead")
+            task_timed_out = False
+            kernel = Kernel(plugins(entries), root=task_root)
+            await kernel.start(strict=True)
+            try:
+                runtime = kernel.get(Runtime)
+                log = kernel.get(Log)
+                lead = runtime.acting("Work/lead")
 
-            for task in tasks:
                 opening = lead.opening()
                 assert opening is not None
                 pid = make_pass_id(task.id, 1)
@@ -456,98 +463,109 @@ async def run_eval_with_actor(
                         "priorFix": "",
                     },
                 )
+                t0 = time.monotonic()
+                print(f"[eval] starting {task.id} ({task.repo}@{task.base_commit[:7]})...", flush=True)
                 lead.submit(tx, by="eval")
 
-                # Wait for this task to reach Merged, Dropped, Unavailable, Returned(not_done), or Parked.
-                async with asyncio.timeout(timeout_per_task):
-                    while True:
-                        entries_so_far = log.read(0, 10000)
-                        finished = False
-                        for kept in entries_so_far:
-                            val = kept.value
-                            if val.get("form") == "host.entry/1" and val.get("kind") == "sent":
-                                msg = val["message"]
-                                seen_pid = (msg.get("keys") or {}).get("passId", "")
-                                if seen_pid.startswith(f"{task.id}.p"):
-                                    mname = msg.get("message")
-                                    out = msg.get("out") or {}
-                                    if mname in ("Merged", "Dropped", "MergeFailed", "Unavailable") or (mname == "Returned" and out.get("outcome") in ("exhausted", "not_done")):
+                try:
+                    async with asyncio.timeout(timeout_per_task):
+                        while True:
+                            entries_so_far = log.read(0, 10000)
+                            finished = False
+                            for kept in entries_so_far:
+                                val = kept.value
+                                if val.get("form") == "host.entry/1" and val.get("kind") == "sent":
+                                    msg = val["message"]
+                                    seen_pid = (msg.get("keys") or {}).get("passId", "")
+                                    if seen_pid.startswith(f"{task.id}.p"):
+                                        mname = msg.get("message")
+                                        out = msg.get("out") or {}
+                                        if mname in ("Merged", "Dropped", "MergeFailed", "Unavailable") or (mname == "Returned" and out.get("outcome") in ("exhausted", "not_done")):
+                                            finished = True
+                                            break
+                                elif val.get("form") == "host.turn/1" and val.get("kind") == "parked":
+                                    seen_pid = (val.get("keys") or {}).get("passId", "")
+                                    if seen_pid.startswith(f"{task.id}.p"):
                                         finished = True
                                         break
-                            elif val.get("form") == "host.turn/1" and val.get("kind") == "parked":
-                                seen_pid = (val.get("keys") or {}).get("passId", "")
-                                if seen_pid.startswith(f"{task.id}.p"):
-                                    finished = True
-                                    break
-                        if finished:
-                            break
-                        await asyncio.sleep(0.05)
-        finally:
-            await kernel.stop()
+                            if finished:
+                                break
+                            await asyncio.sleep(0.05)
+                    print(f"[eval] finished {task.id} in {time.monotonic() - t0:.1f}s", flush=True)
+                except TimeoutError:
+                    task_timed_out = True
+                    print(f"[eval] TIMED OUT {task.id} after {timeout_per_task:g}s (preserving partial traces)", flush=True)
+            finally:
+                await kernel.stop()
 
-        # Kernel cleanly stopped; analyze log + trajectories and grade each task's resulting clone.
-        with SqliteLog.open(data_dir / "work.log") as log_store, SqliteTrajectories.open(data_dir / "work.trajectories") as traj_store:
-            report = analyze_stores(log_store, traj_store)
-            by_task = {rep.task_id: rep for rep in report.enactments}
-            task_results: list[TaskEvalResult] = []
-            for task in tasks:
-                source_repo, clone_dir = task_clones[task.id]
-                head_sha = _git(clone_dir, "rev-parse", "HEAD").stdout.strip()
-                grade = grade_workspace(
-                    clone_dir,
-                    source_repo=source_repo,
-                    fix_commit=task.fix_commit,
-                    test_files=task.test_files,
-                    test_cmd=task.test_cmd,
-                )
-                rep = by_task.get(task.id)
-                task_results.append(
-                    TaskEvalResult(
-                        task_id=task.id,
-                        split=task.split,
-                        passed=grade.passed,
-                        returncode=grade.returncode,
-                        grade_duration_s=grade.duration_s,
-                        enactment_outcome=rep.outcome if rep else "missing",
-                        passes=rep.passes if rep else 0,
-                        harness_hashes=list(rep.harness_hashes) if rep else [],
-                        tokens_in=rep.usage["input_tokens"] if rep else 0,
-                        tokens_out=rep.usage["output_tokens"] if rep else 0,
-                        commit=head_sha,
-                        stderr_tail=(grade.stderr or grade.stdout)[-600:],
-                    )
-                )
+            # Analyze, export raw trace, and grade this task immediately.
+            with SqliteLog.open(data_dir / "work.log") as log_store, SqliteTrajectories.open(data_dir / "work.trajectories") as traj_store:
+                task_report = analyze_stores(log_store, traj_store)
+                write_task_traces(traces_dir, log_store, traj_store)
+                all_enactments.extend(task_report.enactments)
+                rep = next((r for r in task_report.enactments if r.task_id == task.id), None)
 
-            passed_count = sum(1 for r in task_results if r.passed)
-            pass_rate = round(passed_count / len(task_results), 4) if task_results else 0.0
-            scores_doc = {
-                "split": split,
-                "total": len(task_results),
-                "passed": passed_count,
-                "pass_rate": pass_rate,
-                "pass1_take_rate": report.overall.pass1_take_rate,
-                "convergence_rate": report.overall.convergence_rate,
-                "parked_enactments": report.overall.parked_enactments,
-                "avg_tokens_in": report.overall.avg_tokens_in,
-                "avg_tokens_out": report.overall.avg_tokens_out,
-                "tasks": [asdict(r) for r in task_results],
-            }
-            manifest_doc = {
-                "split": split,
-                "task_ids": [t.id for t in tasks],
-                "passes": passes,
-                "created_at": time.time(),
-                **(manifest_extra or {}),
-            }
-            export_archive(
-                out_dir,
-                log=log_store,
-                trajectories=traj_store,
-                report=report,
-                scores=scores_doc,
-                manifest=manifest_doc,
-                harness_patch=harness_patch_text,
+            head_sha = _git(clone_dir, "rev-parse", "HEAD").stdout.strip()
+            grade = grade_workspace(
+                clone_dir,
+                source_repo=source_repo,
+                fix_commit=task.fix_commit,
+                test_files=task.test_files,
+                test_cmd=task.test_cmd,
             )
+            outcome_label = "timeout" if task_timed_out else (rep.outcome if rep else "missing")
+            status_tag = "PASS" if grade.passed else "FAIL"
+            tok_in = rep.usage["input_tokens"] if rep else 0
+            tok_out = rep.usage["output_tokens"] if rep else 0
+            print(f"[eval] [{status_tag}] {task.id} outcome={outcome_label} tok={tok_in}/{tok_out} grade={grade.duration_s:.1f}s", flush=True)
+            task_results.append(
+                TaskEvalResult(
+                    task_id=task.id,
+                    split=task.split,
+                    passed=grade.passed,
+                    returncode=grade.returncode,
+                    grade_duration_s=grade.duration_s,
+                    enactment_outcome=outcome_label,
+                    passes=rep.passes if rep else 0,
+                    harness_hashes=list(rep.harness_hashes) if rep else [],
+                    tokens_in=tok_in,
+                    tokens_out=tok_out,
+                    commit=head_sha,
+                    stderr_tail=(grade.stderr or grade.stdout)[-600:],
+                )
+            )
+
+        report = summarize_enactments(all_enactments)
+        passed_count = sum(1 for r in task_results if r.passed)
+        pass_rate = round(passed_count / len(task_results), 4) if task_results else 0.0
+        scores_doc = {
+            "split": split,
+            "total": len(task_results),
+            "passed": passed_count,
+            "pass_rate": pass_rate,
+            "pass1_take_rate": report.overall.pass1_take_rate,
+            "convergence_rate": report.overall.convergence_rate,
+            "parked_enactments": report.overall.parked_enactments,
+            "avg_tokens_in": report.overall.avg_tokens_in,
+            "avg_tokens_out": report.overall.avg_tokens_out,
+            "tasks": [asdict(r) for r in task_results],
+        }
+        manifest_doc = {
+            "split": split,
+            "task_ids": [t.id for t in tasks],
+            "passes": passes,
+            "created_at": time.time(),
+            **(manifest_extra or {}),
+        }
+        export_archive(
+            out_dir,
+            log=None,
+            trajectories=None,
+            report=report,
+            scores=scores_doc,
+            manifest=manifest_doc,
+            harness_patch=harness_patch_text,
+        )
 
     return EvalRunResult(
         iteration_dir=out_dir,

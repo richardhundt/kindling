@@ -30,6 +30,7 @@ to inject ``KINDLING_WORKSPACES``, ``KINDLING_DOCKER``, and
 from __future__ import annotations
 
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -54,6 +55,13 @@ LIMIT = 30.0
 """Default per-command timeout in seconds (must stay below the MCP call timeout)."""
 LISTED = 500
 """Maximum number of file paths returned by ``list_files``."""
+READ_LINES = 200
+"""Default maximum number of lines returned per ``read_file`` call."""
+READ_CHARS = 16_000
+"""Hard character cap per ``read_file`` call to prevent context window blowups."""
+GREP_MATCHES = 50
+"""Maximum number of matching lines returned per ``grep_files`` call."""
+_SKIP_DIRS = frozenset({".git", "__pycache__", ".venv", "node_modules", ".pytest_cache"})
 
 
 class Refused(ToolError):
@@ -161,12 +169,125 @@ class Shell:
                 break
         return found[:LISTED]
 
-    def read_file(self, ctx: McpContext, path: str) -> str:
-        """Read and return the UTF-8 text of the workspace file at *path*."""
+    def read_file(self, ctx: McpContext, path: str, start_line: int = 1, end_line: int | None = None) -> str:
+        """Read a bounded, line-numbered slice of the workspace file at *path*.
+
+        Returns at most ``READ_LINES`` lines and ``READ_CHARS`` characters per
+        call so large docs or source files cannot overflow the context window.
+        Pass ``start_line`` and optional ``end_line`` (1-based, inclusive) to
+        inspect subsequent sections.
+        """
         target = self.path(self.workspace(ctx), path)
         if not target.is_file():
             raise NotAFile(f"'{path}' is no file of the workspace")
-        return target.read_text(encoding="utf-8", errors="replace")
+        if start_line < 1:
+            start_line = 1
+        if end_line is not None and end_line < start_line:
+            return f"error: end_line ({end_line}) must be >= start_line ({start_line})"
+        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+        total = len(lines)
+        if total == 0:
+            return f"# {path}: empty file (0 lines)"
+        if start_line > total:
+            return f"# {path}: start_line {start_line} is past end of file ({total} lines)"
+        stop = min(total, end_line if end_line is not None else start_line + READ_LINES - 1)
+        if stop - start_line + 1 > READ_LINES:
+            stop = start_line + READ_LINES - 1
+
+        out: list[str] = []
+        chars = 0
+        shown_end = start_line - 1
+        for lineno in range(start_line, stop + 1):
+            formatted = f"{lineno}: {lines[lineno - 1]}"
+            if out and chars + len(formatted) + 1 > READ_CHARS:
+                break
+            out.append(formatted)
+            chars += len(formatted) + 1
+            shown_end = lineno
+
+        header = f"# {path}: lines {start_line}-{shown_end} of {total}"
+        body = "\n".join(out)
+        if shown_end < total:
+            remaining = total - shown_end
+            return f"{header}\n{body}\n... ({remaining} more lines; call read_file({path!r}, start_line={shown_end + 1}) to continue)"
+        return f"{header}\n{body}"
+
+    def grep_files(self, ctx: McpContext, pattern: str, path: str = ".") -> str:
+        """Search workspace files under *path* for *pattern* (regex with literal fallback).
+
+        Returns up to ``GREP_MATCHES`` matches formatted as ``file:line: text``.
+        Use this before ``read_file`` to locate exact symbols and line numbers.
+        """
+        workspace = self.workspace(ctx)
+        root = Path(workspace.tree).resolve()
+        start = self.path(workspace, path)
+        if not pattern:
+            return "error: pattern must not be empty"
+        try:
+            regex = re.compile(pattern)
+        except re.error:
+            regex = re.compile(re.escape(pattern))
+
+        targets: list[Path] = []
+        if start.is_file():
+            targets.append(start)
+        elif start.is_dir():
+            for directory, directories, files in os.walk(start):
+                directories[:] = sorted(d for d in directories if d not in _SKIP_DIRS)
+                for fname in sorted(files):
+                    if fname == ".git":
+                        continue
+                    targets.append(Path(directory) / fname)
+        else:
+            raise NotAFile(f"'{path}' is not a file or directory of the workspace")
+
+        matches: list[str] = []
+        total_matches = 0
+        for file_path in targets:
+            try:
+                raw = file_path.read_bytes()
+            except OSError:
+                continue
+            if b"\x00" in raw[:4096]:
+                continue
+            rel = str(file_path.relative_to(root))
+            for lineno, line in enumerate(raw.decode("utf-8", errors="replace").splitlines(), 1):
+                if regex.search(line):
+                    total_matches += 1
+                    if len(matches) < GREP_MATCHES:
+                        snippet = line.strip()[:200]
+                        matches.append(f"{rel}:{lineno}: {snippet}")
+
+        if not matches:
+            return f"no matches for {pattern!r} under {path!r}"
+        header = f"{total_matches} match(es) for {pattern!r}"
+        if total_matches > GREP_MATCHES:
+            header += f" (showing first {GREP_MATCHES}; narrow path or pattern)"
+        return header + "\n" + "\n".join(matches)
+
+    def edit_file(self, ctx: McpContext, path: str, target: str, replacement: str) -> str:
+        """Replace a single unique occurrence of *target* in *path* with *replacement*.
+
+        Prefer this over ``write_file`` for modifying existing files. Returns an
+        error description (rather than failing the turn) if *target* is missing
+        or matches more than once so you can adjust context lines and retry.
+        """
+        file_path = self.path(self.workspace(ctx), path)
+        if not file_path.is_file():
+            return f"error: '{path}' does not exist in the workspace (use write_file to create new files)"
+        if not target:
+            return "error: target must be a non-empty exact snippet from the file"
+        content = file_path.read_text(encoding="utf-8")
+        count = content.count(target)
+        if count == 0:
+            return f"error: target snippet not found in '{path}'; call read_file({path!r}, start_line=...) to verify exact whitespace"
+        if count > 1:
+            return f"error: target snippet matched {count} times in '{path}'; include more surrounding lines to make it unique"
+        updated = content.replace(target, replacement, 1)
+        file_path.write_text(updated, encoding="utf-8")
+        old_lines = target.count("\n") + 1
+        new_lines = replacement.count("\n") + 1
+        return f"edited {path} ({old_lines} lines -> {new_lines} lines)"
 
     def write_file(self, ctx: McpContext, path: str, text: str) -> str:
         """Write *text* to the workspace file at *path*, creating parent directories as needed."""
@@ -211,7 +332,7 @@ def server(directory: Directory, containers: Containers, limit: float = LIMIT) -
     ``run`` only when Docker is available."""
     shell = Shell(directory, containers, limit)
     made = FastMCP("kindling-shell")
-    for tool in (shell.list_files, shell.read_file, shell.write_file, shell.changes):
+    for tool in (shell.list_files, shell.grep_files, shell.read_file, shell.edit_file, shell.write_file, shell.changes):
         made.tool(tool)
     if containers.available():
         made.tool(shell.run)

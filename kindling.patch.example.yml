@@ -16,6 +16,15 @@
       url: http://localhost:8000/v1
       name: your-chat-model
       # key_env: KINDLING_MODEL_KEY
+    # limits:
+    #   request_limit: 40
+    #   context_window: 200000                   # max prompt/context tokens per request
+    #   max_tokens: 16384                        # max output tokens per request
+    # settings:
+    #   temperature: 1.0                         # 0.7–1.0 recommended for reasoning models
+    #   timeout: 300
+    #   thinking: high                           # false | minimal | low | medium | high | xhigh
+    #   parallel_tool_calls: false
 
 - id: planner-agent
   config:

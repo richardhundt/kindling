@@ -99,10 +99,11 @@
 # -- Autonomous model-backed roles (endpoints configured in kindling.patch.yml) ---
 
 - id: worker-agent
-  name: agent
+  name: kindling.actors:SpecThenImplementRole
   config:
     role: Work/worker
     prompts: prompts/worker
+    spec_limit: 14
     brief: >-
       You are the worker of a software factory. A lead assigns you a pass of a task of a project, and a
       reviewer takes your patch, sends it back with what to fix (`priorFix` on the next pass), or drops
@@ -114,9 +115,14 @@
     instructions:
       Patch: Report your patch for this pass of the task.
       patch: What you changed in the workspace, in which files, how it answers priorFix when non-empty, and the document and section it rests on.
-    limits: {request_limit: 15}
+    # Limits: request_limit, tool_calls_limit, context_window, max_tokens.
+    limits: {request_limit: 40}
     attempts: 3
-    settings: {temperature: 0.0, timeout: 180, parallel_tool_calls: false}
+    capabilities: [kindling.capabilities:turn_budget]
+    # Per-request model settings: temperature (1.0 recommended for reasoning models),
+    # timeout, parallel_tool_calls, thinking (false|minimal|low|medium|high|xhigh),
+    # openai_reasoning_effort, or server-specific extra_body.
+    settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: false}
 
 - id: planner-agent
   name: agent
@@ -137,7 +143,7 @@
       summary: What you proposed, in a sentence.
     limits: {request_limit: 12}
     attempts: 3
-    settings: {temperature: 0.0, timeout: 180, parallel_tool_calls: false}
+    settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: false}
 
 - id: reviewer-agent
   name: agent
@@ -159,7 +165,7 @@
       dropReason: Why the task cannot be completed as specified.
     limits: {request_limit: 12}
     attempts: 3
-    settings: {temperature: 0.0, timeout: 180, parallel_tool_calls: false}
+    settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: false}
 
 - id: classifier-decision
   name: decision
@@ -194,7 +200,7 @@
       resolutionSummary: Concise summary of which files were resolved, how both sides were preserved, and what tests passed.
     limits: {request_limit: 12}
     attempts: 3
-    settings: {temperature: 0.0, timeout: 180, parallel_tool_calls: false}
+    settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: false}
 
 - id: integrate-reviewer-agent
   name: agent
@@ -215,7 +221,7 @@
       dropReason: Concrete explanation of why the resolution was rejected.
     limits: {request_limit: 10}
     attempts: 3
-    settings: {temperature: 0.0, timeout: 180, parallel_tool_calls: false}
+    settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: false}
 
 # -- Knowledge base & log-to-KB fact bridge ---------------------------------------
 

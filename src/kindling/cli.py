@@ -748,7 +748,7 @@ def eval_run(
     patch: Annotated[Path | None, typer.Option("--patch", help="Optional harness patch overlay YAML.")] = None,
     with_reviewer: Annotated[bool, typer.Option("--with-reviewer", help="Run the frozen reviewer-agent alongside worker-agent.")] = False,
     passes: Annotated[int, typer.Option("--passes", help="Max passes per task.")] = 1,
-    timeout: Annotated[float, typer.Option("--timeout", help="Per-task timeout in seconds.")] = 300.0,
+    timeout: Annotated[float, typer.Option("--timeout", help="Per-task timeout in seconds.")] = 1800.0,
     out: Annotated[Path | None, typer.Option("--out", help="Output archive directory (defaults to next evals/iter-NNN).")] = None,
 ) -> None:
     """Run Tier 1 isolated offline evaluation and export a Meta-Harness archive."""
@@ -757,19 +757,40 @@ def eval_run(
     from kindling.eval import format_eval_result, load_corpus, next_iteration_dir, run_eval_with_actor
 
     root = corpus.resolve().parent.parent
+    deploy_root = deployment.resolve().parent
     selected = load_corpus(corpus, split=split, task_ids=task)  # type: ignore[arg-type]
     patch_files = [patch] if patch is not None else []
-    entries = load_firebox_config(deployment, patches=patch_files)
+    entries = load_firebox_config(deployment, *patch_files)
     by_id = {entry.id: entry for entry in entries}
     if "worker-agent" not in by_id:
         typer.echo(f"error: no 'worker-agent' entry in {deployment}", err=True)
         raise typer.Exit(code=1)
 
-    worker_entry = by_id["worker-agent"]
-    reviewer_entry = by_id.get("reviewer-agent") if with_reviewer else None
-    extra = [by_id["skills"]] if "skills" in by_id else []
+    def _absolutize(entry: Any, key: str) -> Any:
+        cfg = dict(entry.config)
+        val = cfg.get(key)
+        if isinstance(val, str) and not Path(val).is_absolute():
+            cfg[key] = str((deploy_root / val).resolve())
+        return entry.model_copy(update={"config": cfg})
+
+    worker_entry = _absolutize(by_id["worker-agent"], "prompts")
+    reviewer_entry = _absolutize(by_id["reviewer-agent"], "prompts") if (with_reviewer and "reviewer-agent" in by_id) else None
+    extra: list[Any] = []
+    if "skills" in by_id:
+        skills_entry = _absolutize(by_id["skills"], "directory")
+        skills_cfg = dict(skills_entry.config)
+        skills_cfg["roles"] = [r for r in skills_cfg.get("roles", []) if str(r).startswith("Work/")]
+        if skills_cfg["roles"]:
+            extra.append(skills_entry.model_copy(update={"config": skills_cfg}))
     out_dir = out or next_iteration_dir(corpus.resolve().parent)
     patch_text = patch.read_text(encoding="utf-8") if patch is not None and patch.is_file() else None
+
+    workshop_overrides: dict[str, Any] = {}
+    if "workshop" in by_id:
+        wcfg = by_id["workshop"].config
+        for key in ("docker", "image", "memory", "processes", "processors", "limit"):
+            if key in wcfg and wcfg[key] is not None:
+                workshop_overrides[key] = wcfg[key]
 
     result = asyncio.run(
         run_eval_with_actor(
@@ -780,6 +801,7 @@ def eval_run(
             worker_entry=worker_entry,
             reviewer_entry=reviewer_entry,
             extra_entries=extra,
+            workshop_overrides=workshop_overrides,
             passes=passes,
             timeout_per_task=timeout,
             harness_patch_text=patch_text,

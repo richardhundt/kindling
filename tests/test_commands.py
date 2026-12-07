@@ -179,7 +179,7 @@ async def test_without_the_mechanism_the_server_has_no_run_tool(tmp_path: Path) 
         [said] = done.content
         assert isinstance(said, TextContent) and said.text == "exit status 0\nnotes\n", said
     async with Client(server(directory, Missing(deployment_of(directory.root), DOCKER), RUN_LIMIT)) as client:
-        assert {tool.name for tool in await client.list_tools()} == {"list_files", "read_file", "write_file", "changes"}
+        assert {tool.name for tool in await client.list_tools()} == {"list_files", "grep_files", "read_file", "edit_file", "write_file", "changes"}
 
 
 def test_without_the_mechanism_or_the_image_a_project_with_a_check_fails_the_workshop() -> None:

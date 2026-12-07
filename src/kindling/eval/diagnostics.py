@@ -228,11 +228,24 @@ def _analyze_run(run: Run) -> tuple[str | None, dict[str, int], float, FrictionS
     calls: dict[str, tuple[str, str]] = {}
     failed_signatures: Counter[tuple[str, str]] = Counter()
     saw_outcome_usage = isinstance(outcome.get("usage"), Mapping)
+    in_work_step = False
+    last_work_activity: str | None = None
+    counted_limit = friction.limit_hits > 0
 
     for stored in run.events:
         ev = stored.event
         kind = ev.get("type")
-        if kind == "CUSTOM":
+        if kind == "STEP_STARTED" and ev.get("stepName") in ("work", "implement"):
+            in_work_step = True
+            last_work_activity = None
+        elif kind == "STEP_FINISHED" and ev.get("stepName") in ("work", "implement"):
+            if in_work_step and last_work_activity == "tool_result" and not counted_limit:
+                friction.limit_hits += 1
+                counted_limit = True
+            in_work_step = False
+        elif kind == "TEXT_MESSAGE_START" and in_work_step and ev.get("role") == "assistant":
+            last_work_activity = "assistant_text"
+        elif kind == "CUSTOM":
             name = ev.get("name")
             value = ev.get("value")
             if name == REFUSED:
@@ -256,6 +269,8 @@ def _analyze_run(run: Run) -> tuple[str | None, dict[str, int], float, FrictionS
                 tname, prev = calls[cid]
                 calls[cid] = (tname, prev + delta)
         elif kind == "TOOL_CALL_RESULT":
+            if in_work_step:
+                last_work_activity = "tool_result"
             cid = ev.get("toolCallId")
             content = ev.get("content")
             if not isinstance(content, str):
@@ -501,7 +516,12 @@ def analyze_stores(log: SqliteLog, trajectories: SqliteTrajectories | None = Non
         rep.duration_s = round(rep.duration_s + duration_s, 3)
         rep.friction.add(friction)
 
-    enactment_list = sorted(tasks.values(), key=lambda r: r.task_id)
+    return summarize_enactments(list(tasks.values()))
+
+
+def summarize_enactments(enactments: Sequence[EnactmentReport]) -> DiagnosticReport:
+    """Build a ``DiagnosticReport`` from a collection of per-task ``EnactmentReport``s."""
+    enactment_list = sorted(enactments, key=lambda r: r.task_id)
     overall = _summarize_group("overall", enactment_list)
     grouped: dict[str, list[EnactmentReport]] = {}
     for rep in enactment_list:
@@ -528,40 +548,15 @@ def analyze_deployment(
         return analyze_stores(log, None)
 
 
-def export_archive(
-    target_dir: str | Path,
-    *,
+def write_task_traces(
+    traces_dir: str | Path,
     log: SqliteLog,
     trajectories: SqliteTrajectories | None,
-    report: DiagnosticReport,
-    scores: Mapping[str, Any] | None = None,
-    manifest: Mapping[str, Any] | None = None,
-    harness_patch: str | None = None,
-) -> Path:
-    """Export an uncompressed Meta-Harness iteration archive to ``target_dir``.
+) -> None:
+    """Write ``<traces_dir>/<task_id>.jsonl`` combining raw log entries and AG-UI trajectory events."""
+    out_traces = Path(traces_dir)
+    out_traces.mkdir(parents=True, exist_ok=True)
 
-    Writes:
-        - ``manifest.json``
-        - ``scores.json``
-        - ``diagnostics.json``
-        - ``reviews.json``
-        - ``harness.patch`` (when supplied)
-        - ``traces/<task_id>.jsonl`` (all log entries and raw AG-UI events per task)
-    """
-    out = Path(target_dir)
-    traces_dir = out / "traces"
-    traces_dir.mkdir(parents=True, exist_ok=True)
-
-    (out / "manifest.json").write_text(json.dumps(dict(manifest or {}), indent=2, sort_keys=True), encoding="utf-8")
-    (out / "scores.json").write_text(json.dumps(dict(scores or {}), indent=2, sort_keys=True), encoding="utf-8")
-    (out / "diagnostics.json").write_text(json.dumps(report.to_dict(), indent=2, sort_keys=True), encoding="utf-8")
-
-    reviews = [asdict(rev) for rep in report.enactments for rev in rep.rejected_reviews]
-    (out / "reviews.json").write_text(json.dumps(reviews, indent=2, sort_keys=True), encoding="utf-8")
-    if harness_patch is not None:
-        (out / "harness.patch").write_text(harness_patch, encoding="utf-8")
-
-    # Group raw log entries and trajectory events by task_id.
     protocol_names: dict[str, str] = {}
     per_task: dict[str, list[dict[str, Any]]] = {}
 
@@ -612,7 +607,44 @@ def export_archive(
     for task_id, lines in sorted(per_task.items()):
         safe = re.sub(r"[^A-Za-z0-9._-]+", "_", task_id)
         text = "\n".join(json.dumps(line, ensure_ascii=False) for line in lines) + ("\n" if lines else "")
-        (traces_dir / f"{safe}.jsonl").write_text(text, encoding="utf-8")
+        (out_traces / f"{safe}.jsonl").write_text(text, encoding="utf-8")
+
+
+def export_archive(
+    target_dir: str | Path,
+    *,
+    log: SqliteLog | None,
+    trajectories: SqliteTrajectories | None,
+    report: DiagnosticReport,
+    scores: Mapping[str, Any] | None = None,
+    manifest: Mapping[str, Any] | None = None,
+    harness_patch: str | None = None,
+) -> Path:
+    """Export an uncompressed Meta-Harness iteration archive to ``target_dir``.
+
+    Writes:
+        - ``manifest.json``
+        - ``scores.json``
+        - ``diagnostics.json``
+        - ``reviews.json``
+        - ``harness.patch`` (when supplied)
+        - ``traces/<task_id>.jsonl`` (all log entries and raw AG-UI events per task, when ``log`` is provided)
+    """
+    out = Path(target_dir)
+    traces_dir = out / "traces"
+    traces_dir.mkdir(parents=True, exist_ok=True)
+
+    (out / "manifest.json").write_text(json.dumps(dict(manifest or {}), indent=2, sort_keys=True), encoding="utf-8")
+    (out / "scores.json").write_text(json.dumps(dict(scores or {}), indent=2, sort_keys=True), encoding="utf-8")
+    (out / "diagnostics.json").write_text(json.dumps(report.to_dict(), indent=2, sort_keys=True), encoding="utf-8")
+
+    reviews = [asdict(rev) for rep in report.enactments for rev in rep.rejected_reviews]
+    (out / "reviews.json").write_text(json.dumps(reviews, indent=2, sort_keys=True), encoding="utf-8")
+    if harness_patch is not None:
+        (out / "harness.patch").write_text(harness_patch, encoding="utf-8")
+
+    if log is not None:
+        write_task_traces(traces_dir, log, trajectories)
 
     return out
 
