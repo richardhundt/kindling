@@ -293,6 +293,9 @@
 - id: parts
   name: kindling.parts:Parts
 
+- id: ui
+  name: kindling.ui:Ui
+
 - id: health
   name: kindling.health:InferenceHealth
   config:

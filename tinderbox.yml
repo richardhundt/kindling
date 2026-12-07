@@ -218,6 +218,11 @@
 - id: parts
   name: kindling.parts:Parts
 
+# Bundled Web UI served from ui/dist at / and /assets/* (Vite dev server on 5188
+# continues to work via cors for frontend development).
+- id: ui
+  name: kindling.ui:Ui
+
 # Inference endpoint health monitor: auto-discovers mounted chat & decision
 # model endpoints, tracks live actor failures, and exposes GET /health/models
 # and POST /health/models/probe (health.models:read / health.models:write).

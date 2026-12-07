@@ -1,7 +1,7 @@
 // Kindling HTTP client: authenticates via Tinderbox's HttpOnly session cookie
 // (never handling bearer tokens in JavaScript).
 
-export const API = import.meta.env.VITE_API ?? "http://localhost:8765";
+export const API = import.meta.env.VITE_API ?? (import.meta.env.DEV ? "http://localhost:8765" : "");
 
 export type Json = { [name: string]: unknown };
 
