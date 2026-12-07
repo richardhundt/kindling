@@ -1,6 +1,6 @@
 {
   "body": {
-    "form": "flint.protocol/1",
+    "form": "charter.protocol/1",
     "messages": [
       {
         "in": [],
@@ -433,7 +433,7 @@
     ]
   },
   "head": {
-    "hash": "sha256:4d6bce950d6bc3332c7ae597a62bc196fe12291749db090eb320d3a964279dc3",
+    "hash": "sha256:5fe51121e362852bab4c413375c35919e5f87ee42d33ba6205a31ce2ae39cc15",
     "instructions": {
       "Assign": "Assign one pass of a task, of a project, to the workshop.",
       "Drop": "Drop the task: it ends as not done.",
@@ -457,14 +457,14 @@
           ],
           "verdict": "proved"
         },
-        "protocol": "sha256:4d6bce950d6bc3332c7ae597a62bc196fe12291749db090eb320d3a964279dc3",
+        "protocol": "sha256:5fe51121e362852bab4c413375c35919e5f87ee42d33ba6205a31ce2ae39cc15",
         "safe": {
           "by": [
             "transfer"
           ],
           "shown": true
         },
-        "verifier": "flint-reference/0.1"
+        "verifier": "charter-reference/0.1"
       }
     ]
   }

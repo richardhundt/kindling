@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from flint.engine import Engine
+from charter.engine import Engine
 from pydantic import ValidationError
 
 from tinderbox.host import Host, SqliteState, SubmitResult

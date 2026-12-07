@@ -17,7 +17,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from flint.engine import Engine
+from charter.engine import Engine
 
 from tinderbox.host import Host, MemoryState, SubmitResult
 from tinderbox.log import SqliteLog

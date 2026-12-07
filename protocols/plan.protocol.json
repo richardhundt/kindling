@@ -1,6 +1,6 @@
 {
   "body": {
-    "form": "flint.protocol/1",
+    "form": "charter.protocol/1",
     "messages": [
       {
         "in": [
@@ -195,7 +195,7 @@
     ]
   },
   "head": {
-    "hash": "sha256:6b6fe1d8a7f510015e726104ee741b8358883e629d95e3e1468b3ff419e66039",
+    "hash": "sha256:b0b5af74ed84a4d5cc3cf7f2624d1aea78e5681568f34f2b4b2a67207ad3499c",
     "instructions": {
       "Accept": "Accept a proposed task: it becomes a task of the project.",
       "Ask": "Ask for a plan of a goal of a project.",
@@ -249,14 +249,14 @@
           "seed": {},
           "verdict": "refuted"
         },
-        "protocol": "sha256:6b6fe1d8a7f510015e726104ee741b8358883e629d95e3e1468b3ff419e66039",
+        "protocol": "sha256:b0b5af74ed84a4d5cc3cf7f2624d1aea78e5681568f34f2b4b2a67207ad3499c",
         "safe": {
           "by": [
             "transfer"
           ],
           "shown": true
         },
-        "verifier": "flint-reference/0.1"
+        "verifier": "charter-reference/0.1"
       }
     ]
   }

@@ -34,7 +34,7 @@ from typing import Annotated, Any, Literal
 import httpx
 from fastapi import APIRouter, Depends, Query
 from firebox import BadEntry, Context, Plugin, PluginConfig
-from flint.engine import Engine
+from charter.engine import Engine
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from tinderbox.gate import Gate

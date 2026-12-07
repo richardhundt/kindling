@@ -14,7 +14,7 @@ A programmer who builds an application on Tinderbox and has its documents. You d
 | **Read first** | Tinderbox's documents: `README.md`, `docs/plugins.md` and firebox's [kernel.md](https://github.com/richardhundt/firebox/blob/main/docs/kernel.md), `docs/runtime.md`, `docs/host.md`, `docs/server.md`, `docs/gate.md`, `docs/knowledge.md`, `docs/bridge.md`, `docs/actors.md`, `docs/tools.md`, `docs/mcp.md`, `docs/limits.md`, `docs/trajectory.md`, and `examples/`. Firebox's checkout is beside this one, `~/Code/firebox`, to read. |
 | **Read when the documents do not answer** | `src/tinderbox/` and `tests/`. Each time you had to, that is a note of the class `docs`. |
 | **Read as a picture of what a software factory does** | `~/Projects/agents/knap`, an application on another stack. Copy no code from it. **Never open its `secrets` directory.** |
-| **Do not touch** | Anything else in this checkout, `~/Code/flint-lang`, `~/Projects/flint-platform`. |
+| **Do not touch** | Anything else in this checkout, `~/Code/charter`, `~/Projects/flint-platform`. |
 
 Import from Tinderbox only what its packages export (the names in a package's `__all__`, and the modules that a document names). A name with a leading underscore, or a module that no document names, is not yours to use: that is a `blocker`.
 

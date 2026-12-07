@@ -12,8 +12,8 @@ from typing import Any
 
 import pytest
 from firebox import Context
-from flint.engine import Engine
-from flint.model.protocol import Protocol
+from charter.engine import Engine
+from charter.model.protocol import Protocol
 
 from tinderbox.host import Actor, Turn
 from tinderbox.runtime import RoleActor, RoleConfig, Runtime

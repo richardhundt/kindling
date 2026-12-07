@@ -77,9 +77,9 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Path as InPath, Query
 from firebox import Context, Next
-from flint.engine import Engine
-from flint.engine.types import Template
-from flint.model.protocol import Protocol
+from charter.engine import Engine
+from charter.engine.types import Template
+from charter.model.protocol import Protocol
 from pydantic import BaseModel, Field
 
 from tinderbox.host import Actor, Turn

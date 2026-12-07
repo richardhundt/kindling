@@ -25,7 +25,7 @@ def test_the_document_is_its_charter(name: str) -> None:
 def test_work_completes_and_a_plan_with_no_proposal_does_not() -> None:
     """``Work`` is shown to complete: from each state that it can reach, a
     state in which every public binding is bound, ``outcome`` among them, can
-    be reached (flint-lang's specification, 8.3, "completes").  ``Plan`` is
+    be reached (charter's specification, 8.3, "completes").  ``Plan`` is
     not: a plan that is asked for and finished with no proposal has no
     task's key, so no binding of it is whole (9.7, DON-1).  Friction 017."""
     work = json.loads((APP / "protocols" / "work.protocol.json").read_text(encoding="utf-8"))

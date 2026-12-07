@@ -1,6 +1,6 @@
 {
   "body": {
-    "form": "flint.protocol/1",
+    "form": "charter.protocol/1",
     "messages": [
       {
         "in": [
@@ -502,7 +502,7 @@
     ]
   },
   "head": {
-    "hash": "sha256:cdf08a9004f74705600f6bf9c35ffbf23f2c709c3460785e28e632de704f679c",
+    "hash": "sha256:62e0daf4a92c1158cacf64f4546fd1a3e3eddca27265298a27f198e98e25b2a6",
     "instructions": {
       "Aborted": "Batch could not be opened or landed (e.g., target branch moved or missing commit).",
       "ApproveResolution": "Reviewer approves the exact sealed resolution commit for landing.",
@@ -526,14 +526,14 @@
           ],
           "verdict": "proved"
         },
-        "protocol": "sha256:cdf08a9004f74705600f6bf9c35ffbf23f2c709c3460785e28e632de704f679c",
+        "protocol": "sha256:62e0daf4a92c1158cacf64f4546fd1a3e3eddca27265298a27f198e98e25b2a6",
         "safe": {
           "by": [
             "transfer"
           ],
           "shown": true
         },
-        "verifier": "flint-reference/0.1"
+        "verifier": "charter-reference/0.1"
       }
     ]
   }

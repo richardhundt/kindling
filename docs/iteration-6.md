@@ -49,7 +49,7 @@ Tinderbox's record 0001 says the same from the other side: "What an agent must b
 
 | Question | Where to read | If the answer is no |
 |---|---|---|
-| Does the engine hold the worker back until `Ready` is in its record, with no other mechanism? | `docs/host.md`, `docs/actors.md`, flint-lang's rule that a message needs its inputs | A `blocker` |
+| Does the engine hold the worker back until `Ready` is in its record, with no other mechanism? | `docs/host.md`, `docs/actors.md`, charter's rule that a message needs its inputs | A `blocker` |
 | Does `python -m tinderbox.runtime compile` show that `Work` is safe, and how do you show that every path ends by binding `outcome`? | `docs/runtime.md`, "From a charter to a protocol document"; iteration 3's note 017 | If no tool says it: a test that walks each path, and a note |
 | When the workshop's turn fails for a transient reason and is asked again, is what it already did found and reused? | Your own test | A defect of yours to mend |
 | Can a plugin that is a `RoleActor` also add a route, or does the patch's route need a second plugin? | `docs/plugins.md`, `docs/runtime.md` | A note, and the second plugin |

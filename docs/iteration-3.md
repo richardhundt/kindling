@@ -78,7 +78,7 @@ protocol Plan {
 |---|---|---|
 | Is the planner asked again after its own `Propose`, until `Finish`? | `docs/host.md`, DISP-6 | A `blocker` |
 | Can an agent mint the key of a round, `taskId`? A decision model cannot (`docs/fillers.md`). | `docs/fillers.md` | A `blocker`: do not have the lead mint it instead |
-| Does `Finish` end the proposing, as `nil summary` on `Propose` says it should? | flint-lang's specification | A `blocker` |
+| Does `Finish` end the proposing, as `nil summary` on `Propose` says it should? | charter's specification | A `blocker` |
 | Does the lead have a turn for each proposal, by both keys? | `docs/runtime.md`, `GET /turns` | A note, and what the page does instead |
 
 ## What is out, and comes later

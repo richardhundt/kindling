@@ -1,6 +1,6 @@
 {
   "body": {
-    "form": "flint.protocol/1",
+    "form": "charter.protocol/1",
     "messages": [
       {
         "in": [
@@ -294,7 +294,7 @@
     ]
   },
   "head": {
-    "hash": "sha256:4f939e37ff7e943b5e896eb50d81b12bd463564172b57a1ea38187113b851527",
+    "hash": "sha256:a9cee8b550d3adc6e1b06913076fa248a143916583bf3ff339d206e3acf3f268",
     "instructions": {
       "Classify": "Classify the task using discrete choices and a boolean, carrying\nthe classifier's calibrated minimum probability in `confidence`.",
       "Decide": "Lead decides the fate of an escalated task (`proceed`, `deferred`, or `dropped`).",
@@ -311,14 +311,14 @@
           ],
           "verdict": "proved"
         },
-        "protocol": "sha256:4f939e37ff7e943b5e896eb50d81b12bd463564172b57a1ea38187113b851527",
+        "protocol": "sha256:a9cee8b550d3adc6e1b06913076fa248a143916583bf3ff339d206e3acf3f268",
         "safe": {
           "by": [
             "transfer"
           ],
           "shown": true
         },
-        "verifier": "flint-reference/0.1"
+        "verifier": "charter-reference/0.1"
       }
     ]
   }

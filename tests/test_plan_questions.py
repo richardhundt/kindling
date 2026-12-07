@@ -4,11 +4,11 @@ is built on ``Plan`` (docs/iteration-3.md, "Find out first").
 1. The planner is asked again after its own ``Propose``, until ``Finish``
    (docs/host.md, DISP-6).
 2. An agent mints the key of a round, ``taskId``: the agent harness holds
-   its answer to the schema that flint-lang publishes for the message, and
+   its answer to the schema that charter publishes for the message, and
    a minted key is a value that the sender supplies (docs/actors.md,
-   AGENT-5; flint-lang's specification, 9.6, the notes of TPL-3).
+   AGENT-5; charter's specification, 9.6, the notes of TPL-3).
 3. ``Finish`` ends the proposing: ``summary`` has the plan as its home, and
-   ``Propose`` adorns it ``nil`` (flint-lang's specification, 9.3 "value
+   ``Propose`` adorns it ``nil`` (charter's specification, 9.3 "value
    that a role has seen" and "knows"; OUT-8, ``must be unknown``; TPL-3).
 4. The lead has one turn for the plan, with a template of ``Accept`` and
    of ``Decline`` for each proposal, by both keys (docs/host.md, HOST-4;
@@ -24,7 +24,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from flint.engine import Engine
+from charter.engine import Engine
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
