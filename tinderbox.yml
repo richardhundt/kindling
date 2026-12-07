@@ -3,7 +3,7 @@
 # Make it first with ./setup.sh (README.md, "Run it"); then, from the root of
 # the checkout:
 #
-#   _venv/bin/python -m firebox run apps/kindling/tinderbox.yml
+#   .venv/bin/python -m firebox run tinderbox.yml
 
 # The log of every message, and the record of each role, kept beside it.
 - id: log

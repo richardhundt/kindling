@@ -24,7 +24,7 @@
       name: MODEL
       key_env: KINDLING_MODEL_KEY
 
-# Optional: uncomment when composing with `--patch apps/kindling/reviewer-agent.yml`.
+# Optional: uncomment when composing with `--patch reviewer-agent.yml`.
 # - id: reviewer-agent
 #   config:
 #     model:
@@ -32,7 +32,7 @@
 #       name: MODEL
 #       key_env: KINDLING_MODEL_KEY
 
-# Optional: uncomment when composing with `--patch apps/kindling/triage-decision.yml`.
+# Optional: uncomment when composing with `--patch triage-decision.yml`.
 # - id: classifier-decision
 #   config:
 #     model:
@@ -40,7 +40,7 @@
 #       name: DECISION_MODEL
 #       key_env: KINDLING_DECISION_KEY
 
-# Optional: uncomment when composing with `--patch apps/kindling/integrate-agent.yml`.
+# Optional: uncomment when composing with `--patch integrate-agent.yml`.
 # - id: resolver-agent
 #   config:
 #     model:

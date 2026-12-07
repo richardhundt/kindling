@@ -1,24 +1,23 @@
-"""A project's makeup, from a file of the form of Tinderbox's
-``docs/contributing/architecture/primitives.yaml``, into the knowledge base.
+"""Import a project's architecture makeup (in ``primitives.yaml`` format) into
+the Kindling knowledge base over HTTP.
 
-    _venv/bin/python -m kindling.makeup docs/contributing/architecture/primitives.yaml \\
-        --project tinderbox --name Tinderbox --root . --key apps/kindling/.data/keys/oscar
+    .venv/bin/python -m kindling.makeup path/to/primitives.yaml \\
+        --project tinderbox --name Tinderbox --root . --key .data/keys/oscar
 
-It runs outside the deployment and writes through its HTTP surface, as a
-principal whose role holds the scopes for it (``setup.sh`` grants them to
-``operator``).  What it writes:
+Runs as a standalone CLI client authenticating as a principal with write
+scopes (granted to ``operator`` by ``setup.sh``). Writes:
 
-- the project;
-- a ``Component`` for each primitive, ``part_of`` the project;
-- a ``Document`` for each path under ``docs`` and ``adrs``, which
-  ``describes`` each component that names it;
-- a ``Section`` for each heading of a document, ``section_of`` it, so that
-  an agent can find and read a part of a document and not only the whole.
+- the ``Project`` entity;
+- a ``Component`` entity per primitive, linked ``part_of`` the project;
+- a ``Document`` entity per path under ``docs`` and ``adrs``, linked
+  ``describes`` to each component that references it;
+- a ``Section`` entity per Markdown heading, linked ``section_of`` its
+  document so agents can query and read individual sections.
 
-It reads what the knowledge base has of the project first and writes only
-what differs, in one batch, whole or not at all: a component, document or
-section of the project that the file no longer has is taken away.  Run
-twice on the same file, the second run writes nothing.
+Diffs the parsed file against the project's existing entities and links and
+submits only the delta in one atomic ``POST /batch`` call (removing stale
+components, documents, or sections). Running twice on an unchanged file is a
+no-op.
 """
 
 from __future__ import annotations
@@ -36,34 +35,35 @@ import yaml
 
 type Json = dict[str, Any]
 type Key = tuple[str, str]
-"""An entity: its type and its id."""
+"""Entity key as ``(entity_type, entity_id)``."""
 type Edge = tuple[str, Key, Key]
-"""A link: its type, its source and its target."""
+"""Directed link as ``(link_type, source_key, target_key)``."""
 
 IDENTITY = {"Project": "project_id", "Component": "component_id", "Document": "document_id", "Section": "section_id"}
-"""The identity property of each type that the makeup writes."""
+"""Primary-key property name for each entity type managed by the importer."""
 LINKS = ("part_of", "describes", "section_of")
-"""The relationships that the makeup writes."""
+"""Relationship types managed by the importer."""
 PAGE = 100
-"""The most entities that one list of the knowledge base gives."""
+"""Page size used when paginating ``GET /entities/{type}``."""
 
 HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 FENCE = re.compile(r"^\s*(```|~~~)")
 
 
 class NotAMakeup(ValueError):
-    """The file is not of the form of ``primitives.yaml``."""
+    """Raised when the input file is not a valid ``primitives.yaml`` document."""
 
 
 class NoSuchDocument(FileNotFoundError):
-    """A primitive names a document that is not under the root."""
+    """Raised when a primitive references a document path missing under ``root``."""
 
 
 @dataclass
 class Makeup:
-    """What a project is made of, as entities and links of Kindling's
-    ontology.  Every id but the project's begins with the project's id and
-    a colon."""
+    """In-memory graph of entities and links representing a project's makeup.
+
+    Every non-project entity ID is prefixed with ``<project>:``.
+    """
 
     project: str
     entities: dict[Key, Json] = field(default_factory=dict)
@@ -75,18 +75,20 @@ class Makeup:
         return key
 
     def owns(self, id: str) -> bool:
-        """Whether an id is of this project's makeup."""
+        """Return whether *id* belongs to this project's namespace."""
         return id.startswith(self.project + ":")
 
 
 class Reader:
-    """A file of the form of ``primitives.yaml`` to a ``Makeup``.  One step
-    for each thing that a subclass might change: the ids, a component, a
-    document, and how a document is cut into sections."""
+    """Parse a ``primitives.yaml`` file and its Markdown docs into a ``Makeup``.
+
+    Subclasses can override ``component_id``, ``document_id``, ``component``,
+    ``document``, or ``sections`` to customize extraction.
+    """
 
     def __init__(self, root: Path) -> None:
         self.root = root
-        """Where the paths of the file are taken from."""
+        """Base directory for resolving relative document paths."""
 
     def read(self, path: Path, project: str, name: str) -> Makeup:
         try:
@@ -114,9 +116,12 @@ class Reader:
         return f"{project}:{path}"
 
     def component(self, primitive: Json, groups: dict[str, str]) -> Json:
-        """The properties of a component.  A summary that is not a text is
-        refused: YAML reads ``each: blocked`` as a key and its value, so a
-        summary of several lines is written folded, ``summary: >-``."""
+        """Build entity properties for one component.
+
+        Rejects non-string summaries (for example, unquoted YAML containing
+        colons parsed as a mapping; write multiline summaries folded with
+        ``summary: >-``).
+        """
         summary = primitive.get("summary", "")
         if not isinstance(summary, str):
             raise NotAMakeup(f"the summary of '{primitive['id']}' is not a text: write it folded, 'summary: >-'")
@@ -128,8 +133,8 @@ class Reader:
         }
 
     def document(self, made: Makeup, path: str, kind: str) -> Key:
-        """The document at *path*, with its sections, once however many
-        components name it."""
+        """Register the document at *path* and its Markdown sections once,
+        even when referenced by multiple components."""
         id = self.document_id(made.project, path)
         key = ("Document", id)
         if key in made.entities:
@@ -146,9 +151,9 @@ class Reader:
         return key
 
     def sections(self, text: str, path: str) -> Iterator[tuple[str, str]]:
-        """Each heading of a Markdown text, with what is under it up to the
-        next heading.  A heading in a block of code is none; what comes
-        before the first heading is under the name of the file."""
+        """Split Markdown *text* into ``(heading, body)`` pairs, ignoring
+        headings inside fenced code blocks. Leading text before the first
+        heading uses *path* as its heading."""
         heading, lines, fenced = path, list[str](), False
         for line in text.splitlines():
             if FENCE.match(line):
@@ -164,14 +169,14 @@ class Reader:
 
 
 class Changes:
-    """What the knowledge base has of a project's makeup, and the batch
-    that makes it what the file says."""
+    """Diffs a parsed ``Makeup`` against the knowledge base and applies the
+    resulting batch over HTTP."""
 
     def __init__(self, client: httpx.Client) -> None:
         self.client = client
 
     def had(self, makeup: Makeup) -> tuple[dict[Key, Json], set[Edge]]:
-        """The entities and links of the makeup that are there now."""
+        """Fetch existing entities and links for *makeup*'s project."""
         entities: dict[Key, Json] = {}
         answer = self.client.get(f"/entities/Project/{makeup.project}")
         if answer.status_code != 404:
@@ -197,8 +202,8 @@ class Changes:
             offset += PAGE
 
     def batch(self, makeup: Makeup) -> list[Json]:
-        """The changes, in an order in which each sees what it needs: the
-        entities, the links, then what is to go."""
+        """Compute an ordered ``/batch`` payload: puts, then links, unlinks,
+        and deletes so every operation sees its referenced endpoints."""
         entities, links = self.had(makeup)
         puts = [{"op": "put", "type": type, "properties": properties} for (type, id), properties in makeup.entities.items() if entities.get((type, id)) != properties]
         joins = [self.edge("link", edge) for edge in sorted(makeup.links - links)]
@@ -222,7 +227,7 @@ class Changes:
 
 
 class Refused(RuntimeError):
-    """The deployment refused a request: its status and what it said."""
+    """Raised when the Kindling HTTP API returns an error response."""
 
     def __init__(self, status: int, said: str) -> None:
         super().__init__(f"{status}: {said}")
@@ -230,7 +235,7 @@ class Refused(RuntimeError):
 
 
 def signed_in(api: str, name: str, key: str) -> httpx.Client:
-    """A client with a bearer token for *name*'s one role."""
+    """Authenticate *name* via ``POST /token`` and return an authorized HTTP client."""
     answer = httpx.post(api + "/token", data={"username": name, "password": key})
     if answer.is_error:
         raise Refused(answer.status_code, answer.text)

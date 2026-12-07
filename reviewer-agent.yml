@@ -7,8 +7,8 @@
 # model in model.yml (see model.example.yml).  Then, from the root of the
 # checkout:
 #
-#   _venv/bin/python -m firebox plan apps/kindling/tinderbox.yml --patch apps/kindling/agent.yml --patch apps/kindling/reviewer-agent.yml --patch apps/kindling/model.yml
-#   _venv/bin/python -m firebox run  apps/kindling/tinderbox.yml --patch apps/kindling/agent.yml --patch apps/kindling/reviewer-agent.yml --patch apps/kindling/model.yml
+#   .venv/bin/python -m firebox plan tinderbox.yml --patch agent.yml --patch reviewer-agent.yml --patch model.yml
+#   .venv/bin/python -m firebox run  tinderbox.yml --patch agent.yml --patch reviewer-agent.yml --patch model.yml
 
 # Read-only Git review MCP server for `Work/reviewer`: inspects git's
 # object store at a validated commit SHA of the task's branch and reads

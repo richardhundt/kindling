@@ -3,14 +3,22 @@
 # with its ontology, the protocol's roles and their grants, and the
 # principals.  Each key is written to .data/keys/<name>, never printed.
 #
-#   apps/kindling/setup.sh                  # from the root of the checkout
+#   ./setup.sh                              # from the root of the checkout
 #
 # Run it once, while the deployment does not run; it refuses a .data/kb
 # that is there.  KINDLING_DATA names another directory (the tests use it).
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
-python=${PYTHON:-$here/../../_venv/bin/python}
+if [ -n "${PYTHON:-}" ]; then
+  python=$PYTHON
+elif [ -x "$here/_venv/bin/python" ]; then
+  python=$here/_venv/bin/python
+elif [ -x "$here/.venv/bin/python" ]; then
+  python=$here/.venv/bin/python
+else
+  python=$(command -v python3)
+fi
 data=${KINDLING_DATA:-$here/.data}
 kb=$data/kb
 service() { "$python" -m tinderbox.service "$@"; }

@@ -4,15 +4,28 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kindling"
-version = "0.0.1"
+version = "0.1.0"
 requires-python = ">=3.13"
-description = "Kindling: a software factory on Tinderbox"
-# Kindling depends on Tinderbox, and Tinderbox does not know of Kindling.
-# Both are installed into the one environment of the checkout:
-#   _venv/bin/pip install -e . --no-deps && _venv/bin/pip install -e apps/kindling --no-deps
-# The import of a makeup talks HTTP and reads YAML; the shell is an MCP server
-# written with fastmcp, which the plugin mcp of tinderbox[mcp] starts.
-dependencies = ["tinderbox[mcp]", "fastmcp", "httpx", "pyyaml", "typer"]
+description = "Kindling: an autonomous software factory built on Tinderbox"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = [
+  "tinderbox-runtime[mcp]>=0.1",
+  "fastmcp>=2",
+  "httpx>=0.27",
+  "pyyaml>=6",
+  "typer>=0.29",
+]
+
+[project.optional-dependencies]
+test = [
+  "pytest>=8",
+  "pytest-asyncio>=1.5",
+]
+
+[project.urls]
+Repository = "https://github.com/richardhundt/kindling"
 
 [project.scripts]
 kindling = "kindling.cli:main"

@@ -1,8 +1,7 @@
-"""The worker of the protocol ``Work``, as a function.
+"""Function-based worker actor for the ``Work`` protocol.
 
-It stands where an agent with a shell will stand, and answers at once:
-for each pass that its turn lets it report, a summary of what it would
-have done.  The deployment names it for the role ``Work/worker``:
+Used as a fast, deterministic fallback when no LLM agent is mounted for
+``Work/worker``. On each turn, it immediately returns a summary of the pass:
 
     - id: worker
       name: function
@@ -20,8 +19,8 @@ from tinderbox.host import Turn
 
 
 class Worker:
-    """An actor of ``Work/worker``.  One step for each thing that a
-    subclass might change: which template it answers, and what it says."""
+    """Actor for ``Work/worker``. Subclasses can override ``chosen`` to select
+    a template or ``summary`` to customize the patch text."""
 
     def __call__(self, turn: Turn) -> Any:
         template = self.chosen(turn["templates"])
@@ -30,11 +29,11 @@ class Worker:
         return Engine.fill(template, {"patch": self.summary(template)})
 
     def chosen(self, templates: list[Template]) -> Template | None:
-        """The template of ``Patch``, when the turn has one."""
+        """Return the ``Patch`` template from *templates*, or ``None`` if absent."""
         return next((template for template in templates if template["message"] == "Patch"), None)
 
     def summary(self, template: Template) -> str:
-        """What the worker says it did."""
+        """Build the patch summary string for *template*."""
         given: dict[str, Any] = template["in"]
         attempt: int = given["attempt"]
         title = given["title"]
@@ -45,22 +44,21 @@ class Worker:
 
 
 worker = Worker()
-"""The instance that the deployment names."""
+"""Default ``Worker`` instance referenced in ``tinderbox.yml``."""
 
 
 class WorkerBroken(RuntimeError):
-    """What the broken worker raises on every turn.  The retry policy of
-    the runtime does not name it as a failed turn, so it is a fault of the
-    program (``docs/host.md``, DISP-13)."""
+    """Unclassified error raised on every turn by ``Broken`` to exercise
+    supervisor restart and give-up behavior (``docs/host.md``, DISP-13)."""
 
 
 class Broken(Worker):
-    """A worker that raises on every turn: what the tests put at
-    ``Work/worker`` to see a part fail, be restarted, and be given up."""
+    """Test actor for ``Work/worker`` that always raises ``WorkerBroken`` so
+    supervision tests can observe part failure, restarts, and give-up."""
 
     def __call__(self, turn: Turn) -> Any:
         raise WorkerBroken(f"the worker is broken: it cannot answer the turn of {turn['role']}")
 
 
 broken = Broken()
-"""The broken instance that a test's deployment names."""
+"""Default ``Broken`` instance used by supervision tests."""

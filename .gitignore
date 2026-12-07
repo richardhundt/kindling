@@ -1,3 +1,13 @@
+# Python environments & caches.
+_venv/
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+
 # What a deployment keeps while it runs, and the keys of its principals.
 .data/
 # The page's packages and its build.

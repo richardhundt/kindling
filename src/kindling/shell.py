@@ -1,6 +1,7 @@
-"""Kindling's MCP server: the files of one task's workspace, for the
-worker's agent.  ``python -m kindling.shell``, which Kindling's ``ShellMcp``
-plugin starts (``agent.yml``):
+"""Workspace MCP server exposing file and shell tools to worker and resolver agents.
+
+Started over stdio by ``ShellMcp`` (``python -m kindling.shell``, configured in
+``agent.yml``):
 
     - id: shell
       name: kindling.shell:ShellMcp
@@ -10,22 +11,20 @@ plugin starts (``agent.yml``):
         prefix: shell
         run_limit: 30
 
-Its tools list, read and write the files of a workspace and show what
-changed since the workspace began; ``run`` runs a shell command in the
-container of the ask, which the workshop started before the ask began
-(``kindling.sandbox``), with ``docker exec``.  It finds the container by
-its name, made from the directory of the workspaces and the task.  On a
-machine without Docker there is no ``run``, and nothing else runs a
-command.  No tool names a task: which task a call is for is in the call's
-``_meta``, where Tinderbox's ``mcp`` plugin puts the turn's protocol, role
-and keys (``docs/mcp.md``, MCP-3); ``passId`` is parsed into ``(task, attempt)``.
-A path is taken from the root of the workspace, and one that leaves it, or
-reaches into git's own files, is refused.
+Exposes tools to list, read, and write workspace files and inspect diffs since
+the base commit. When Docker is available, also exposes ``run`` to execute
+commands via ``docker exec`` inside the container started by ``Workshop`` for
+the active dispatch (``kindling.sandbox``). When Docker is unavailable, ``run``
+is omitted and no host command executes.
 
-``ShellMcp`` subclasses ``tinderbox.mcp.McpTools``, depends on
-``WorkshopInfo``, and passes ``KINDLING_WORKSPACES``, ``KINDLING_DOCKER``,
-and ``KINDLING_RUN_LIMIT`` to the stdio server automatically so those
-settings are never duplicated in deployment YAML.
+No tool accepts a task ID parameter: the target task or integration batch is
+read from ``_meta["tinderbox"]`` (injected by Tinderbox's ``mcp`` plugin per
+``docs/mcp.md``, MCP-3). All paths resolve relative to the workspace root;
+paths escaping the workspace or touching ``.git`` are rejected.
+
+``ShellMcp`` subclasses ``tinderbox.mcp.McpTools`` and reads ``WorkshopInfo``
+to inject ``KINDLING_WORKSPACES``, ``KINDLING_DOCKER``, and
+``KINDLING_RUN_LIMIT`` automatically without duplicating settings in YAML.
 """
 
 from __future__ import annotations
@@ -52,35 +51,33 @@ VARIABLE = "KINDLING_WORKSPACES"
 PROGRAM = "KINDLING_DOCKER"
 RUN_LIMIT = "KINDLING_RUN_LIMIT"
 LIMIT = 30.0
-"""The seconds that one command may take, unless the deployment says
-otherwise: fewer than the 60 that the ``mcp`` entry gives a call."""
+"""Default per-command timeout in seconds (must stay below the MCP call timeout)."""
 LISTED = 500
-"""The most files that one listing gives."""
+"""Maximum number of file paths returned by ``list_files``."""
 
 
 class Refused(ToolError):
-    """What a tool refuses: the model is told the message, and may go on."""
+    """Tool-level refusal surfaced to the model as a recoverable error."""
 
 
 class NotATurnOfWork(Refused):
-    """A call whose ``_meta`` names no pass of ``Work``."""
+    """Raised when ``_meta`` does not identify an active ``Work`` or ``Integrate`` turn."""
 
 
 class OutsideWorkspace(Refused):
-    """A path that leaves the workspace, or reaches into git's files."""
+    """Raised when a requested path escapes the workspace root or enters ``.git``."""
 
 
 class NotAFile(Refused):
-    """A path that is no file of the workspace."""
+    """Raised when a requested path does not point to a regular workspace file."""
 
 
 class NoDirectory(RuntimeError):
-    """The server was started with no directory of workspaces."""
+    """Raised on startup when ``KINDLING_WORKSPACES`` is not set."""
 
 
 class ShellMcpConfig(McpConfig):
-    """Settings of ``ShellMcp``: adds ``run_limit`` and requires it to be
-    strictly less than the MCP call ``timeout``."""
+    """Configuration for ``ShellMcp``, adding ``run_limit`` (< ``timeout``)."""
 
     run_limit: float = Field(default=LIMIT, gt=0)
 
@@ -92,9 +89,8 @@ class ShellMcpConfig(McpConfig):
 
 
 class ShellMcp(McpTools[ShellMcpConfig]):
-    """Tinderbox's ``McpTools`` wired to Kindling's ``Workshop``: reads the
-    workspaces directory and ``docker`` program from ``WorkshopInfo`` and
-    passes ``run_limit`` as ``KINDLING_RUN_LIMIT``."""
+    """``McpTools`` subclass that wires ``WorkshopInfo`` (workspace directory,
+    Docker binary, and ``run_limit``) into the ``kindling.shell`` stdio server."""
 
     needs = (Toolsets, WorkshopInfo)
 
@@ -109,9 +105,11 @@ class ShellMcp(McpTools[ShellMcpConfig]):
 
 
 class Shell:
-    """The tools, over the workspaces under one directory.  One step for
-    each thing that a subclass might change: which workspace a call is for,
-    where a path leads, and each tool."""
+    """MCP tool implementation operating on workspaces under a ``Directory``.
+
+    Subclasses can override ``workspace``, ``path``, or individual tools to
+    customize confinement or behavior.
+    """
 
     def __init__(self, directory: Directory, containers: Containers, limit: float) -> None:
         self.directory = directory
@@ -119,9 +117,9 @@ class Shell:
         self.limit = limit
 
     def workspace(self, ctx: McpContext) -> Workspace:
-        """The workspace of the task (``Work``) or batch (``Integrate``) whose turn makes the call."""
-        # A plain dict in fastmcp 4, as tests/mcp/notes_server.py reads it.
-        # friction 023
+        """Resolve the open ``Workspace`` for the ``Work`` task or ``Integrate``
+        batch named in *ctx*'s request metadata."""
+        # FastMCP 4 exposes request_context.meta as a plain dict (friction 023).
         meta = ctx.request_context.meta if ctx.request_context is not None else None
         turn: dict[str, Any] = dict((meta or {}).get("tinderbox") or {})
         protocol = turn.get("protocol")
@@ -140,9 +138,8 @@ class Shell:
         raise NotATurnOfWork(f"this call is not made in a turn of Work or Integrate: its _meta says {turn or 'nothing'}")
 
     def path(self, workspace: Workspace, given: str) -> Path:
-        """Where *given* leads in the workspace.  A path that leaves it,
-        through ``..``, from the root of the disk or by a link, or that
-        reaches into ``.git``, is refused."""
+        """Resolve *given* inside *workspace*, rejecting paths that escape the
+        workspace root (via ``..``, absolute paths, or symlinks) or enter ``.git``."""
         root = Path(workspace.tree).resolve()
         target = (root / given).resolve()
         if not target.is_relative_to(root):
@@ -152,7 +149,7 @@ class Shell:
         return target
 
     def list_files(self, ctx: McpContext, path: str = ".") -> list[str]:
-        """The files of the workspace under *path*, each by its path from the root of the workspace."""
+        """List workspace files under *path*, relative to the workspace root (up to ``LISTED``)."""
         workspace = self.workspace(ctx)
         root = Path(workspace.tree).resolve()
         start = self.path(workspace, path)
@@ -165,14 +162,14 @@ class Shell:
         return found[:LISTED]
 
     def read_file(self, ctx: McpContext, path: str) -> str:
-        """The text of one file of the workspace."""
+        """Read and return the UTF-8 text of the workspace file at *path*."""
         target = self.path(self.workspace(ctx), path)
         if not target.is_file():
             raise NotAFile(f"'{path}' is no file of the workspace")
         return target.read_text(encoding="utf-8", errors="replace")
 
     def write_file(self, ctx: McpContext, path: str, text: str) -> str:
-        """Write *text* to one file of the workspace, in place of what it had; the directories that it needs are made."""
+        """Write *text* to the workspace file at *path*, creating parent directories as needed."""
         target = self.path(self.workspace(ctx), path)
         if target.is_dir():
             raise NotAFile(f"'{path}' is a directory of the workspace")
@@ -181,26 +178,25 @@ class Shell:
         return f"wrote {len(text)} characters to {path}"
 
     def changes(self, ctx: McpContext) -> str:
-        """What changed in the workspace since it began, as a diff: the files that were written, added and removed."""
+        """Return a unified git diff of all changes since the workspace's base commit."""
         workspace = self.workspace(ctx)
         tree = Git(Path(workspace.tree))
-        # A index of its own, so that the worktree's index is not touched.
+        # Use a temporary index file so the worktree's real git index stays untouched.
         with tempfile.TemporaryDirectory() as scratch:
             index = {"GIT_INDEX_FILE": str(Path(scratch) / "index")}
             tree.run("add", "-A", extra=index)
             return tree.out("diff", "--cached", workspace.base, extra=index) or "nothing changed"
 
     async def run(self, ctx: McpContext, command: str) -> str:
-        """Run a shell command in the workspace, with /bin/sh, and get its exit status and what it printed.
+        """Run a shell command with ``/bin/sh`` inside this task's isolated Linux container and return its exit status and output tail.
 
-        The command runs in a Linux container of this task, in the root of the workspace, as a user that is
-        not root. It can read and write the workspace's files, and /tmp, which is its home and is kept in
-        memory; it can read the project's repository and the image's files, and write neither. It has no
-        network, and no other file of the machine. It gets no input. The container has a limit of memory, of
-        processes and of processors: a process that goes over the memory is killed, and you are told. A
-        command has a time limit, at which it is ended with every process in the container. A program that a
-        command leaves running in the background goes on until this turn ends. Only the end of a long output
-        comes back."""
+        The command runs as a non-root user with the workspace root as its working
+        directory and no stdin or network access. It can read and write workspace
+        files and an in-memory ``/tmp`` (also ``HOME``), and can read (but not write)
+        the base repository and container image. Memory, process count, CPU, and
+        wall-clock time are strictly capped; exceeding the timeout kills all
+        processes in the container. Only the trailing bytes of long output are returned.
+        """
         workspace = self.workspace(ctx)
         container_kind = "resolve" if workspace.kind == "integrate" else "work"
         try:
@@ -211,8 +207,8 @@ class Shell:
 
 
 def server(directory: Directory, containers: Containers, limit: float = LIMIT) -> FastMCP:
-    """The server with the tools of a ``Shell`` over *directory*.  ``run``
-    is one of them only when this machine has Docker."""
+    """Create the ``kindling-shell`` FastMCP server over *directory*, registering
+    ``run`` only when Docker is available."""
     shell = Shell(directory, containers, limit)
     made = FastMCP("kindling-shell")
     for tool in (shell.list_files, shell.read_file, shell.write_file, shell.changes):

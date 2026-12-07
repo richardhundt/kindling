@@ -1,24 +1,23 @@
-"""The parts of the deployment, for its operator: Kindling's own plugin.
+"""Operator HTTP/SSE plugin exposing live Firebox plugin states.
 
     - id: parts
       name: kindling.parts:Parts
 
-It reads the state of each plugin beside it, through the group that it is
-in (``ctx.home``), and hears the kernel's events about them:
-``PluginChanged``, ``PluginRemoved`` and ``PluginFailed``.  It adds two
-routes to the app, each for a role that holds ``kindling.parts:read``,
-which ``setup.sh`` grants to the operator:
+Reads sibling plugin states from ``ctx.home`` and subscribes to kernel lifecycle
+events (``PluginChanged``, ``PluginRemoved``, ``PluginFailed``). Mounts two
+routes guarded by ``kindling.parts:read`` (granted to ``operator`` by
+``setup.sh``):
 
-    GET /parts                  each part: its id, its class, its state; a failed part's error
-    GET /parts/events?from=     each change, as a server-sent event, from a number on
+    GET /parts                  Snapshot of every plugin's ID, class, state, and error
+    GET /parts/events?from=     SSE stream of plugin lifecycle changes from a sequence number
 
-A change is numbered from 0 when the plugin is mounted, and kept in the
-process: a stream that comes back with ``Last-Event-ID`` goes on after it.
-The plugin needs the app and the gate and nothing of the runtime, so it is
-not mounted again when the runtime is.
+Change numbers start at 0 when the plugin mounts and live in memory; clients
+reconnecting with ``Last-Event-ID`` resume after that event. Because this
+plugin depends only on ``RestApp`` and ``Gate`` (not ``Runtime``), it stays
+mounted when the runtime restarts.
 """
 
-# No ``from __future__ import annotations``: FastAPI reads the annotations of a route as they are.
+# Omit ``from __future__ import annotations`` so FastAPI evaluates route annotations at runtime.
 
 import asyncio
 from collections.abc import AsyncIterable, AsyncIterator, Iterator
@@ -35,51 +34,47 @@ from tinderbox.rest.deps import Caller
 
 OWNER = "kindling"
 NOUN = f"{OWNER}.parts"
-"""The noun of the scope that the routes take: ``kindling.parts:read``."""
+"""Gate scope noun guarding the parts routes (``kindling.parts:read``)."""
 
 
 class PartError(BaseModel):
-    """What a failed part failed with: the class of the error and what it
-    says, and no traceback."""
+    """Error class name and message from a failed plugin (no traceback)."""
 
     error: str
     why: str
 
 
 class Part(BaseModel):
-    """One plugin of the deployment."""
+    """Status snapshot for a single plugin in the deployment."""
 
     id: str
-    """The id of its entry in the deployment file."""
+    """Plugin ID from the deployment YAML."""
     kind: str
-    """Its class."""
+    """Plugin class name."""
     state: str
-    """``inactive``, ``loading``, ``active``, ``unloading`` or ``failed``."""
+    """Lifecycle state: ``inactive``, ``loading``, ``active``, ``unloading``, or ``failed``."""
     waits: list[str]
-    """The services that an inactive part waits for."""
+    """Service class names that an inactive plugin is waiting for."""
     error: PartError | None
-    """What a failed part failed with."""
+    """Failure details when ``state == 'failed'``."""
 
 
 class PartsAnswer(BaseModel):
-    """The parts, and the number of the next change: a stream from there
-    misses nothing that came after this answer."""
+    """Current plugin snapshot plus the next change sequence number for
+    gap-free SSE resumption."""
 
     at: int
     parts: list[Part]
 
 
 class Change(BaseModel):
-    """One change of one part, as the kernel told it."""
+    """Single plugin lifecycle event emitted by the Firebox kernel."""
 
     number: int
-    """Its place among the changes since the plugin was mounted.  It is
-    the ``id`` of its event too."""
+    """Zero-based sequence number since mount (also sent as the SSE ``id``)."""
     event: Literal["changed", "removed", "failed"]
-    """``changed``: the part has a new state.  ``removed``: it was taken
-    out of the deployment.  ``failed``: the kernel asks who takes
-    responsibility for it, and ``task`` says whether one of its tasks
-    ended with an error or its mount raised."""
+    """Event kind: ``changed`` (new state), ``removed`` (dropped from group), or
+    ``failed`` (task failure or mount exception, indicated by ``task``)."""
     id: str
     state: str | None = None
     error: PartError | None = None
@@ -87,9 +82,11 @@ class Change(BaseModel):
 
 
 class Changes:
-    """The changes since the plugin was mounted, and whoever waits for the
-    next.  One wake-up for every reader, as a set ``asyncio.Event`` that is
-    replaced at each change."""
+    """In-memory log of plugin lifecycle changes with fan-out notification.
+
+    Each appended change sets and replaces an ``asyncio.Event`` so all active
+    SSE followers wake immediately.
+    """
 
     def __init__(self) -> None:
         self.kept: list[Change] = []
@@ -105,7 +102,7 @@ class Changes:
         self._woken()
 
     def close(self) -> None:
-        """End every stream: the app is closing, or the plugin is unmounted."""
+        """Close the change log and wake all active SSE streams."""
         self.closed = True
         self._woken()
 
@@ -114,9 +111,12 @@ class Changes:
         self._wake = asyncio.Event()
 
     def start(self, given: str) -> int:
-        """Where a stream starts: a number of a change, ``earliest``, or
-        ``latest``, which is the next change.  A number that is not there
-        yet is a ``ValueError``."""
+        """Parse a stream start cursor: a non-negative sequence number,
+        ``earliest`` (0), or ``latest`` (next sequence number).
+
+        Raises:
+            ValueError: If *given* is malformed or beyond the current sequence number.
+        """
         if given == "earliest":
             return 0
         if given == "latest":
@@ -126,8 +126,8 @@ class Changes:
         return int(given)
 
     async def follow(self, start: int) -> AsyncIterator[Change]:
-        """Each change from *start* on: what is kept, then each as it comes,
-        until the changes are closed."""
+        """Yield stored changes from *start* onward and then stream new changes
+        until ``close()`` is called."""
         at = start
         while not self.closed:
             wake = self._wake
@@ -142,11 +142,12 @@ def error_of(error: BaseException | None) -> PartError | None:
 
 
 class Parts(Plugin[PluginConfig]):
-    """Lists the parts of its group with their states, and streams their
-    changes, to a role that holds ``kindling.parts:read``.
+    """Exposes sibling plugin states and lifecycle change streams over HTTP to
+    callers holding ``kindling.parts:read``.
 
-    One step for each thing that a subclass might change: ``parts``, what
-    the list has; ``router``, the routes."""
+    Subclasses can override ``parts`` to customize snapshot generation or
+    ``router`` to extend the HTTP routes.
+    """
 
     needs = (RestApp, Gate)
 
@@ -154,11 +155,11 @@ class Parts(Plugin[PluginConfig]):
         home = ctx.home
         gate = ctx.get(Gate)
         changes = Changes()
-        # The gate checks a grant on another noun of Kindling's over HTTP (docs/gate.md, GATE-8).
+        # Register the custom kindling.parts noun with the gate (docs/gate.md, GATE-8).
         await ctx.enter(gate.own(OWNER, ["parts"]))
         ctx.on(PluginChanged, lambda changed: self.heard_change(home, changes, changed))
         ctx.on(PluginRemoved, lambda removed: self.heard_removal(home, changes, removed))
-        # An asked event stops at the first answer, and the supervisor answers: this listener asks first and answers nothing.
+        # Prepend so we observe PluginFailed before the supervisor handles and consumes it.
         ctx.on(PluginFailed, lambda failed: self.heard_failure(home, changes, failed), prepend=True)
         ctx.on(AppClosing, lambda closing: changes.close())
         ctx.defer(changes.close)
@@ -177,7 +178,7 @@ class Parts(Plugin[PluginConfig]):
             changes.add("failed", failed.id, state="failed", error=failed.error, task=failed.task)
 
     def parts(self, home: Group) -> Iterator[Part]:
-        """Each plugin of the group, in the order of its entries."""
+        """Yield a ``Part`` snapshot for each plugin in *home*, in declaration order."""
         for id, status in home.states().items():
             yield self.part(id, type(home.plugins[id]).__name__, status)  # friction 021
 
@@ -188,29 +189,26 @@ class Parts(Plugin[PluginConfig]):
         router = APIRouter(tags=["parts"])
 
         async def allowed(caller: Caller) -> None:
-            """The caller's role holds ``kindling.parts:read``; otherwise
-            the gate's ``PermissionDeniedError``, which is 403."""
+            """Require ``kindling.parts:read`` or raise ``PermissionDeniedError`` (HTTP 403)."""
             (await gate.effective_scopes_for(caller.roles)).require("read", NOUN)
 
         allowed_only = [Depends(allowed)]
 
         def start(
-            given: Annotated[str, Query(alias="from", description="Where to start: the number of a change, `earliest`, or `latest` for only what comes.")] = "latest",
-            last: Annotated[str | None, Header(alias="Last-Event-ID", description="The `id` of the last event that the reader had. The stream goes on after it.")] = None,
+            given: Annotated[str, Query(alias="from", description="Starting sequence number, `earliest`, or `latest` for new changes only.")] = "latest",
+            last: Annotated[str | None, Header(alias="Last-Event-ID", description="Last SSE event ID received by the client; resumes from the next change.")] = None,
         ) -> int:
             return changes.start(str(int(last) + 1) if last is not None and last.isdigit() else given)
 
         @router.get("/parts", dependencies=allowed_only)
         async def listed() -> PartsAnswer:
-            """Each part of the deployment: its id, its class and its state,
-            with what an inactive part waits for and what a failed part
-            failed with; and the number of the next change."""
+            """Return every plugin's ID, class, state, unmet dependencies, and
+            failure details, together with the next change sequence number."""
             return PartsAnswer(at=changes.next, parts=list(self.parts(home)))
 
         @router.get("/parts/events", response_class=EventSourceResponse, dependencies=allowed_only)
         async def events(offset: Annotated[int, Depends(start)]) -> AsyncIterable[ServerSentEvent]:
-            """Each change of a part from a number on, as it comes, until
-            the deployment stops."""
+            """Stream plugin lifecycle changes from *offset* onward until shutdown."""
             async for change in changes.follow(offset):
                 yield ServerSentEvent(id=str(change.number), data=change)
 

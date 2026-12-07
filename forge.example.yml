@@ -3,9 +3,9 @@
 # base URL, token source (env var or mode-0600 token file — never put tokens
 # in YAML), and projects, then compose with:
 #
-#   _venv/bin/python -m firebox run apps/kindling/tinderbox.yml \
-#     --patch apps/kindling/repositories.yml \
-#     --patch apps/kindling/forge.yml
+#   .venv/bin/python -m firebox run tinderbox.yml \
+#     --patch repositories.yml \
+#     --patch forge.yml
 
 - id: forge
   name: kindling.forge:ForgeSync

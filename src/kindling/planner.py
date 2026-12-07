@@ -1,9 +1,8 @@
-"""The planner of the protocol ``Plan``, as a function.
+"""Function-based planner actor for the ``Plan`` protocol.
 
-It stands where an agent stands in ``agent.yml``, and reads no knowledge
-base: it proposes a task for each component that the goal names, by its id
-(``small:board``), one at a time, and then finishes.  The deployment names
-it for the role ``Plan/planner``:
+Used as a deterministic offline fallback when ``agent.yml`` is not applied.
+Without querying the knowledge base, it proposes one task per component ID
+mentioned in the goal (for example ``small:board``) and then sends ``Finish``:
 
     - id: planner
       name: function
@@ -22,9 +21,9 @@ from tinderbox.host import Turn
 
 
 class Planner:
-    """An actor of ``Plan/planner``.  One step for each thing that a
-    subclass might change: which components the goal names, which of them
-    are proposed already, and what a proposal says."""
+    """Actor for ``Plan/planner``. Subclasses can override ``named``,
+    ``proposed``, or ``proposal`` to customize component extraction and task
+    generation."""
 
     def __call__(self, turn: Turn) -> Any:
         by = {template["message"]: template for template in turn["templates"]}
@@ -39,20 +38,18 @@ class Planner:
         return Engine.fill(template, self.proposal(template, left[0], len(proposed) + 1))
 
     def named(self, project: str, goal: str) -> list[str]:
-        """The ids of the components that the goal names, in its order,
-        each once: a word that begins with the project's id and a colon."""
+        """Extract unique component IDs prefixed with ``<project>:`` from
+        *goal*, preserving first-seen order."""
         found = re.findall(rf"{re.escape(project)}:[\w./-]*\w", goal)
         return list(dict.fromkeys(found))
 
     def proposed(self, turn: Turn) -> list[str]:
-        """The component of each task that the planner proposed in this
-        plan, from its record: each value of ``componentId``."""
+        """Return all ``componentId`` values already proposed in *turn*'s record."""
         return [cell["values"]["componentId"] for cell in turn["record"]["cells"] if "componentId" in cell["values"]]
 
     def proposal(self, template: Template, component: str, number: int) -> dict[str, str]:
-        """The values of a proposal: a new taskId, minted from the plan's
-        key and the number of the proposal, a title, a brief and the
-        component."""
+        """Build a ``Propose`` payload for *component* with ``taskId``
+        ``<planId>.<number>``."""
         plan = template["keys"]["planId"]
         name = component.split(":", 1)[1]
         return {"taskId": f"{plan}.{number}", "title": f"Work on {name}", "brief": f"For the goal: {template['in']['goal']}", "componentId": component}
@@ -62,4 +59,4 @@ class Planner:
 
 
 planner = Planner()
-"""The instance that the deployment names."""
+"""Default ``Planner`` instance referenced in ``tinderbox.yml``."""

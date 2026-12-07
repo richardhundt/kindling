@@ -23,7 +23,7 @@ from kindling.workspace import Git
 
 HERE = Path(__file__).parent
 APP = HERE.parent
-ROOT = APP.parent.parent
+ROOT = APP
 PYTHON = Path(sys.executable)
 START = 20.0
 """Seconds that the deployment has to answer, at most."""

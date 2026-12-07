@@ -6,11 +6,11 @@
 # `classifier-decision`'s model in model.yml (see model.example.yml).  Then,
 # from the root of the checkout:
 #
-#   _venv/bin/python -m firebox run apps/kindling/tinderbox.yml \
-#     --patch apps/kindling/agent.yml \
-#     --patch apps/kindling/reviewer-agent.yml \
-#     --patch apps/kindling/triage-decision.yml \
-#     --patch apps/kindling/model.yml
+#   .venv/bin/python -m firebox run tinderbox.yml \
+#     --patch agent.yml \
+#     --patch reviewer-agent.yml \
+#     --patch triage-decision.yml \
+#     --patch model.yml
 
 # The heuristic classifier function of tinderbox.yml stands down (friction 007).
 - id: classifier

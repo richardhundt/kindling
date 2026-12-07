@@ -1,6 +1,6 @@
 # Kindling
 
-A software factory built on [Tinderbox](../../README.md): tasks as a dependency graph, taken from assignment to an outcome by protocols, with agents, functions and people at the roles.
+A software factory built on [Tinderbox](https://github.com/richardhundt/tinderbox): tasks as a dependency graph, taken from assignment to an outcome by protocols, with agents, functions and people at the roles.
 
 **Since iteration 4 was built, the same day:** Tinderbox's runtime takes an actor at any time, and an actor's fault is its own part's. So a broken worker now fails the part `worker` alone, the supervisor restarts that part alone, and the operator corrects the worker's entry and nothing else. Claude changed `tests/test_parts.py` and this file to say so; what the status below says of `runtime` is how it was when the builder ran it.
 
@@ -30,27 +30,24 @@ A software factory built on [Tinderbox](../../README.md): tasks as a dependency 
 
 ## Run it
 
-Each command was run as it is written here, from the root of the checkout.
+Requires **Python 3.13+**. Tinderbox (`tinderbox-runtime`), Charter (`charter-protocol`), and Firebox (`firebox`) are installed directly from PyPI.
 
 ```bash
-_venv/bin/pip install -e apps/kindling --no-deps -q
+python3.13 -m venv .venv
+.venv/bin/pip install -e .
 
-# Once: the knowledge base, the roles and grants of both protocols, and three people.
-# Each key is written to apps/kindling/.data/keys/<name>, and printed nowhere.
-apps/kindling/setup.sh
+# Once: create the knowledge base, protocol grants, and default principals.
+# Each key is written to .data/keys/<name>, and printed nowhere.
+./setup.sh
 
-# The deployment, with the function at the worker: the HTTP surface at
-# http://localhost:8765 (its API at /docs).  With no repository for a
-# project, each of its tasks is Unavailable: give one as below,
-# "The workspaces of the tasks".
-_venv/bin/python -m firebox run apps/kindling/tinderbox.yml
+# Start the deployment (function worker): HTTP surface at http://localhost:8765 (/docs).
+.venv/bin/python -m firebox run tinderbox.yml
 
-# In another shell, while it runs: Tinderbox's makeup, as the operator.
-# Run again, it says "nothing changed".
-_venv/bin/python -m kindling.makeup docs/contributing/architecture/primitives.yaml --project tinderbox --name Tinderbox --key apps/kindling/.data/keys/oscar
+# Optional: import a project's architecture makeup as the operator.
+.venv/bin/python -m kindling.makeup path/to/primitives.yaml --project myproj --name MyProj --key .data/keys/oscar
 
-# The page, in another shell: http://localhost:5188
-cd apps/kindling/ui && pnpm install && pnpm exec vite
+# Start the Web UI in another shell: http://localhost:5188
+cd ui && pnpm install && pnpm exec vite
 ```
 
 | Name | Role | Signs in to |
@@ -71,7 +68,7 @@ As `Plan/lead`, on "Plans": a goal is one sentence. The function of the root fil
 
 `kindling.makeup` reads a file of the form of `primitives.yaml`: `--root` is where its paths are taken from (`.` by default), `--api` the deployment (`http://localhost:8765`), `--as` the principal (`oscar`). Each id of the makeup begins with the project's id and a colon, and a second run writes only what differs: a component, document or section that the file no longer has is taken away.
 
-To start again from nothing, stop the deployment and delete `apps/kindling/.data/`.
+To start again from nothing, stop the deployment and delete `.data/`.
 
 ### The operator's parts, and a change while it runs
 
@@ -95,14 +92,14 @@ A separate step, and not what the tests run. `agent.yml` disables the two functi
 
 | What | Where |
 |---|---|
-| The endpoint, one that speaks OpenAI's chat completions | `url` of each of the two entries in `apps/kindling/model.yml`, which git does not keep |
+| The endpoint, one that speaks OpenAI's chat completions | `url` of each of the two entries in `model.yml`, which git does not keep |
 | The name of the model at it | `name` of each, in the same file |
 | The key, when the endpoint takes one | the variable of the environment that `key_env` names, `KINDLING_MODEL_KEY` in the example; leave `key_env` out for none |
 
 ```bash
-cp apps/kindling/model.example.yml apps/kindling/model.yml       # then fill in url and name
-_venv/bin/python -m firebox plan apps/kindling/tinderbox.yml --patch apps/kindling/agent.yml --patch apps/kindling/model.yml
-_venv/bin/python -m firebox run apps/kindling/tinderbox.yml --patch apps/kindling/agent.yml --patch apps/kindling/model.yml
+cp model.example.yml model.yml       # then fill in url and name
+.venv/bin/python -m firebox plan tinderbox.yml --patch agent.yml --patch model.yml
+.venv/bin/python -m firebox run tinderbox.yml --patch agent.yml --patch model.yml
 ```
 
 Run here: `plan` with `model.example.yml` in place of `model.yml` (and so in the tests). Not run here: `run` with a model, which asks the endpoint for each turn of the worker and of the planner.
@@ -112,8 +109,8 @@ Run here: `plan` with `model.example.yml` in place of `model.yml` (and so in the
 The workshop of `tinderbox.yml` makes a workspace for each assigned task when the deployment gives the task's project a repository: a git repository on this machine, by the project's id, in a patch of this machine's own. `agent.yml` adds the `mcp` entry `shell`, which starts Kindling's MCP server, `python -m kindling.shell`, for the worker's agent.
 
 ```bash
-cp apps/kindling/repositories.example.yml apps/kindling/repositories.yml     # then the path of each project's repository
-_venv/bin/python -m firebox run apps/kindling/tinderbox.yml --patch apps/kindling/agent.yml --patch apps/kindling/model.yml --patch apps/kindling/repositories.yml
+cp repositories.example.yml repositories.yml     # then the path of each project's repository
+.venv/bin/python -m firebox run tinderbox.yml --patch agent.yml --patch model.yml --patch repositories.yml
 ```
 
 | When | The message | What happens in the project's repository |
@@ -205,14 +202,14 @@ The settings of a real deployment: the workshop's entry in `tinderbox.yml`, and 
 The tests, pyright, and the page's types:
 
 ```bash
-PYDANTIC_AI_NO_BANNER=1 _venv/bin/python -m pytest -q -p no:cacheprovider apps/kindling/tests
-~/Projects/flint-platform/_venv/bin/pyright --pythonpath _venv/bin/python apps/kindling/src apps/kindling/tests
-cd apps/kindling/ui && pnpm run build
+.venv/bin/pip install -e ".[test]"
+PYDANTIC_AI_NO_BANNER=1 .venv/bin/python -m pytest -q tests
+cd ui && pnpm run build
 ```
 
 The tests run each deployment on 8765, one at a time: stop a deployment of your own before them.
 
-Each protocol document is made from its charter by Tinderbox's command, and checked in: `_venv/bin/python -m tinderbox.runtime compile apps/kindling/protocols/work.charter`, and the same for `plan.charter`. A test holds each pair the same. The verdict of `Plan` shows it safe, and says that it does not complete: a plan finished with no proposal has no task's key (friction 017).
+Each protocol document is made from its charter by Tinderbox's command, and checked in: `.venv/bin/python -m tinderbox.runtime compile protocols/work.charter`, and the same for `plan.charter`, `triage.charter`, and `integrate.charter`. A test holds each pair the same. The verdict of `Plan` shows it safe, and says that it does not complete: a plan finished with no proposal has no task's key (friction 017).
 
 ## What is built
 
@@ -271,8 +268,8 @@ Each protocol document is made from its charter by Tinderbox's command, and chec
 ## Layout
 
 ```
-apps/kindling/
-  pyproject.toml        depends on tinderbox
+kindling/
+  pyproject.toml        depends on tinderbox-runtime[mcp]
   tinderbox.yml         the deployment, with the function at the worker
   agent.yml             the patch that lays the agent over the worker
   model.example.yml     the form of model.yml, this machine's model (not kept by git)

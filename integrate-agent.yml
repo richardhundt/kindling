@@ -5,7 +5,7 @@
 # Configure `resolver-agent` and `integrate-reviewer-agent` models in model.yml
 # (see model.example.yml). Then compose with:
 #
-#   --patch apps/kindling/integrate-agent.yml
+#   --patch integrate-agent.yml
 
 # Stand down the offline fallback resolver function.
 - id: resolver

@@ -8,8 +8,8 @@
 # it in (README.md, "The agents at the worker and the planner").  Then, from
 # the root of the checkout:
 #
-#   _venv/bin/python -m firebox plan apps/kindling/tinderbox.yml --patch apps/kindling/agent.yml --patch apps/kindling/model.yml
-#   _venv/bin/python -m firebox run  apps/kindling/tinderbox.yml --patch apps/kindling/agent.yml --patch apps/kindling/model.yml
+#   .venv/bin/python -m firebox plan tinderbox.yml --patch agent.yml --patch model.yml
+#   .venv/bin/python -m firebox run  tinderbox.yml --patch agent.yml --patch model.yml
 #
 # A project's repository is this machine's own too: copy
 # repositories.example.yml to repositories.yml and give it as a third patch.

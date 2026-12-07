@@ -1,6 +1,4 @@
-"""The workshop: Kindling's actor of the role ``Work/workshop``, of the
-role type ``Service``.  It does the git work of a task in its own turns,
-and says what came of it in a message of the protocol.
+"""``Work/workshop`` service actor, container lifecycle middleware, and patch/check HTTP routes.
 
     - id: workshop
       name: kindling.workshop:Workshop
@@ -13,59 +11,33 @@ and says what came of it in a message of the protocol.
         repositories:
           small: {path: /somewhere/small, branch: main, check: "python3 -m pytest -q"}
 
-A project is given a repository by the deployment: a git repository on
-the machine, by the project's id, with the branch that a taken commit is
-merged into, the project's check, a shell command, if it has one, and the
-image of its containers, when it is not the workshop's.  Each enactment of
-``Work`` is one pass (``passId = <taskId>.p<attempt>``).  The workshop's
-turns:
+Each enactment of ``Work`` represents one pass (``passId = <taskId>.p<attempt>``).
+``Workshop`` handles every git and check operation as a protocol turn:
 
-    after Assign    makes or reuses the task's workspace on kindling/<task>: Ready, with the branch's name
-                    or cannot, and says why:                                 Unavailable, with the reason
-    after Patch     commits what the worker changed, runs the check:         Sealed, with the commit's id and check result
-    after Take      merges the taken commit, ends the workspace:             Merged, with the merge's commit
-                    or cannot, and says why; project branch unchanged:       MergeFailed, with the reason
-    after Return    if attempt < passes: keeps workspace alive:              Returned (outcome="fixes"), then opens pass attempt+1
-                    if attempt >= passes: ends the workspace:                Returned (outcome="not_done")
-    after Drop      ends the workspace; the branch stays:                    Dropped (outcome="not_done")
+    after Assign    Create or reuse worktree on kindling/<task>  -> Ready (or Unavailable)
+    after Patch     Commit worktree changes and run project check -> Sealed (commit + check result)
+    after Take      Merge commit into target branch, remove tree  -> Merged (or MergeFailed)
+    after Return    Keep tree if attempt < passes, else remove    -> Returned (opens attempt+1 if fixes)
+    after Drop      Remove worktree (branch stays)                -> Dropped (outcome="not_done")
 
-The check runs in a worktree of its own at the sealed commit, under
-``checks/<task>/``, in a container of its own (``kindling.sandbox``), with
-a time limit.  Its result is ``passed`` when it exits with 0, ``failed``
-otherwise and when it is ended at its limit, and ``none`` when the project
-names no check.  Its output is kept by the commit's id.  The deployment
-names the check, never the model.  A machine without Docker, or without
-the image, fails the workshop's mount when a project names a check.
+Project checks run in a detached worktree under ``checks/<task>/`` inside a
+dedicated Docker container (``kindling.sandbox``) with a wall-clock timeout.
+Results are persisted per commit SHA as ``passed``, ``failed`` (including
+timeouts), or ``none``. Mount fails fast if any project configures a ``check``
+without local Docker and the required image.
 
-Each way the work can fail in the domain is one of those messages.  Only a
-bug raises.  Each turn is safe to ask twice: a second ask finds the
-worktree, the commit, the check or the merge that the first made.
+Every turn is idempotent across retries: re-running a turn reuses any existing
+worktree, commit, check result, or merge. Before each ``Work/worker`` dispatch,
+the middleware resets the worktree to ``HEAD``, acquires a container slot,
+starts the container, and cleans up both on exit.
 
-Before each ask of the worker, the task's workspace is put back to its
-last commit, in the path of the ask, so that what a failed ask wrote is
-gone.
+HTTP routes (accessible to ``Work`` roles participating in the task):
 
-The asks that run commands each have a container (iteration 8): each ask
-of the worker, in a container on its task's workspace, in which
-Kindling's MCP server runs the worker's commands; and each ask of the
-workshop that seals a patch of a project with a check, whose check runs in
-a container of its own.  The workshop's listener of ``Dispatching`` takes one of
-``containers`` slots for such an ask, waiting while none is free, starts
-the worker's container, goes on to the actor, and at the ask's end removes
-the container and gives the slot back.  A container that Docker does not
-start fails the ask with ``ContainerNotStarted`` (a ``TransientError``).
-At its mount the workshop removes each container of its deployment that is
-left, provides ``WorkshopInfo`` for sibling plugins (such as ``ShellMcp``),
-and on startup (``ctx.ready``) resumes any returned pass whose successor
-was not yet opened.
-
-Its routes:
-
-    GET /workspaces/{task}/patch?commit=    the difference from the commit that the workspace began from up to a commit of the task's branch, for a role of Work whose record has the task
-    GET /workspaces/{task}/check?commit=    the check of a sealed commit, with its output, for the same roles
+    GET /workspaces/{task}/patch?commit=    Unified diff from workspace base up to commit (or branch HEAD)
+    GET /workspaces/{task}/check?commit=    Saved check command, result, exit status, and output for a commit
 """
 
-# No ``from __future__ import annotations``: FastAPI reads the annotations of a route as they are.
+# Omit ``from __future__ import annotations`` so FastAPI evaluates route annotations at runtime.
 
 import asyncio
 from dataclasses import dataclass
@@ -108,18 +80,18 @@ from kindling.workspace import (
 log = logging.getLogger(__name__)
 
 COMMIT = re.compile(r"[0-9a-f]{7,64}")
-"""What a commit's id is that a take names: a few hex digits, and no option of git's."""
+"""Valid hex commit SHA pattern (prevents git flag injection)."""
 
 
 class Repository(BaseModel):
     path: str
-    """The repository, taken from the deployment's directory."""
+    """Repository path, resolved relative to the deployment root."""
     branch: str = "main"
-    """The project's branch: a take merges into it, and it must be the one that is checked out."""
+    """Target branch for merges (must be checked out in the repository)."""
     check: str | None = None
-    """The project's check, a shell command that the workshop runs on each sealed commit; none when the project has no check."""
+    """Optional shell command run on every sealed commit inside a container."""
     image: str | None = None
-    """The image of the project's containers; the workshop's ``image`` when none."""
+    """Docker image for this project's containers (falls back to ``WorkshopConfig.image``)."""
 
 
 @dataclass(frozen=True)
@@ -142,62 +114,64 @@ class WorkshopInfo:
 
 class WorkshopConfig(RoleConfig):
     directory: str = ".data/workspaces"
-    """Where the workspaces are kept, taken from the deployment's directory."""
+    """Workspace storage directory, resolved relative to the deployment root."""
     repositories: dict[str, Repository] = {}
-    """The repository of each project, by the project's id."""
+    """Project repositories keyed by project ID."""
     lead: str = "Work/lead"
-    """The role under which the workshop submits follow-up passes after a return."""
+    """Role used to submit follow-up passes after a ``Return``."""
     worker: str = "Work/worker"
-    """The role whose every ask begins at the last commit of its task's workspace, and runs in a container."""
+    """Worker role whose dispatches reset the worktree and run inside a container."""
     passes: int = Field(default=3, ge=1)
-    """Maximum number of passes a task may take before a Return ends it as ``not_done``."""
+    """Maximum number of passes before a ``Return`` ends the task as ``not_done``."""
     limit: float = 120.0
-    """The seconds that a check may take."""
+    """Timeout in seconds for project check commands."""
     docker: str = DOCKER
-    """The ``docker`` program: a name on ``PATH``, or a path."""
+    """Docker CLI binary name on ``PATH`` or explicit filesystem path."""
     image: str | None = None
-    """The image of every container, unless a project names its own.  It is never pulled."""
+    """Default Docker image for containers (never pulled)."""
     containers: int = Field(default=2, ge=1)
-    """How many containers exist at once."""
+    """Maximum concurrent sandbox containers across the deployment."""
     memory: str = "1g"
-    """The memory of one container, with no swap beyond it, in Docker's words."""
+    """Per-container memory limit (no swap) in Docker syntax."""
     processes: int = Field(default=256, ge=1)
-    """The processes of one container."""
+    """Per-container PID limit."""
     processors: float = Field(default=2.0, gt=0)
-    """The processors of one container."""
+    """Per-container CPU limit."""
 
 
 class Checked(BaseModel):
-    """The project's check of one sealed commit, as the workshop keeps it."""
+    """Persisted result of running a project's check command on a sealed commit."""
 
     task: str
     commit: str
     check: str
-    """The command, as the deployment names it."""
+    """Configured shell command that was executed."""
     result: str
     """``passed`` or ``failed``."""
     status: int | None
-    """The exit status; none when the check was ended at its time limit."""
+    """Process exit status, or ``None`` if terminated at the timeout."""
     output: str
-    """What the reviewer reads: the status or the time limit, then the end of what the check printed."""
+    """Formatted status header followed by the trailing command output."""
 
 
 class NotARepository(RuntimeError):
-    """A repository of the settings that is not the top of a git repository with its branch."""
+    """Raised when a configured project path is not a git repo root or lacks its target branch."""
 
 
 class TheFactoryItself(RuntimeError):
-    """A repository of the settings that is the checkout that the deployment runs from."""
+    """Raised when a configured project repository points to the Kindling checkout itself."""
 
 
 class UnknownTurn(RuntimeError):
-    """A turn of the workshop with no message that the workshop knows: a bug of the charter or of this module."""
+    """Raised when ``Bench`` receives a turn with no recognized ``Work/workshop`` template."""
 
 
 class Bench:
-    """The actor: a turn in, a filled template out.  One step for each
-    thing that a subclass might change: each kind of turn, and each piece
-    of git work in it.  The git work runs in a thread."""
+    """Actor implementation for ``Work/workshop``.
+
+    Dispatches each protocol turn (``prepare``, ``seal``, ``merge``, ``returned``,
+    ``drop``) and executes blocking git operations in a worker thread.
+    """
 
     def __init__(
         self,
@@ -215,7 +189,7 @@ class Bench:
         self.containers = containers
         self.limit = limit
         self.default = image
-        """The image of a project that names none."""
+        """Default Docker image when a project does not specify its own."""
         self.passes = passes
 
     async def __call__(self, turn: Turn) -> Any:
@@ -232,10 +206,10 @@ class Bench:
             return await asyncio.to_thread(self.drop, by["Dropped"])
         raise UnknownTurn(f"the workshop has no step for a turn with {sorted(by)}")
 
-    # -- the turns --------------------------------------------------------------------
+    # -- protocol turns ---------------------------------------------------------------
 
     def prepare(self, ready: Template, unavailable: Template) -> Any:
-        """``Ready`` with the task's branch, or ``Unavailable`` with why not."""
+        """Create or reuse the task workspace and return ``Ready`` or ``Unavailable``."""
         task: str = ready["in"]["taskId"]
         project: str = unavailable["in"]["projectId"]
         try:
@@ -246,9 +220,7 @@ class Bench:
         return Engine.fill(ready, {"workspace": workspace.branch})
 
     async def seal(self, sealed: Template) -> Any:
-        """Commit what the worker changed and run the project's check on
-        it; ``Sealed`` with the commit's id and the check's result.  With
-        nothing changed, the commit is the branch's last one."""
+        """Commit worktree changes, run the project check, and return ``Sealed``."""
         task: str = sealed["in"]["taskId"]
         attempt: int = sealed["in"]["attempt"]
         workspace = self.directory.open(task)
@@ -257,8 +229,8 @@ class Bench:
         return Engine.fill(sealed, {"commit": commit, "check": result})
 
     def merge(self, merged: Template, failed: Template) -> Any:
-        """``Merged`` with the merge's commit, or ``MergeFailed`` with why
-        not.  Either way the workspace ends."""
+        """Merge the taken commit into the target branch, remove the worktree,
+        and return ``Merged`` or ``MergeFailed``."""
         task: str = merged["in"]["taskId"]
         taken: str = merged["in"]["taken"]
         workspace = self.kept(task)
@@ -272,9 +244,8 @@ class Bench:
         return Engine.fill(merged, {"merge": merge, "outcome": "done"})
 
     def returned(self, returned: Template) -> Any:
-        """After ``Return``: if ``attempt < passes`` keep the worktree alive
-        and send ``Returned(outcome="fixes")``; otherwise remove the worktree
-        and send ``Returned(outcome="not_done")``."""
+        """Handle ``Return``: keep the worktree and return ``outcome='fixes'``
+        while ``attempt < passes``; otherwise remove it with ``outcome='not_done'``."""
         task: str = returned["in"]["taskId"]
         attempt: int = returned["in"]["attempt"]
         if attempt < self.passes:
@@ -283,16 +254,16 @@ class Bench:
         return Engine.fill(returned, {"outcome": "not_done"})
 
     def drop(self, dropped: Template) -> Any:
-        """End the workspace; ``Dropped``."""
+        """Remove the task worktree and return ``Dropped(outcome='not_done')``."""
         task: str = dropped["in"]["taskId"]
         self.ended(self.kept(task))
         return Engine.fill(dropped, {"outcome": "not_done"})
 
-    # -- the check --------------------------------------------------------------------
+    # -- check execution --------------------------------------------------------------
 
     async def checked(self, workspace: Workspace, commit: str) -> str:
-        """The result of the project's check on *commit*: the one kept, or
-        a new run of it in a worktree of its own at that commit."""
+        """Return the cached or freshly computed check result (``passed``,
+        ``failed``, or ``none``) for *commit*."""
         check = self.repositories[workspace.project].check
         if check is None:
             return "none"
@@ -316,13 +287,12 @@ class Bench:
         return done.result
 
     def image(self, project: str) -> str | None:
-        """The image of *project*'s containers, or ``None`` when neither the project nor the workshop names one."""
+        """Return the Docker image configured for *project*, falling back to ``self.default``."""
         given = self.repositories.get(project)
         return (given.image if given is not None else None) or self.default
 
     def checkout(self, workspace: Workspace, commit: str) -> Place:
-        """A detached worktree at *commit* for the check, new: what an ask
-        before left is gone."""
+        """Create a clean detached worktree at *commit* for running the project check."""
         place = Place(workspace=self.directory.checks(workspace.task) / commit, repository=Path(workspace.repository))
         self.cleared(workspace, place)
         place.workspace.parent.mkdir(parents=True, exist_ok=True)
@@ -330,7 +300,7 @@ class Bench:
         return place
 
     def cleared(self, workspace: Workspace, place: Place) -> None:
-        """Take the check's worktree away."""
+        """Remove the temporary check worktree and prune stale git worktree entries."""
         repository = Git(Path(workspace.repository))
         if place.workspace.exists():
             unlocked(place.workspace)
@@ -350,18 +320,18 @@ class Bench:
         written.write_text(json.dumps(done.model_dump(), indent=2), encoding="utf-8")
         written.replace(file)
 
-    # -- the git work -----------------------------------------------------------------
+    # -- git operations ---------------------------------------------------------------
 
     def committed(self, workspace: Workspace, attempt: int) -> str:
-        """Commit what is in the workspace; the id of the branch's last commit."""
+        """Commit any pending changes in *workspace* and return the branch ``HEAD`` SHA."""
         tree = Git(Path(workspace.tree))
         if tree.commit(f"Patch {attempt} of {workspace.task}"):
             log.info("committed Patch %d of %s", attempt, workspace.task)
         return tree.head()
 
     def made(self, task: str, project: str) -> Workspace:
-        """The task's workspace: the open one that is there, or a new worktree
-        on the branch ``kindling/<task>`` from the project's branch."""
+        """Return the open workspace for *task*, creating its worktree on
+        ``kindling/<task>`` if it does not yet exist."""
         found = self.directory.get(task)
         if found is not None:
             if found.ended:
@@ -376,7 +346,7 @@ class Bench:
         tree = self.directory.tree(task)
         tree.parent.mkdir(parents=True, exist_ok=True)
         if git.run("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", check=False).returncode == 0:
-            # Asked again after the branch was made: the workspace goes on from it.
+            # Retry after branch creation: reattach the worktree to the existing branch.
             base = git.out("merge-base", given.branch, branch).strip()
             if not tree.exists():
                 git.run("worktree", "add", "-q", str(tree), branch)
@@ -389,8 +359,8 @@ class Bench:
         return workspace
 
     def merged(self, workspace: Workspace, taken: str) -> str:
-        """Merge *taken* into the project's branch, and the merge's commit.
-        A commit that is there already is not merged again."""
+        """Merge *taken* into ``workspace.target`` and return the resulting commit
+        SHA (idempotent if *taken* is already reachable from the target branch)."""
         repository = Git(Path(workspace.repository))
         if COMMIT.fullmatch(taken) is None or not repository.holds(taken, workspace.branch):
             raise NotOfTheBranch(f"{taken!r} is no commit of {workspace.branch}")
@@ -410,8 +380,8 @@ class Bench:
         return repository.head(workspace.target)
 
     def merge_of(self, repository: Git, workspace: Workspace, taken: str) -> str:
-        """The commit of the project's branch that merged *taken*; its last
-        commit when *taken* came there without a merge."""
+        """Return the merge commit on ``workspace.target`` that brought in *taken*,
+        or the target branch ``HEAD`` if *taken* was fast-forwarded."""
         for line in repository.out("rev-list", "--merges", "--parents", workspace.target).splitlines():
             commit, *parents = line.split()
             if taken in parents[1:]:
@@ -419,14 +389,14 @@ class Bench:
         return repository.head(workspace.target)
 
     def kept(self, task: str) -> Workspace:
-        """The workspace of a task that the workshop sent ``Ready`` for, ended or not."""
+        """Return persisted workspace metadata for *task* (whether open or ended)."""
         workspace = self.directory.get(task)
         if workspace is None:
             raise UnknownTurn(f"the task {task} has no workspace, and the workshop's record says that it sent Ready for it")
         return workspace
 
     def ended(self, workspace: Workspace) -> None:
-        """Take the worktree away; the branch stays."""
+        """Remove the worktree and mark *workspace* ended (keeping its git branch)."""
         if workspace.ended:
             return
         if Path(workspace.tree).exists():
@@ -435,50 +405,42 @@ class Bench:
         self.directory.put(Workspace(**{**workspace.__dict__, "ended": True}))
 
     def reset(self, task: str) -> None:
-        """Put the task's workspace back to its last commit."""
+        """Reset *task*'s open worktree to ``HEAD``."""
         Git(Path(self.directory.open(task).tree)).reset()
 
 
 class Patch(BaseModel):
-    """The patch of a task: what its branch changed from the commit that its workspace began from up to a commit."""
+    """Git diff of a task branch from its workspace base commit up to ``head``."""
 
     task: str
     project: str
     base: str
-    """The commit that the workspace began from."""
+    """Base commit SHA from which the workspace branched."""
     head: str
-    """The commit that the difference goes up to: the one asked for, or the branch's last."""
+    """Commit SHA at the end of the diff (requested commit or branch ``HEAD``)."""
     ended: bool
     files: list[str]
     diff: str
 
 
 class NoWorkspaceYet(NotFoundError):
-    """A patch asked of a task that has no workspace, or up to a commit that is not of its branch: 404, as the app answers ``NotFoundError``."""
+    """Raised when a task has no workspace or the requested commit is not on its branch (HTTP 404)."""
 
 
 class NotOfTheTask(PermissionError):
-    """A patch asked by a role that is no role of ``Work`` with the task in its record: 403, as the app answers a ``PermissionError``."""  # friction 025
+    """Raised when the caller holds no ``Work`` role with *task* in its record (HTTP 403)."""  # friction 025
 
 
 class Workshop(RoleActor[WorkshopConfig]):
-    """Gives ``Work/workshop`` its actor, puts a workspace back before each
-    ask of the worker, gives each ask that runs commands its container
-    under a limit, opens follow-up passes after a ``Return`` within the
-    configured pass budget, provides ``WorkshopInfo`` for sibling plugins,
-    and gives each task's patch to the roles of ``Work`` that take part in
-    it.
-
-    One step for each thing that a subclass might change: the actor, the
-    repositories that are checked, the containers, the reset before an
-    ask, the hold of an ask, pass continuation, the routes."""
+    """Firebox plugin managing ``Work/workshop`` turns, container lifecycles,
+    pass continuation, ``WorkshopInfo``, and ``/workspaces`` HTTP routes."""
 
     needs = (Runtime, RestApp)
     provides = (WorkshopInfo,)
     slots: Slots
-    """The containers that may exist at once, counted."""
+    """Concurrency semaphore capping active sandbox containers."""
     contained: bool
-    """Whether the asks that run commands have containers: this machine has Docker."""
+    """True when Docker is available for running sandboxed commands."""
 
     async def mount(self, ctx: Context) -> None:
         await asyncio.to_thread(self.checked, ctx.root)
@@ -534,15 +496,16 @@ class Workshop(RoleActor[WorkshopConfig]):
         )
 
     def containers(self, ctx: Context) -> Containers:
-        """The containers of this deployment, by its directory of workspaces, with the limits of the entry."""
+        """Build the deployment's ``Containers`` client with configured resource limits."""
         rules = Rules(memory=self.config.memory, processes=self.config.processes, processors=self.config.processors)
         return Containers(deployment_of(self.directory(ctx).root), self.config.docker, rules)
 
     def confined(self, containers: Containers) -> bool:
-        """Whether the asks have containers.  A project that names a check
-        needs Docker and an image: without them the workshop is not
-        mounted, and no check runs outside a container.  Each image that
-        is named must be on this machine, since none is pulled."""
+        """Verify Docker availability and local presence of every configured image.
+
+        Returns ``False`` if Docker is unavailable and no project configures a
+        ``check`` command; raises ``NoSandbox`` or ``NoImage`` otherwise.
+        """
         named = sorted(project for project, given in self.config.repositories.items() if given.check is not None)
         if not containers.available():
             if named:
@@ -558,8 +521,8 @@ class Workshop(RoleActor[WorkshopConfig]):
         return True
 
     def checked(self, root: Path) -> None:
-        """Each repository is the top of a git repository, has its branch,
-        and is not the checkout that the deployment runs from."""
+        """Validate that every configured project path is a git repo root with
+        its target branch and is not the Kindling checkout itself."""
         ours = Git(root).run("rev-parse", "--show-toplevel", check=False)
         factory = Path(ours.stdout.strip()).resolve() if ours.returncode == 0 else None
         for project, given in self.config.repositories.items():
@@ -642,13 +605,11 @@ class Workshop(RoleActor[WorkshopConfig]):
         log.info("opened pass %s for %s (attempt %d): %s", next_id, task, attempt + 1, submitted["outcome"]["outcome"])
         return submitted["outcome"]["outcome"] == "accepted"
 
-    # -- containers and reset around asks ---------------------------------------------
+    # -- containers and reset around dispatches ---------------------------------------
 
     async def held(self, bench: Bench, dispatching: Dispatching, next: Next[Dispatching]) -> Any:
-        """Before an ask of the worker, its task's workspace is put back to
-        its last commit; the worker is asked only after ``Ready``, so the
-        workspace is there.  An ask that runs commands then waits for a
-        slot, has its container, and gives both back at its end."""
+        """Reset the worktree before every ``Work/worker`` dispatch and wrap
+        command-running dispatches in a slot-gated sandbox container."""
         if dispatching.role == self.config.worker:
             [given] = {template["keys"]["passId"] for template in dispatching.turn["templates"]}
             task, _ = parse_pass_id(given)
@@ -661,12 +622,13 @@ class Workshop(RoleActor[WorkshopConfig]):
         if dispatching.role == self.config.role and self.contained:
             workspace = self.sealing_a_check(bench, dispatching)
             if workspace is not None:
-                # The check's container is started by the actor, on the worktree that it makes.
+                # Bench starts the check container itself after creating the detached check worktree.
                 return await self.held_in(bench, "check", workspace, None, next)
         return await next()
 
     def sealing_a_check(self, bench: Bench, dispatching: Dispatching) -> Workspace | None:
-        """The workspace of an ask of the workshop that seals a patch of a project with a check, or ``None``."""
+        """Return the ``Workspace`` if *dispatching* is sealing a patch for a
+        project with a configured ``check`` command, otherwise ``None``."""
         if not any(template["message"] == "Sealed" for template in dispatching.turn["templates"]):
             return None
         [given] = {template["keys"]["passId"] for template in dispatching.turn["templates"]}
@@ -676,9 +638,8 @@ class Workshop(RoleActor[WorkshopConfig]):
         return workspace if given_repo is not None and given_repo.check is not None else None
 
     async def held_in(self, bench: Bench, kind: str, workspace: Workspace, image: str | None, next: Next[Dispatching]) -> Any:
-        """The ask with a slot and the container *kind* of its task: the
-        container is started here when *image* is given, and removed here
-        in any case, when the ask has ended, failed or been cancelled."""
+        """Acquire a container slot, optionally start container *kind* for
+        *workspace*, run *next*, and always remove the container and release the slot."""
         name = bench.containers.name(kind, workspace.task)
         await self.slots.acquire()
         try:
@@ -687,7 +648,7 @@ class Workshop(RoleActor[WorkshopConfig]):
                 try:
                     await asyncio.shield(starting)
                 except asyncio.CancelledError:
-                    # The start is let end, so that the container that it made is removed below.
+                    # Wait for docker run to finish so the finally block removes any started container.
                     await asyncio.wait({starting})
                     if not starting.cancelled():
                         starting.exception()
@@ -700,7 +661,7 @@ class Workshop(RoleActor[WorkshopConfig]):
     # -- HTTP routes ------------------------------------------------------------------
 
     def has_task(self, runtime: Runtime, work: str, role: str, task: str) -> bool:
-        """Whether *role* is a role of *work* whose record has any pass of *task*."""
+        """Return whether *role* belongs to *work* and has a record for any pass of *task*."""
         if not role.startswith(f"{work}/"):
             return False
         client = runtime.acting(role)
@@ -710,29 +671,26 @@ class Workshop(RoleActor[WorkshopConfig]):
         router = APIRouter(tags=["workspaces"])
         work = runtime.role(self.config.role)[0].name
 
-        @router.get("/workspaces/{task}/patch", responses={403: {"description": "The caller's role is no role of Work with the task in its record"}, 404: {"description": "The task has no workspace, or the commit is not of its branch"}})
+        @router.get("/workspaces/{task}/patch", responses={403: {"description": "Caller holds no Work role with this task in its record"}, 404: {"description": "Task has no workspace, or commit is not on its branch"}})
         async def patch(
-            task: Annotated[str, InPath(description="The task's id")],
+            task: Annotated[str, InPath(description="Task ID")],
             caller: Caller,
-            commit: Annotated[str | None, Query(description="A commit of the task's branch, as a sealed patch names it; the branch's last commit when none is given")] = None,
+            commit: Annotated[str | None, Query(description="Commit SHA on the task branch (defaults to branch HEAD)")] = None,
         ) -> Patch:
-            """The patch of a task: what its branch changed from the commit
-            that its workspace began from up to *commit*, as git computes it.
-            For a role of Work whose record has the task: the lead, the
-            worker once the workspace is ready, and the reviewer once a
-            patch was sealed."""
+            """Return the unified git diff from the workspace base commit up to
+            *commit* (or branch ``HEAD``) for ``Work`` roles participating in *task*."""
             if not any(self.has_task(runtime, work, role_name, task) for role_name in caller.roles):
                 raise NotOfTheTask(f"{caller.role} has no record of the task {task} of {work}")
             return await asyncio.to_thread(self.patch, directory, task, commit)
 
-        @router.get("/workspaces/{task}/check", responses={403: {"description": "The caller's role is no role of Work with the task in its record"}, 404: {"description": "The commit has no check that was run: the project names none, or it is not a sealed commit of the task"}})
+        @router.get("/workspaces/{task}/check", responses={403: {"description": "Caller holds no Work role with this task in its record"}, 404: {"description": "No check result exists for this commit"}})
         async def check(
-            task: Annotated[str, InPath(description="The task's id")],
+            task: Annotated[str, InPath(description="Task ID")],
             caller: Caller,
-            commit: Annotated[str, Query(description="A sealed commit of the task, as a sealed patch names it")],
+            commit: Annotated[str, Query(description="Sealed commit SHA on the task branch")],
         ) -> Checked:
-            """The project's check of a sealed commit of a task: its command,
-            its result and its output.  For the roles that read the patch."""
+            """Return the saved check command, result, exit status, and output
+            for a sealed commit of *task*."""
             if not any(self.has_task(runtime, work, role_name, task) for role_name in caller.roles):
                 raise NotOfTheTask(f"{caller.role} has no record of the task {task} of {work}")
             return await asyncio.to_thread(self.check, directory, task, commit)
