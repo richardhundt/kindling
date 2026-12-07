@@ -37,8 +37,14 @@
   config:
     file: .data/work.trajectories
 
-# The worker is a function here, and this is what the tests run.  The agent
-# is laid over it by a patch that is given by name: agent.yml.
+# The specifier and worker are functions here, and this is what the tests run.
+# The agents are laid over them by a patch that is given by name: agent.yml.
+- id: specifier
+  name: function
+  config:
+    role: Work/specifier
+    function: "kindling.worker:specifier"
+
 - id: worker
   name: function
   config:
@@ -161,6 +167,8 @@
       Work:
         Assign:
           - {entity: Task, id: taskId, set: {pass_id: passId, attempt: attempt, assigned_by: assignedBy}}
+        Specified:
+          - {entity: Task, id: taskId, set: {spec: spec}}
         Unavailable:
           - {entity: Task, id: taskId, set: {reason: reason, outcome: outcome}}
         Patch:

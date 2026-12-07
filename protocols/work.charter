@@ -1,21 +1,23 @@
 roleType User
 roleType Service
 /// One pass of work on a task: the lead assigns a pass (`passId = <taskId>.p<attempt>`)
-/// to the workshop, which makes or reuses the task's workspace and tells the worker
-/// that it is ready; the worker reports a patch to the workshop, which commits it,
-/// runs the project's check on it, and passes it on to the reviewer with the commit's id
-/// and the check's result; the reviewer takes that commit, returns it with what to fix,
-/// or drops it.  A take goes to the workshop, which merges it; a return goes to the
-/// workshop, which either keeps the workspace alive (`outcome = "fixes"`, after which
-/// the workshop opens the next pass when within the configured pass budget) or ends it
-/// (`outcome = "not_done"` when the pass budget is reached); a drop ends the workspace
-/// immediately (`outcome = "not_done"`).  Public: what every enactment ends by binding,
-/// `outcome` among it, which only the workshop binds.  Private: what one branch alone
-/// binds.
+/// to the workshop, which makes or reuses the task's workspace and tells the specifier
+/// that it is ready; the specifier reads the workspace (read-only) and expands the brief
+/// into a concrete implementation spec handed to the worker in a fresh context; the worker
+/// reports a patch to the workshop, which commits it, runs the project's check on it, and
+/// passes it on to the reviewer with the commit's id and the check's result; the reviewer
+/// takes that commit, returns it with what to fix, or drops it.  A take goes to the
+/// workshop, which merges it; a return goes to the workshop, which either keeps the
+/// workspace alive (`outcome = "fixes"`, after which the workshop opens the next pass when
+/// within the configured pass budget) or ends it (`outcome = "not_done"` when the pass
+/// budget is reached); a drop ends the workspace immediately (`outcome = "not_done"`).
+/// Public: what every enactment ends by binding, `outcome` among it, which only the
+/// workshop binds.  Private: what one branch alone binds.
 protocol Work {
   roles {
     lead: User;
     workshop: Service;
+    specifier: Agent;
     worker: Agent;
     reviewer: Agent;
   }
@@ -32,6 +34,7 @@ protocol Work {
     priorFix: String;
     outcome: "done" | "fixes" | "not_done";
     workspace: String @private;
+    spec: String @private;
     reason: String @private;
     patch: String @private;
     commit: String @private;
@@ -57,7 +60,7 @@ protocol Work {
     }
 
     /// The task's workspace is ready: its reference is the task's branch.
-    workshop -> worker.Ready {
+    workshop -> specifier.Ready {
       in passId;
       in taskId;
       in title;
@@ -67,6 +70,19 @@ protocol Work {
       in priorFix;
       out workspace;
       nil reason;
+    }
+
+    /// Expanded implementation spec produced read-only by the specifier for the worker.
+    specifier -> worker.Specified {
+      in passId;
+      in taskId;
+      in title;
+      in brief;
+      in attempt;
+      in priorCommit;
+      in priorFix;
+      in workspace;
+      out spec;
     }
 
     /// The task's workspace cannot be made, and why: the pass ends as not done.
@@ -89,6 +105,7 @@ protocol Work {
       in priorCommit;
       in priorFix;
       in workspace;
+      in spec;
       out patch;
     }
 

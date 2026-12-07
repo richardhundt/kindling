@@ -63,7 +63,7 @@ async def test_a_parked_turn_is_seen_by_the_lead_and_released_by_the_operator(wi
 
         turn = await until(parked, "the worker's parked turn")
         assert (turn["role"], turn["error"], turn["reason"], turn["attempts"]) == ("Work/worker", "NoMessageError", "exhausted", 2)
-        entries = await olga.entries(5, task="T-1")
+        entries = await olga.entries(7, task="T-1")
         assert [(entry["form"], entry["kind"]) for entry in entries][-1] == ("host.turn/1", "parked")
         assert entries[-1]["why"] == turn["why"]
 
@@ -78,9 +78,9 @@ async def test_a_parked_turn_is_seen_by_the_lead_and_released_by_the_operator(wi
         [patch] = {template["in"]["patch"] for template in turn["templates"]}
         assert patch.startswith("In The stream: ")
         assert await parked() is None
-        entries = await rita.entries(10, task="T-1")
-        assert [(entry["form"], entry["kind"]) for entry in entries][4:6] == [("host.turn/1", "parked"), ("host.turn/1", "released")]
-        assert sent(entries) == ["Assign", "Ready", "Patch", "Sealed"]
+        entries = await rita.entries(12, task="T-1")
+        assert [(entry["form"], entry["kind"]) for entry in entries][6:8] == [("host.turn/1", "parked"), ("host.turn/1", "released")]
+        assert sent(entries) == ["Assign", "Ready", "Specified", "Patch", "Sealed"]
         assert {of_task(entry) for entry in entries} == {"T-1"}
 
 

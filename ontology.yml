@@ -57,6 +57,7 @@ entity_types:
       - {name: assigned_by}
       - {name: pass_id}
       - {name: attempt, type: integer}
+      - {name: spec}
       - {name: patch}
       - {name: commit}
       - {name: check}

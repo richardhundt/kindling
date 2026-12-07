@@ -739,26 +739,15 @@ def eval_verify(
         raise typer.Exit(code=1)
 
 
-@eval_app.command("run")
-def eval_run(
-    corpus: Annotated[Path, typer.Option("--corpus", help="Path to corpus.yml.")] = Path("evals/corpus.yml"),
-    split: Annotated[str, typer.Option("--split", help="Split to run: train, held_out, or all.")] = "train",
-    task: Annotated[list[str] | None, typer.Option("--task", "-t", help="Run specific task id(s).")] = None,
-    deployment: Annotated[Path, typer.Option("--deployment", help="Deployment YAML providing worker-agent config.")] = Path("kindling.yml"),
-    patch: Annotated[Path | None, typer.Option("--patch", help="Optional harness patch overlay YAML.")] = None,
-    with_reviewer: Annotated[bool, typer.Option("--with-reviewer", help="Run the frozen reviewer-agent alongside worker-agent.")] = False,
-    passes: Annotated[int, typer.Option("--passes", help="Max passes per task.")] = 1,
-    timeout: Annotated[float, typer.Option("--timeout", help="Per-task timeout in seconds.")] = 1800.0,
-    out: Annotated[Path | None, typer.Option("--out", help="Output archive directory (defaults to next evals/iter-NNN).")] = None,
-) -> None:
-    """Run Tier 1 isolated offline evaluation and export a Meta-Harness archive."""
-    import asyncio
+def _load_eval_entries(
+    deployment: Path,
+    patch: Path | None,
+    *,
+    with_reviewer: bool = False,
+) -> tuple[Any, Any | None, Any | None, Any | None, list[Any], dict[str, Any]]:
     from firebox.config import load as load_firebox_config
-    from kindling.eval import format_eval_result, load_corpus, next_iteration_dir, run_eval_with_actor
 
-    root = corpus.resolve().parent.parent
     deploy_root = deployment.resolve().parent
-    selected = load_corpus(corpus, split=split, task_ids=task)  # type: ignore[arg-type]
     patch_files = [patch] if patch is not None else []
     entries = load_firebox_config(deployment, *patch_files)
     by_id = {entry.id: entry for entry in entries}
@@ -773,8 +762,10 @@ def eval_run(
             cfg[key] = str((deploy_root / val).resolve())
         return entry.model_copy(update={"config": cfg})
 
+    specifier_entry = _absolutize(by_id["specifier-agent"], "prompts") if "specifier-agent" in by_id else None
     worker_entry = _absolutize(by_id["worker-agent"], "prompts")
     reviewer_entry = _absolutize(by_id["reviewer-agent"], "prompts") if (with_reviewer and "reviewer-agent" in by_id) else None
+    proposer_entry = by_id.get("proposer-agent") or worker_entry
     extra: list[Any] = []
     if "skills" in by_id:
         skills_entry = _absolutize(by_id["skills"], "directory")
@@ -782,8 +773,6 @@ def eval_run(
         skills_cfg["roles"] = [r for r in skills_cfg.get("roles", []) if str(r).startswith("Work/")]
         if skills_cfg["roles"]:
             extra.append(skills_entry.model_copy(update={"config": skills_cfg}))
-    out_dir = out or next_iteration_dir(corpus.resolve().parent)
-    patch_text = patch.read_text(encoding="utf-8") if patch is not None and patch.is_file() else None
 
     workshop_overrides: dict[str, Any] = {}
     if "workshop" in by_id:
@@ -791,6 +780,33 @@ def eval_run(
         for key in ("docker", "image", "memory", "processes", "processors", "limit"):
             if key in wcfg and wcfg[key] is not None:
                 workshop_overrides[key] = wcfg[key]
+    return worker_entry, specifier_entry, reviewer_entry, proposer_entry, extra, workshop_overrides
+
+
+@eval_app.command("run")
+def eval_run(
+    corpus: Annotated[Path, typer.Option("--corpus", help="Path to corpus.yml.")] = Path("evals/corpus.yml"),
+    split: Annotated[str, typer.Option("--split", help="Split to run: train, held_out, or all.")] = "train",
+    task: Annotated[list[str] | None, typer.Option("--task", "-t", help="Run specific task id(s).")] = None,
+    deployment: Annotated[Path, typer.Option("--deployment", help="Deployment YAML providing worker-agent config.")] = Path("kindling.yml"),
+    patch: Annotated[Path | None, typer.Option("--patch", help="Optional harness patch overlay YAML.")] = None,
+    with_reviewer: Annotated[bool, typer.Option("--with-reviewer", help="Run the frozen reviewer-agent alongside worker-agent.")] = False,
+    passes: Annotated[int, typer.Option("--passes", help="Max passes per task.")] = 1,
+    timeout: Annotated[float, typer.Option("--timeout", help="Per-task timeout in seconds.")] = 1800.0,
+    stream: Annotated[bool, typer.Option("--stream", help="Stream live AG-UI step and tool events to stdout.")] = False,
+    out: Annotated[Path | None, typer.Option("--out", help="Output archive directory (defaults to next evals/iter-NNN).")] = None,
+) -> None:
+    """Run Tier 1 isolated offline evaluation and export a Meta-Harness archive."""
+    import asyncio
+    from kindling.eval import format_eval_result, load_corpus, next_iteration_dir, run_eval_with_actor
+
+    root = corpus.resolve().parent.parent
+    selected = load_corpus(corpus, split=split, task_ids=task)  # type: ignore[arg-type]
+    worker_entry, specifier_entry, reviewer_entry, _, extra, workshop_overrides = _load_eval_entries(
+        deployment, patch, with_reviewer=with_reviewer
+    )
+    out_dir = out or next_iteration_dir(corpus.resolve().parent)
+    patch_text = patch.read_text(encoding="utf-8") if patch is not None and patch.is_file() else None
 
     result = asyncio.run(
         run_eval_with_actor(
@@ -799,16 +815,118 @@ def eval_run(
             out_dir=out_dir,
             split=split,
             worker_entry=worker_entry,
+            specifier_entry=specifier_entry,
             reviewer_entry=reviewer_entry,
             extra_entries=extra,
             workshop_overrides=workshop_overrides,
             passes=passes,
             timeout_per_task=timeout,
+            stream=stream,
             harness_patch_text=patch_text,
             manifest_extra={"deployment": str(deployment), "patch": str(patch) if patch else None, "with_reviewer": with_reviewer},
         )
     )
     typer.echo(format_eval_result(result))
+
+
+@eval_app.command("check-rings")
+def eval_check_rings(
+    base: Annotated[str, typer.Option("--base", help="Git ref to diff against.")] = "HEAD",
+    repo: Annotated[Path, typer.Option("--repo", help="Path to the Kindling git worktree.")] = Path("."),
+) -> None:
+    """Verify that working-tree changes only touch mutable Ring 1-2 harness paths."""
+    from kindling.eval import check_ring_boundary, git_changed_files
+
+    changed = git_changed_files(repo.resolve(), base_ref=base)
+    violations = check_ring_boundary(changed)
+    if violations:
+        typer.echo(f"RING 0 VIOLATION: disallowed paths modified: {', '.join(violations)}", err=True)
+        raise typer.Exit(code=1)
+    typer.echo(f"OK: {len(changed)} changed file(s), all within Ring 1-2.")
+
+
+@eval_app.command("evolve")
+def eval_evolve(
+    corpus: Annotated[Path, typer.Option("--corpus", help="Path to corpus.yml.")] = Path("evals/corpus.yml"),
+    task: Annotated[list[str] | None, typer.Option("--task", "-t", help="Optional subset of train task id(s).")] = None,
+    deployment: Annotated[Path, typer.Option("--deployment", help="Deployment YAML providing agent configs.")] = Path("kindling.yml"),
+    patch: Annotated[Path | None, typer.Option("--patch", help="Optional patch overlay YAML (e.g. custom proposer model).")] = None,
+    with_reviewer: Annotated[bool, typer.Option("--with-reviewer", help="Include frozen reviewer-agent during Tier 1 eval.")] = False,
+    passes: Annotated[int, typer.Option("--passes", help="Max passes per task.")] = 1,
+    timeout: Annotated[float, typer.Option("--timeout", help="Per-task timeout in seconds.")] = 1800.0,
+    live_data: Annotated[Path | None, typer.Option("--live-data", help="Optional live deployment .data dir for Tier 0 diagnostics.")] = Path(".data"),
+) -> None:
+    """Run one autonomous Meta-Harness propose -> validate -> Tier 1 train eval -> Pareto step."""
+    import asyncio
+    from kindling.eval import format_eval_result, load_corpus, run_evolve_iteration
+
+    evals_dir = corpus.resolve().parent
+    root = evals_dir.parent
+    selected = load_corpus(corpus, split="train", task_ids=task)
+    worker_entry, specifier_entry, reviewer_entry, proposer_entry, extra, workshop_overrides = _load_eval_entries(
+        deployment, patch, with_reviewer=with_reviewer
+    )
+    outcome = asyncio.run(
+        run_evolve_iteration(
+            root=root,
+            evals_dir=evals_dir,
+            tasks=selected,
+            proposer_entry=proposer_entry,
+            worker_entry=worker_entry,
+            specifier_entry=specifier_entry,
+            reviewer_entry=reviewer_entry,
+            extra_entries=extra,
+            workshop_overrides=workshop_overrides,
+            passes=passes,
+            timeout_per_task=timeout,
+            live_data_dir=live_data if live_data and live_data.is_dir() else None,
+        )
+    )
+    verdict = "CANDIDATE (Pareto improvement)" if outcome.pareto_improved else "REJECTED"
+    typer.echo(f"Evolution step -> {outcome.iteration_dir} [{verdict}]")
+    typer.echo(f"Reason: {outcome.pareto_reason}")
+    typer.echo(f"Changed: {', '.join(outcome.changed_files) or 'none'}")
+    typer.echo(f"Hypothesis: {outcome.hypothesis[:300]}")
+    if outcome.eval_result is not None:
+        typer.echo("")
+        typer.echo(format_eval_result(outcome.eval_result))
+
+
+@eval_app.command("promote")
+def eval_promote(
+    iteration: Annotated[Path, typer.Argument(help="Candidate archive directory (e.g. evals/iter-006).")],
+    corpus: Annotated[Path, typer.Option("--corpus", help="Path to corpus.yml.")] = Path("evals/corpus.yml"),
+    deployment: Annotated[Path, typer.Option("--deployment", help="Deployment YAML providing agent configs.")] = Path("kindling.yml"),
+    patch: Annotated[Path | None, typer.Option("--patch", help="Optional patch overlay YAML.")] = None,
+    with_reviewer: Annotated[bool, typer.Option("--with-reviewer", help="Include frozen reviewer-agent during Tier 2 held-out gate.")] = True,
+    passes: Annotated[int, typer.Option("--passes", help="Max passes per task.")] = 2,
+    timeout: Annotated[float, typer.Option("--timeout", help="Per-task timeout in seconds.")] = 1800.0,
+) -> None:
+    """Tier 2 promotion gate: replay a candidate harness.patch against the hidden held_out split."""
+    import asyncio
+    from kindling.eval import format_eval_result, load_corpus, promote_iteration
+
+    root = corpus.resolve().parent.parent
+    held_out = load_corpus(corpus, split="held_out")
+    worker_entry, specifier_entry, reviewer_entry, _, extra, workshop_overrides = _load_eval_entries(
+        deployment, patch, with_reviewer=with_reviewer
+    )
+    result = asyncio.run(
+        promote_iteration(
+            root=root,
+            iteration_dir=iteration.resolve(),
+            held_out_tasks=held_out,
+            worker_entry=worker_entry,
+            specifier_entry=specifier_entry,
+            reviewer_entry=reviewer_entry,
+            extra_entries=extra,
+            workshop_overrides=workshop_overrides,
+            passes=passes,
+            timeout_per_task=timeout,
+        )
+    )
+    typer.echo(format_eval_result(result))
+    typer.echo(f"\nTo apply this candidate to your working copy:\n  git apply {iteration / 'harness.patch'}")
 
 
 def main() -> None:

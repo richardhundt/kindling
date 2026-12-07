@@ -11,6 +11,24 @@ from kindling.eval.diagnostics import (
     export_archive,
     format_report,
 )
+from kindling.eval.evolve import (
+    RING_1_2_EXACT_FILES,
+    RING_1_2_PREFIXES,
+    ArchiveEntry,
+    ProposalOutcome,
+    best_baseline,
+    build_proposer_toolset,
+    check_ring_boundary,
+    git_changed_files,
+    git_unified_patch,
+    is_allowed_ring_path,
+    is_pareto_improvement,
+    load_archive,
+    promote_iteration,
+    propose_harness_patch,
+    run_evolve_iteration,
+    summarize_trace,
+)
 from kindling.eval.runner import (
     BenchmarkTask,
     Corpus,

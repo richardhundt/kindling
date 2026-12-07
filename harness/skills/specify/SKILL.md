@@ -1,7 +1,7 @@
 ---
 name: specify
 description: Expand a short task brief into a concrete, line-referenced implementation spec (read-only).
-roles: [Work/worker]
+roles: [Work/specifier, Work/worker]
 tags: [spec, planning]
 ---
 

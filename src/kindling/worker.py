@@ -18,6 +18,31 @@ from charter.engine.types import Template
 from tinderbox.host import Turn
 
 
+class Specifier:
+    """Deterministic offline fallback actor for ``Work/specifier``.
+
+    Used in ``tinderbox.yml`` and tests when no LLM agent is mounted for
+    ``Work/specifier``; immediately forwards the brief (and ``priorFix`` when
+    present) as ``Specified.spec``.
+    """
+
+    def __call__(self, turn: Turn) -> Any:
+        template = next((t for t in turn["templates"] if t["message"] == "Specified"), None)
+        if template is None:
+            return None
+        given: dict[str, Any] = template["in"]
+        fix = given.get("priorFix", "")
+        if fix:
+            spec = f"Address reviewer feedback on '{given['title']}': {fix}"
+        else:
+            spec = f"Implement '{given['title']}': {given['brief']}"
+        return Engine.fill(template, {"spec": spec})
+
+
+specifier = Specifier()
+"""Default ``Specifier`` instance referenced in ``tinderbox.yml``."""
+
+
 class Worker:
     """Actor for ``Work/worker``. Subclasses can override ``chosen`` to select
     a template or ``summary`` to customize the patch text."""

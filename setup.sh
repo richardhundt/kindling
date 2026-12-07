@@ -72,6 +72,10 @@ done
 for scope in Project:read Task:read Component:read Document:read Section:read runtime.log:read trajectory.events:read health.models:read; do
   service grant "$kb" Work/reviewer "$scope"
 done
+# The specifier inspects the workspace read-only and expands the brief into an implementation spec.
+for scope in Project:read Task:read Component:read Document:read Section:read; do
+  service grant "$kb" Work/specifier "$scope"
+done
 # The worker, the agent of agent.yml, reads the project, the task, the
 # components and their documents, and nothing else.
 for scope in Project:read Task:read Component:read Document:read Section:read; do

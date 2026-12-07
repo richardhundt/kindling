@@ -197,3 +197,11 @@ async def test_edit_file_surgical_replace_and_recoverable_errors(tmp_path: Path)
             raise_on_error=False,
         )
         assert escaped.is_error
+
+
+@pytest.mark.asyncio
+async def test_read_only_server_exposes_only_read_tools(tmp_path: Path) -> None:
+    workspaces, _ = _setup_workspace(tmp_path)
+    mcp = server(workspaces, Containers("test", "docker"), read_only=True)
+    async with Client(mcp) as client:
+        assert {tool.name for tool in await client.list_tools()} == {"list_files", "grep_files", "read_file"}

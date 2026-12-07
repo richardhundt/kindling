@@ -200,6 +200,48 @@ class SpecThenImplementActor(AgentActor):
         return self.trim_incomplete_messages(impl_messages)
 
 
+class SkillAwareAgentRole(AgentRole):
+    """``AgentRole`` subclass that appends the role's ``SkillCatalog`` index to its brief.
+
+    Used by in-band protocol roles such as ``Work/specifier`` and ``Work/worker``
+    so each role knows which procedural skills it can load via ``skills_read``
+    while keeping system prompts compact.
+    """
+
+    needs = (Runtime, Toolsets, SkillCatalog)
+
+    def _effective_brief(self, catalog: SkillCatalog) -> str:
+        skills = catalog.for_role(self.config.role)
+        if not skills:
+            return self.config.brief
+        listing = "\n".join(f"- `{s.name}`: {s.description}" for s in skills)
+        block = f"Available procedural skills (call `skills_read(name)` to load full instructions):\n{listing}"
+        return f"{self.config.brief}\n\n{block}" if self.config.brief else block
+
+    def actor(self, ctx: Context, protocol: Protocol, role: str) -> Actor:
+        config = self.config
+        toolsets = ctx.get(Toolsets)
+        catalog = ctx.get(SkillCatalog)
+        prompts = self.prompts(ctx.root)
+        effective_settings = dict(config.settings)
+        if config.limits.max_tokens is not None and "max_tokens" not in effective_settings:
+            effective_settings["max_tokens"] = config.limits.max_tokens
+        return self.kind(
+            protocol,
+            self.model(),
+            brief=self._effective_brief(catalog),
+            instructions=config.instructions,
+            prompts=prompts,
+            toolsets=lambda: toolsets.of(config.role),
+            limits=config.limits.usage_limits(),
+            attempts=config.attempts,
+            settings=cast(ModelSettings, effective_settings) if effective_settings else None,
+            observe=ctx.get(Runtime).emit_agent_event,
+            capabilities=self.capabilities(ctx),
+            harness=lambda: self.harness_metadata(toolsets, prompts),
+        )
+
+
 class SpecThenImplementConfig(AgentConfig):
     """Configuration for ``SpecThenImplementRole``, adding ``spec_limit``."""
 

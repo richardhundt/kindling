@@ -1,11 +1,272 @@
 {
+  "head": {
+    "hash": "sha256:80730f5e78e73deb9fdfe19fc304a2a1955e354a90d5cc72b0ca1a2cca77c13f",
+    "instructions": {
+      "Assign": "Assign one pass of a task, of a project, to the workshop.",
+      "Ready": "The task's workspace is ready: its reference is the task's branch.",
+      "Specified": "Expanded implementation spec produced read-only by the specifier for the worker.",
+      "Unavailable": "The task's workspace cannot be made, and why: the pass ends as not done.",
+      "Patch": "Report the patch: what was changed in the workspace.",
+      "Sealed": "The patch, committed and checked: the commit's id, and the\nresult of the project's check on it.",
+      "Take": "Take the sealed commit, by its id.",
+      "Return": "Send the sealed patch back with what to fix.",
+      "Drop": "Drop the task: it ends as not done.",
+      "Merged": "The taken commit is merged into the project's branch: the task is done.",
+      "MergeFailed": "The taken commit cannot be merged, and why: the task ends as not done.",
+      "Returned": "The patch was returned by the reviewer: either another pass follows\n(`outcome = \"fixes\"`) or the pass budget is exhausted (`outcome = \"not_done\"`).",
+      "Dropped": "The task was dropped by the reviewer: the workspace is ended, and the task with it."
+    },
+    "verdicts": [
+      {
+        "protocol": "sha256:80730f5e78e73deb9fdfe19fc304a2a1955e354a90d5cc72b0ca1a2cca77c13f",
+        "verifier": "charter-reference/0.1",
+        "budget": 3000,
+        "safe": {
+          "shown": true,
+          "by": [
+            "transfer"
+          ]
+        },
+        "completes": {
+          "verdict": "proved",
+          "by": [
+            "one enactment"
+          ]
+        }
+      }
+    ]
+  },
   "body": {
     "form": "charter.protocol/1",
+    "name": "Work",
+    "roles": [
+      {
+        "name": "lead",
+        "type": "User"
+      },
+      {
+        "name": "reviewer",
+        "type": "Agent"
+      },
+      {
+        "name": "specifier",
+        "type": "Agent"
+      },
+      {
+        "name": "worker",
+        "type": "Agent"
+      },
+      {
+        "name": "workshop",
+        "type": "Service"
+      }
+    ],
+    "parameters": [
+      {
+        "name": "assignedBy",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        }
+      },
+      {
+        "name": "attempt",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "Integer"
+        }
+      },
+      {
+        "name": "brief",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        }
+      },
+      {
+        "name": "check",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "enum",
+          "values": [
+            "passed",
+            "failed",
+            "none"
+          ]
+        },
+        "private": true
+      },
+      {
+        "name": "commit",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        },
+        "private": true
+      },
+      {
+        "name": "dropReason",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        },
+        "private": true
+      },
+      {
+        "name": "fix",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        },
+        "private": true
+      },
+      {
+        "name": "merge",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        },
+        "private": true
+      },
+      {
+        "name": "outcome",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "enum",
+          "values": [
+            "done",
+            "fixes",
+            "not_done"
+          ]
+        }
+      },
+      {
+        "name": "passId",
+        "is": "out",
+        "key": true,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        }
+      },
+      {
+        "name": "patch",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        },
+        "private": true
+      },
+      {
+        "name": "priorCommit",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        }
+      },
+      {
+        "name": "priorFix",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        }
+      },
+      {
+        "name": "projectId",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        }
+      },
+      {
+        "name": "reason",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        },
+        "private": true
+      },
+      {
+        "name": "spec",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        },
+        "private": true
+      },
+      {
+        "name": "taken",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        },
+        "private": true
+      },
+      {
+        "name": "taskId",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        }
+      },
+      {
+        "name": "title",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        }
+      },
+      {
+        "name": "workspace",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        },
+        "private": true
+      }
+    ],
     "messages": [
       {
-        "in": [],
         "name": "Assign",
-        "nil": [],
+        "sender": "lead",
+        "receiver": "workshop",
+        "in": [],
         "out": [
           "assignedBy",
           "attempt",
@@ -17,10 +278,12 @@
           "taskId",
           "title"
         ],
-        "receiver": "workshop",
-        "sender": "lead"
+        "nil": []
       },
       {
+        "name": "Drop",
+        "sender": "reviewer",
+        "receiver": "workshop",
         "in": [
           "check",
           "commit",
@@ -28,62 +291,155 @@
           "patch",
           "taskId"
         ],
-        "name": "Drop",
-        "nil": [
-          "fix",
-          "taken"
-        ],
         "out": [
           "dropReason"
         ],
-        "receiver": "workshop",
-        "sender": "reviewer"
+        "nil": [
+          "fix",
+          "taken"
+        ]
       },
       {
+        "name": "Dropped",
+        "sender": "workshop",
+        "receiver": "lead",
         "in": [
           "dropReason",
           "passId",
           "taskId"
         ],
-        "name": "Dropped",
-        "nil": [],
         "out": [
           "outcome"
         ],
-        "receiver": "lead",
-        "sender": "workshop"
+        "nil": []
       },
       {
+        "name": "MergeFailed",
+        "sender": "workshop",
+        "receiver": "lead",
         "in": [
           "passId",
           "taken",
           "taskId"
         ],
-        "name": "MergeFailed",
-        "nil": [],
         "out": [
           "outcome",
           "reason"
         ],
-        "receiver": "lead",
-        "sender": "workshop"
+        "nil": []
       },
       {
+        "name": "Merged",
+        "sender": "workshop",
+        "receiver": "lead",
         "in": [
           "passId",
           "taken",
           "taskId"
         ],
-        "name": "Merged",
-        "nil": [],
         "out": [
           "merge",
           "outcome"
         ],
-        "receiver": "lead",
-        "sender": "workshop"
+        "nil": []
       },
       {
+        "name": "Patch",
+        "sender": "worker",
+        "receiver": "workshop",
+        "in": [
+          "attempt",
+          "brief",
+          "passId",
+          "priorCommit",
+          "priorFix",
+          "spec",
+          "taskId",
+          "title",
+          "workspace"
+        ],
+        "out": [
+          "patch"
+        ],
+        "nil": []
+      },
+      {
+        "name": "Ready",
+        "sender": "workshop",
+        "receiver": "specifier",
+        "in": [
+          "attempt",
+          "brief",
+          "passId",
+          "priorCommit",
+          "priorFix",
+          "taskId",
+          "title"
+        ],
+        "out": [
+          "workspace"
+        ],
+        "nil": [
+          "reason"
+        ]
+      },
+      {
+        "name": "Return",
+        "sender": "reviewer",
+        "receiver": "workshop",
+        "in": [
+          "check",
+          "commit",
+          "passId",
+          "patch",
+          "taskId"
+        ],
+        "out": [
+          "fix"
+        ],
+        "nil": [
+          "dropReason",
+          "taken"
+        ]
+      },
+      {
+        "name": "Returned",
+        "sender": "workshop",
+        "receiver": "lead",
+        "in": [
+          "attempt",
+          "commit",
+          "fix",
+          "passId",
+          "taskId"
+        ],
+        "out": [
+          "outcome"
+        ],
+        "nil": []
+      },
+      {
+        "name": "Sealed",
+        "sender": "workshop",
+        "receiver": "reviewer",
+        "in": [
+          "attempt",
+          "brief",
+          "passId",
+          "patch",
+          "taskId",
+          "title"
+        ],
+        "out": [
+          "check",
+          "commit"
+        ],
+        "nil": []
+      },
+      {
+        "name": "Specified",
+        "sender": "specifier",
+        "receiver": "worker",
         "in": [
           "attempt",
           "brief",
@@ -94,377 +450,56 @@
           "title",
           "workspace"
         ],
-        "name": "Patch",
-        "nil": [],
         "out": [
-          "patch"
+          "spec"
         ],
-        "receiver": "workshop",
-        "sender": "worker"
+        "nil": []
       },
       {
-        "in": [
-          "attempt",
-          "brief",
-          "passId",
-          "priorCommit",
-          "priorFix",
-          "taskId",
-          "title"
-        ],
-        "name": "Ready",
-        "nil": [
-          "reason"
-        ],
-        "out": [
-          "workspace"
-        ],
-        "receiver": "worker",
-        "sender": "workshop"
-      },
-      {
-        "in": [
-          "check",
-          "commit",
-          "passId",
-          "patch",
-          "taskId"
-        ],
-        "name": "Return",
-        "nil": [
-          "dropReason",
-          "taken"
-        ],
-        "out": [
-          "fix"
-        ],
-        "receiver": "workshop",
-        "sender": "reviewer"
-      },
-      {
-        "in": [
-          "attempt",
-          "commit",
-          "fix",
-          "passId",
-          "taskId"
-        ],
-        "name": "Returned",
-        "nil": [],
-        "out": [
-          "outcome"
-        ],
-        "receiver": "lead",
-        "sender": "workshop"
-      },
-      {
-        "in": [
-          "attempt",
-          "brief",
-          "passId",
-          "patch",
-          "taskId",
-          "title"
-        ],
-        "name": "Sealed",
-        "nil": [],
-        "out": [
-          "check",
-          "commit"
-        ],
-        "receiver": "reviewer",
-        "sender": "workshop"
-      },
-      {
-        "in": [
-          "check",
-          "commit",
-          "passId",
-          "patch",
-          "taskId"
-        ],
         "name": "Take",
-        "nil": [
-          "dropReason",
-          "fix"
+        "sender": "reviewer",
+        "receiver": "workshop",
+        "in": [
+          "check",
+          "commit",
+          "passId",
+          "patch",
+          "taskId"
         ],
         "out": [
           "taken"
         ],
-        "receiver": "workshop",
-        "sender": "reviewer"
+        "nil": [
+          "dropReason",
+          "fix"
+        ]
       },
       {
+        "name": "Unavailable",
+        "sender": "workshop",
+        "receiver": "lead",
         "in": [
           "passId",
           "projectId",
           "taskId"
         ],
-        "name": "Unavailable",
-        "nil": [
-          "workspace"
-        ],
         "out": [
           "outcome",
           "reason"
         ],
-        "receiver": "lead",
-        "sender": "workshop"
-      }
-    ],
-    "name": "Work",
-    "parameters": [
-      {
-        "is": "out",
-        "key": false,
-        "name": "assignedBy",
-        "type": {
-          "name": "String",
-          "type": "scalar"
-        }
-      },
-      {
-        "is": "out",
-        "key": false,
-        "name": "attempt",
-        "type": {
-          "name": "Integer",
-          "type": "scalar"
-        }
-      },
-      {
-        "is": "out",
-        "key": false,
-        "name": "brief",
-        "type": {
-          "name": "String",
-          "type": "scalar"
-        }
-      },
-      {
-        "is": "out",
-        "key": false,
-        "name": "check",
-        "private": true,
-        "type": {
-          "type": "enum",
-          "values": [
-            "passed",
-            "failed",
-            "none"
-          ]
-        }
-      },
-      {
-        "is": "out",
-        "key": false,
-        "name": "commit",
-        "private": true,
-        "type": {
-          "name": "String",
-          "type": "scalar"
-        }
-      },
-      {
-        "is": "out",
-        "key": false,
-        "name": "dropReason",
-        "private": true,
-        "type": {
-          "name": "String",
-          "type": "scalar"
-        }
-      },
-      {
-        "is": "out",
-        "key": false,
-        "name": "fix",
-        "private": true,
-        "type": {
-          "name": "String",
-          "type": "scalar"
-        }
-      },
-      {
-        "is": "out",
-        "key": false,
-        "name": "merge",
-        "private": true,
-        "type": {
-          "name": "String",
-          "type": "scalar"
-        }
-      },
-      {
-        "is": "out",
-        "key": false,
-        "name": "outcome",
-        "type": {
-          "type": "enum",
-          "values": [
-            "done",
-            "fixes",
-            "not_done"
-          ]
-        }
-      },
-      {
-        "is": "out",
-        "key": true,
-        "name": "passId",
-        "type": {
-          "name": "String",
-          "type": "scalar"
-        }
-      },
-      {
-        "is": "out",
-        "key": false,
-        "name": "patch",
-        "private": true,
-        "type": {
-          "name": "String",
-          "type": "scalar"
-        }
-      },
-      {
-        "is": "out",
-        "key": false,
-        "name": "priorCommit",
-        "type": {
-          "name": "String",
-          "type": "scalar"
-        }
-      },
-      {
-        "is": "out",
-        "key": false,
-        "name": "priorFix",
-        "type": {
-          "name": "String",
-          "type": "scalar"
-        }
-      },
-      {
-        "is": "out",
-        "key": false,
-        "name": "projectId",
-        "type": {
-          "name": "String",
-          "type": "scalar"
-        }
-      },
-      {
-        "is": "out",
-        "key": false,
-        "name": "reason",
-        "private": true,
-        "type": {
-          "name": "String",
-          "type": "scalar"
-        }
-      },
-      {
-        "is": "out",
-        "key": false,
-        "name": "taken",
-        "private": true,
-        "type": {
-          "name": "String",
-          "type": "scalar"
-        }
-      },
-      {
-        "is": "out",
-        "key": false,
-        "name": "taskId",
-        "type": {
-          "name": "String",
-          "type": "scalar"
-        }
-      },
-      {
-        "is": "out",
-        "key": false,
-        "name": "title",
-        "type": {
-          "name": "String",
-          "type": "scalar"
-        }
-      },
-      {
-        "is": "out",
-        "key": false,
-        "name": "workspace",
-        "private": true,
-        "type": {
-          "name": "String",
-          "type": "scalar"
-        }
+        "nil": [
+          "workspace"
+        ]
       }
     ],
     "roleTypes": [
       {
-        "extends": "Agent",
-        "name": "Service"
+        "name": "Service",
+        "extends": "Agent"
       },
       {
-        "extends": "Agent",
-        "name": "User"
-      }
-    ],
-    "roles": [
-      {
-        "name": "lead",
-        "type": "User"
-      },
-      {
-        "name": "reviewer",
-        "type": "Agent"
-      },
-      {
-        "name": "worker",
-        "type": "Agent"
-      },
-      {
-        "name": "workshop",
-        "type": "Service"
-      }
-    ]
-  },
-  "head": {
-    "hash": "sha256:d315f881d9e7354035811d3e867bc80088d33b087580018ccd7e8ef57e8af1d2",
-    "instructions": {
-      "Assign": "Assign one pass of a task, of a project, to the workshop.",
-      "Drop": "Drop the task: it ends as not done.",
-      "Dropped": "The task was dropped by the reviewer: the workspace is ended, and the task with it.",
-      "MergeFailed": "The taken commit cannot be merged, and why: the task ends as not done.",
-      "Merged": "The taken commit is merged into the project's branch: the task is done.",
-      "Patch": "Report the patch: what was changed in the workspace.",
-      "Ready": "The task's workspace is ready: its reference is the task's branch.",
-      "Return": "Send the sealed patch back with what to fix.",
-      "Returned": "The patch was returned by the reviewer: either another pass follows\n(`outcome = \"fixes\"`) or the pass budget is exhausted (`outcome = \"not_done\"`).",
-      "Sealed": "The patch, committed and checked: the commit's id, and the\nresult of the project's check on it.",
-      "Take": "Take the sealed commit, by its id.",
-      "Unavailable": "The task's workspace cannot be made, and why: the pass ends as not done."
-    },
-    "verdicts": [
-      {
-        "budget": 3000,
-        "completes": {
-          "by": [
-            "one enactment"
-          ],
-          "verdict": "proved"
-        },
-        "protocol": "sha256:d315f881d9e7354035811d3e867bc80088d33b087580018ccd7e8ef57e8af1d2",
-        "safe": {
-          "by": [
-            "transfer"
-          ],
-          "shown": true
-        },
-        "verifier": "charter-reference/0.1"
+        "name": "User",
+        "extends": "Agent"
       }
     ]
   }

@@ -37,7 +37,7 @@ from pydantic import BaseModel, ConfigDict
 
 from tinderbox.knowledge import Ontology, Ref
 from tinderbox.log import Log, SqliteLog
-from tinderbox.runtime import Runtime
+from tinderbox.runtime import AgentEvent, Runtime
 from tinderbox.service import KnowledgeService
 from tinderbox.trajectory import SqliteTrajectories
 
@@ -343,11 +343,13 @@ async def run_eval_with_actor(
     out_dir: Path,
     split: str,
     worker_entry: Entry,
+    specifier_entry: Entry | None = None,
     reviewer_entry: Entry | None = None,
     extra_entries: Sequence[Entry] = (),
     workshop_overrides: dict[str, Any] | None = None,
     passes: int = 1,
     timeout_per_task: float = 300.0,
+    stream: bool = False,
     harness_patch_text: str | None = None,
     manifest_extra: dict[str, Any] | None = None,
 ) -> EvalRunResult:
@@ -366,6 +368,11 @@ async def run_eval_with_actor(
     ontology_data = yaml.safe_load(ontology_path.read_text(encoding="utf-8"))
     ontology = Ontology.model_validate(ontology_data)
 
+    specifier = specifier_entry or Entry(
+        id="specifier",
+        name="function",
+        config={"role": "Work/specifier", "function": "kindling.worker:specifier"},
+    )
     reviewer = reviewer_entry or Entry(
         id="reviewer",
         name="function",
@@ -400,6 +407,7 @@ async def run_eval_with_actor(
                 for scope in ("Project:read", "Project:write", "Component:read", "Task:read", "Task:write", "knowledge.marks:read", "knowledge.marks:write"):
                     await service.administration.grant("bridge", scope)
                 for scope in ("Project:read", "Component:read", "Task:read"):
+                    await service.administration.grant("Work/specifier", scope)
                     await service.administration.grant("Work/worker", scope)
                     await service.administration.grant("Work/reviewer", scope)
                 await service.knowledge.put("Project", {"project_id": task.id, "name": task.id, "branch": "eval"})
@@ -431,8 +439,10 @@ async def run_eval_with_actor(
                         **(workshop_overrides or {}),
                     },
                 ),
-                Entry(id="knowledge-tools", name="knowledge-tools", config={"roles": ["Work/worker", "Work/reviewer"]}),
+                Entry(id="knowledge-tools", name="knowledge-tools", config={"roles": ["Work/specifier", "Work/worker", "Work/reviewer"]}),
+                Entry(id="shell-readonly", name="kindling.shell:ShellMcp", config={"roles": ["Work/specifier"], "module": "kindling.shell", "prefix": "shell", "read_only": True, "run_limit": 30}),
                 Entry(id="shell", name="kindling.shell:ShellMcp", config={"roles": ["Work/worker"], "module": "kindling.shell", "prefix": "shell", "run_limit": 30}),
+                specifier,
                 worker_entry,
                 reviewer,
                 *extra_entries,
@@ -440,6 +450,26 @@ async def run_eval_with_actor(
 
             task_timed_out = False
             kernel = Kernel(plugins(entries), root=task_root)
+            if stream:
+                def _on_agent_event(ev: AgentEvent) -> None:
+                    payload = ev.event
+                    etype = payload.get("type")
+                    role_name = ev.turn.role
+                    if etype == "STEP_STARTED":
+                        print(f"  [stream {task.id}/{role_name}] >>> {payload.get('stepName')}", flush=True)
+                    elif etype == "STEP_FINISHED":
+                        print(f"  [stream {task.id}/{role_name}] <<< {payload.get('stepName')}", flush=True)
+                    elif etype == "TOOL_CALL_START":
+                        print(f"  [stream {task.id}/{role_name}] tool {payload.get('toolCallName')}", flush=True)
+                    elif etype == "CUSTOM" and payload.get("name") == "usage":
+                        u = payload.get("value") or {}
+                        print(
+                            f"  [stream {task.id}/{role_name}] usage({u.get('step')}): "
+                            f"reqs={u.get('requests')} tools={u.get('tool_calls')} "
+                            f"tok={u.get('input_tokens')}/{u.get('output_tokens')}",
+                            flush=True,
+                        )
+                kernel.events.on(AgentEvent, _on_agent_event)
             await kernel.start(strict=True)
             try:
                 runtime = kernel.get(Runtime)

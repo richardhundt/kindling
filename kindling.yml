@@ -73,7 +73,16 @@
 - id: knowledge-tools
   name: knowledge-tools
   config:
-    roles: [Work/worker, Plan/planner, Work/reviewer, Integrate/resolver, Integrate/reviewer]
+    roles: [Work/specifier, Work/worker, Plan/planner, Work/reviewer, Integrate/resolver, Integrate/reviewer]
+
+- id: shell-readonly
+  name: kindling.shell:ShellMcp
+  config:
+    roles: [Work/specifier]
+    module: kindling.shell
+    prefix: shell
+    read_only: true
+    run_limit: 30
 
 - id: shell
   name: kindling.shell:ShellMcp
@@ -94,29 +103,42 @@
   name: kindling.skills:SkillsPlugin
   config:
     directory: harness/skills
-    roles: [Work/worker, Plan/planner, Work/reviewer, Integrate/resolver, Integrate/reviewer]
+    roles: [Work/specifier, Work/worker, Plan/planner, Work/reviewer, Integrate/resolver, Integrate/reviewer]
 
 # -- Autonomous model-backed roles (endpoints configured in kindling.patch.yml) ---
 
+- id: specifier-agent
+  name: kindling.actors:SkillAwareAgentRole
+  config:
+    role: Work/specifier
+    prompts: prompts/specifier
+    brief: >-
+      You are the specifier of a software factory. When a task workspace is ready, you inspect the
+      repository read-only and expand the task brief (and any priorFix) into a concrete, line-referenced
+      implementation spec that the worker executes in a fresh context.
+    instructions:
+      Specified: Send the concrete, self-contained implementation spec for this pass to the worker.
+      spec: Target files & line ranges, exact code edits and edge cases, doc/rule/test updates, and exact pytest command to run.
+    limits: {request_limit: 14}
+    attempts: 3
+    capabilities: [kindling.capabilities:turn_budget]
+    settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: false}
+
 - id: worker-agent
-  name: kindling.actors:SpecThenImplementRole
+  name: kindling.actors:SkillAwareAgentRole
   config:
     role: Work/worker
     prompts: prompts/worker
-    spec_limit: 14
     brief: >-
-      You are the worker of a software factory. A lead assigns you a pass of a task of a project, and a
-      reviewer takes your patch, sends it back with what to fix (`priorFix` on the next pass), or drops
-      it. The task has a workspace, a copy of the project's files on a branch of its own, which your
-      record names: you change its files with the shell tools, and run commands in it, in a container
-      with no network. Each patch that you report is committed and the project's check is run on it, and
-      the reviewer reads what you changed and whether the check passed; your message says what you did
-      and why.
+      You are the worker of a software factory. The specifier has already expanded the task brief into
+      an implementation spec (`spec` in your turn record), and the task has a workspace on a branch of
+      its own: you apply the edits with the shell tools, run tests in its isolated container, and report
+      your patch to the workshop for commit, check, and review.
     instructions:
       Patch: Report your patch for this pass of the task.
       patch: What you changed in the workspace, in which files, how it answers priorFix when non-empty, and the document and section it rests on.
     # Limits: request_limit, tool_calls_limit, context_window, max_tokens.
-    limits: {request_limit: 40}
+    limits: {request_limit: 26}
     attempts: 3
     capabilities: [kindling.capabilities:turn_budget]
     # Per-request model settings: temperature (1.0 recommended for reasoning models),
@@ -252,6 +274,8 @@
       Work:
         Assign:
           - {entity: Task, id: taskId, set: {pass_id: passId, attempt: attempt, assigned_by: assignedBy}}
+        Specified:
+          - {entity: Task, id: taskId, set: {spec: spec}}
         Unavailable:
           - {entity: Task, id: taskId, set: {reason: reason, outcome: outcome}}
         Patch:

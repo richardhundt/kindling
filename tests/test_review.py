@@ -396,7 +396,7 @@ async def test_autonomous_reviewer_drops_on_pass_1(tmp_path: Path) -> None:
             assert facts["reason"] == "Specification is contradictory"
             assert not (trees(deployment) / "T-1").exists()
             assert (await olga.client.get("/record", params={"keys": json.dumps({"passId": "T-1.p2"})})).status_code == 404
-            assert sent(await olga.entries(12, task="T-1")) == ["Assign", "Ready", "Patch", "Sealed", "Drop", "Dropped"]
+            assert sent(await olga.entries(14, task="T-1")) == ["Assign", "Ready", "Specified", "Patch", "Sealed", "Drop", "Dropped"]
             assert messages(await record(olga, "T-1", attempt=1)) == ["Assign", "Dropped"]
 
             r1_calls, r1_msg = await trajectory_calls(olga.client, "Work/reviewer", "T-1.p1")

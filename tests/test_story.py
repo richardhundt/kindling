@@ -96,7 +96,7 @@ async def test_the_lead_and_the_reviewer_follow_every_message(deployment: Deploy
         assert (await olga.assign("T-1")).status_code == 201
         assert (await rita.review("T-1", "Return", {"fix": "Again"}, attempt=1)).status_code == 201
         assert (await rita.take("T-1", attempt=2)).status_code == 201
-        every = ["Assign", "Ready", "Patch", "Sealed", "Return", "Returned", "Assign", "Ready", "Patch", "Sealed", "Take", "Merged"]
+        every = ["Assign", "Ready", "Specified", "Patch", "Sealed", "Return", "Returned", "Assign", "Ready", "Specified", "Patch", "Sealed", "Take", "Merged"]
         for person in (olga, rita):
             entries = await person.entries(2 * len(every), task="T-1")
             assert sent(entries) == every, person.name

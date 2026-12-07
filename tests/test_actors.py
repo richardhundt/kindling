@@ -49,7 +49,11 @@ def _sample_turn(protocol: Protocol) -> dict[str, Any]:
     ready_tpl = next(t for t in engine.enabled(ws_rec, "workshop") if t["message"] == "Ready")
     ready = Engine.fill(ready_tpl, {"workspace": "/tmp/ws"})
     ready_sent = engine.sent_message(engine.decide(ws_rec, ready))
-    worker_rec = engine.apply(empty, engine.receive(empty, ready_sent))
+    spec_rec = engine.apply(empty, engine.receive(empty, ready_sent))
+    spec_tpl = next(t for t in engine.enabled(spec_rec, "specifier") if t["message"] == "Specified")
+    specified = Engine.fill(spec_tpl, {"spec": "Update alpha.py line 10"})
+    spec_sent = engine.sent_message(engine.decide(spec_rec, specified))
+    worker_rec = engine.apply(empty, engine.receive(empty, spec_sent))
     return {
         "protocol": protocol.content_hash,
         "role": "worker",

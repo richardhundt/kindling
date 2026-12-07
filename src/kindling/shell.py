@@ -51,6 +51,7 @@ from kindling.workspace import Directory, Git, Workspace, WorkspaceError, batch_
 VARIABLE = "KINDLING_WORKSPACES"
 PROGRAM = "KINDLING_DOCKER"
 RUN_LIMIT = "KINDLING_RUN_LIMIT"
+READ_ONLY = "KINDLING_READ_ONLY"
 LIMIT = 30.0
 """Default per-command timeout in seconds (must stay below the MCP call timeout)."""
 LISTED = 500
@@ -85,9 +86,11 @@ class NoDirectory(RuntimeError):
 
 
 class ShellMcpConfig(McpConfig):
-    """Configuration for ``ShellMcp``, adding ``run_limit`` (< ``timeout``)."""
+    """Configuration for ``ShellMcp``, adding ``run_limit`` (< ``timeout``) and ``read_only``."""
 
     run_limit: float = Field(default=LIMIT, gt=0)
+    read_only: bool = False
+    """When ``True``, expose only read-only tools (``list_files``, ``grep_files``, ``read_file``)."""
 
     @model_validator(mode="after")
     def limit_within_timeout(self) -> Self:
@@ -109,6 +112,7 @@ class ShellMcp(McpTools[ShellMcpConfig]):
             VARIABLE: str(workshop.directory),
             PROGRAM: workshop.docker,
             RUN_LIMIT: str(self.config.run_limit),
+            READ_ONLY: "1" if self.config.read_only else "0",
         }
 
 
@@ -327,14 +331,23 @@ class Shell:
         return ran.said()
 
 
-def server(directory: Directory, containers: Containers, limit: float = LIMIT) -> FastMCP:
-    """Create the ``kindling-shell`` FastMCP server over *directory*, registering
-    ``run`` only when Docker is available."""
+def server(directory: Directory, containers: Containers, limit: float = LIMIT, *, read_only: bool = False) -> FastMCP:
+    """Create the ``kindling-shell`` FastMCP server over *directory*.
+
+    When ``read_only=True`` (used for ``Work/specifier``), only ``list_files``,
+    ``grep_files``, and ``read_file`` are registered. Otherwise all file tools
+    are registered, plus ``run`` when Docker is available.
+    """
     shell = Shell(directory, containers, limit)
     made = FastMCP("kindling-shell")
-    for tool in (shell.list_files, shell.grep_files, shell.read_file, shell.edit_file, shell.write_file, shell.changes):
+    tools = (
+        (shell.list_files, shell.grep_files, shell.read_file)
+        if read_only
+        else (shell.list_files, shell.grep_files, shell.read_file, shell.edit_file, shell.write_file, shell.changes)
+    )
+    for tool in tools:
         made.tool(tool)
-    if containers.available():
+    if not read_only and containers.available():
         made.tool(shell.run)
     return made
 
@@ -349,7 +362,8 @@ def required(name: str) -> Path:
 def main() -> None:
     directory = Directory(required(VARIABLE))
     containers = Containers(deployment_of(directory.root), os.environ.get(PROGRAM, DOCKER))
-    server(directory, containers, float(os.environ.get(RUN_LIMIT, LIMIT))).run(show_banner=False)
+    ro = os.environ.get(READ_ONLY, "0") in ("1", "true", "True", "yes")
+    server(directory, containers, float(os.environ.get(RUN_LIMIT, LIMIT)), read_only=ro).run(show_banner=False)
 
 
 if __name__ == "__main__":

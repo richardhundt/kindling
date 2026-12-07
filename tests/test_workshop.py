@@ -107,8 +107,8 @@ async def test_the_worker_begins_after_ready_and_writes_in_its_workspace(with_sh
         assert json.loads(found.removeprefix("found ")) == ["README.md", "docs/board.md"]
         assert wrote == f"wrote {len(board)} characters to docs/board.md"
         assert refused.startswith("refused: ") and "'../outside.md' is outside the workspace" in refused
-        entries = await olga.entries(8, task="T-1")
-        assert sent(entries) == ["Assign", "Ready", "Patch", "Sealed"]
+        entries = await olga.entries(10, task="T-1")
+        assert sent(entries) == ["Assign", "Ready", "Specified", "Patch", "Sealed"]
 
         # The file is in the workspace of T-1, and the project's own files are as they were.
         tree = trees(with_shell) / "T-1"
@@ -273,7 +273,7 @@ async def test_an_ask_that_failed_leaves_nothing_for_the_next(with_shell: Deploy
         first = [str(event["event"]["content"]) for event in runs[0]["events"] if event["event"]["type"] == "TOOL_CALL_RESULT"]
         assert first[1] == "wrote 4 characters to docs/kept.md"
         assert (await olga.client.get("/parked")).json() == []
-        assert {of_task(entry) for entry in await olga.entries(8, task="T-1")} == {"T-1"}
+        assert {of_task(entry) for entry in await olga.entries(10, task="T-1")} == {"T-1"}
 
 
 # -- the workshop's actor, asked twice -----------------------------------------------
@@ -303,7 +303,7 @@ async def test_the_workshop_asked_twice_for_a_turn_does_its_work_once(tmp_path: 
     git = Git(project)
     containers = Counted(deployment_of(tmp_path / "workspaces"), DOCKER)
     bench = Bench(Directory(tmp_path / "workspaces"), {"small": Repository(path=str(project), check="test -f notes.md")}, tmp_path, containers, 10.0, IMAGE, passes=2)
-    host = Host(SqliteLog.create(tmp_path / "work.log"), [(WORK, role) for role in ("lead", "workshop", "worker", "reviewer")], MemoryState())
+    host = Host(SqliteLog.create(tmp_path / "work.log"), [(WORK, role) for role in ("lead", "workshop", "specifier", "worker", "reviewer")], MemoryState())
     hash = WORK.content_hash
     keys = {"passId": "T-1.p1"}
 
@@ -330,6 +330,7 @@ async def test_the_workshop_asked_twice_for_a_turn_does_its_work_once(tmp_path: 
     assert (ready["message"], ready["out"]) == ("Ready", {"workspace": "kindling/T-1"})
     assert git.out("worktree", "list").count("kindling/T-1") == 1
 
+    send("specifier", "Specified", {"spec": "notes spec"})
     (tmp_path / "workspaces" / "trees" / "T-1" / "notes.md").write_text("one", encoding="utf-8")
     send("worker", "Patch", {"patch": "notes"})
     sealed_msg = await twice("workshop")
