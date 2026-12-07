@@ -25,7 +25,7 @@ service() { "$python" -m tinderbox.service "$@"; }
 
 mkdir -p "$data/keys"
 chmod 700 "$data/keys"
-service create "$kb" --ontology "$here/ontology.json"
+service create "$kb" --ontology "$here/ontology.yml"
 service load "$kb" "$here/protocols/work.protocol.json"
 service load "$kb" "$here/protocols/plan.protocol.json"
 service load "$kb" "$here/protocols/triage.protocol.json"

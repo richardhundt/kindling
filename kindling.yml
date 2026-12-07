@@ -159,7 +159,7 @@
   name: decision
   config:
     role: Triage/classifier
-    ontology: ontology.json
+    ontology: ontology.yml
     prompts: prompts/triage
     confidence: confidence
     brief: >-
