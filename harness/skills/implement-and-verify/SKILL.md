@@ -3,6 +3,14 @@ name: implement-and-verify
 description: Apply edits surgically from an implementation spec, run targeted pytest checks, and verify the diff.
 roles: [Work/worker]
 tags: [implementation, testing]
+verifiers:
+  - id: ran-tests-after-edit
+    kind: tool_after_edit
+    tool: shell_run
+    message: "Run targeted tests via `shell_run` after your latest edit to verify your changes before concluding."
+  - id: diff-in-scope
+    kind: rubric
+    question: "Do all modified files stay strictly within the scope of the task brief without removing unrelated functionality?"
 ---
 
 # Implement and Verify (Fresh-Context Stage)

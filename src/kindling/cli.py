@@ -929,6 +929,37 @@ def eval_promote(
     typer.echo(f"\nTo apply this candidate to your working copy:\n  git apply {iteration / 'harness.patch'}")
 
 
+@app.command("verify-skills")
+def verify_skills_cmd(
+    repo: Annotated[Path, typer.Option("--repo", help="Git repository or worktree to audit.")] = Path("."),
+    skills_dir: Annotated[Path, typer.Option("--skills-dir", help="Directory containing <skill>/SKILL.md files.")] = Path("harness/skills"),
+    role: Annotated[str | None, typer.Option("--role", help="Optional role filter (e.g. Work/worker).")] = None,
+    base: Annotated[str, typer.Option("--base", help="Git ref to diff against.")] = "HEAD",
+    brief: Annotated[str, typer.Option("--brief", help="Optional task brief for rubric verifiers.")] = "",
+    judge_url: Annotated[str | None, typer.Option("--judge-url", help="Optional OpenAI-compatible judge endpoint for rubric verifiers.")] = None,
+    judge_model: Annotated[str | None, typer.Option("--judge-model", help="Optional judge model name for rubric verifiers.")] = None,
+) -> None:
+    """Audit a repository or diff against verifiers attached to procedural skills."""
+    import asyncio
+    from pydantic_ai.models.openai import OpenAIChatModel
+    from pydantic_ai.providers.openai import OpenAIProvider
+    from kindling.skills import SkillCatalog
+    from kindling.verifiers import format_verifier_results, verify_workspace
+
+    catalog = SkillCatalog.load(skills_dir.resolve())
+    skills = catalog.for_role(role) if role else list(catalog._by_name.values())
+    judge: Any = None
+    if judge_model:
+        judge = OpenAIChatModel(judge_model, provider=OpenAIProvider(base_url=judge_url)) if judge_url else judge_model
+
+    results = asyncio.run(
+        verify_workspace(repo.resolve(), skills, base_ref=base, task_brief=brief, judge_model=judge)
+    )
+    typer.echo(format_verifier_results(results))
+    if any(not r.passed for r in results):
+        raise typer.Exit(code=1)
+
+
 def main() -> None:
     app()
 

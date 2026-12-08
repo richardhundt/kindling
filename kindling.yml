@@ -140,7 +140,7 @@
     # Limits: request_limit, tool_calls_limit, context_window, max_tokens.
     limits: {request_limit: 26}
     attempts: 3
-    capabilities: [kindling.capabilities:turn_budget]
+    capabilities: [kindling.capabilities:turn_budget, kindling.verifiers:skill_verifiers]
     # Per-request model settings: temperature (1.0 recommended for reasoning models),
     # timeout, parallel_tool_calls, thinking (false|minimal|low|medium|high|xhigh),
     # openai_reasoning_effort, or server-specific extra_body.

@@ -49,6 +49,31 @@ class InvalidSkillError(ValueError):
     """Raised when a ``SKILL.md`` file has invalid frontmatter or duplicate skill names."""
 
 
+VALID_VERIFIER_KINDS: frozenset[str] = frozenset({"tool_after_edit", "forbid_paths", "command", "rubric"})
+
+
+@dataclass(frozen=True)
+class SkillVerifier:
+    """One guardrail verifier attached to a procedural ``Skill``.
+
+    Supported kinds:
+    - ``tool_after_edit``: runtime/trace check requiring ``tool`` (e.g. ``shell_run``)
+      to run after the last file edit before concluding.
+    - ``forbid_paths``: deterministic pre-merge/audit check blocking edits matching
+      glob ``patterns``.
+    - ``command``: deterministic pre-merge/audit shell command that must exit 0.
+    - ``rubric``: yes/no checklist ``question`` evaluated by a fast judge model.
+    """
+
+    id: str
+    kind: str
+    tool: str | None = None
+    patterns: tuple[str, ...] = ()
+    command: str | None = None
+    question: str | None = None
+    message: str = ""
+
+
 @dataclass(frozen=True)
 class Skill:
     """One parsed procedural skill loaded from a ``SKILL.md`` file."""
@@ -59,10 +84,61 @@ class Skill:
     path: Path
     roles: tuple[str, ...] = ()
     tags: tuple[str, ...] = ()
+    verifiers: tuple[SkillVerifier, ...] = ()
 
     def visible_to(self, role: str) -> bool:
         """Return whether this skill is visible to protocol-qualified ``role``."""
         return len(self.roles) == 0 or role in self.roles
+
+
+def _parse_verifiers(path: Path, raw: Any) -> tuple[SkillVerifier, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise InvalidSkillError(f"{path}: frontmatter 'verifiers' must be a list")
+    parsed: list[SkillVerifier] = []
+    seen_ids: set[str] = set()
+    for idx, item in enumerate(raw):
+        if not isinstance(item, dict):
+            raise InvalidSkillError(f"{path}: verifier[{idx}] must be a mapping")
+        vid = item.get("id")
+        kind = item.get("kind")
+        if not isinstance(vid, str) or not vid.strip():
+            raise InvalidSkillError(f"{path}: verifier[{idx}] missing non-empty 'id'")
+        vid = vid.strip()
+        if vid in seen_ids:
+            raise InvalidSkillError(f"{path}: duplicate verifier id {vid!r}")
+        seen_ids.add(vid)
+        if not isinstance(kind, str) or kind not in VALID_VERIFIER_KINDS:
+            raise InvalidSkillError(f"{path}: verifier {vid!r} has invalid kind {kind!r} (expected one of {sorted(VALID_VERIFIER_KINDS)})")
+        tool = item.get("tool")
+        patterns = item.get("patterns")
+        command = item.get("command")
+        question = item.get("question")
+        message = str(item.get("message") or "").strip()
+
+        if kind == "tool_after_edit" and (not isinstance(tool, str) or not tool.strip()):
+            raise InvalidSkillError(f"{path}: verifier {vid!r} (tool_after_edit) requires non-empty 'tool'")
+        if kind == "forbid_paths":
+            if not isinstance(patterns, list) or not patterns or not all(isinstance(p, str) and p.strip() for p in patterns):
+                raise InvalidSkillError(f"{path}: verifier {vid!r} (forbid_paths) requires non-empty list 'patterns'")
+        if kind == "command" and (not isinstance(command, str) or not command.strip()):
+            raise InvalidSkillError(f"{path}: verifier {vid!r} (command) requires non-empty 'command'")
+        if kind == "rubric" and (not isinstance(question, str) or not question.strip()):
+            raise InvalidSkillError(f"{path}: verifier {vid!r} (rubric) requires non-empty 'question'")
+
+        parsed.append(
+            SkillVerifier(
+                id=vid,
+                kind=kind,
+                tool=tool.strip() if isinstance(tool, str) else None,
+                patterns=tuple(p.strip() for p in patterns) if isinstance(patterns, list) else (),
+                command=command.strip() if isinstance(command, str) else None,
+                question=question.strip() if isinstance(question, str) else None,
+                message=message,
+            )
+        )
+    return tuple(parsed)
 
 
 def parse_skill(path: Path) -> Skill:
@@ -104,6 +180,8 @@ def parse_skill(path: Path) -> Skill:
     if not isinstance(raw_tags, list) or not all(isinstance(t, str) and t.strip() for t in raw_tags):
         raise InvalidSkillError(f"{path}: frontmatter 'tags' must be a list of non-empty strings")
 
+    verifiers = _parse_verifiers(path, header.get("verifiers"))
+
     return Skill(
         name=name.strip(),
         description=description.strip(),
@@ -111,6 +189,7 @@ def parse_skill(path: Path) -> Skill:
         path=path,
         roles=tuple(r.strip() for r in raw_roles),
         tags=tuple(t.strip() for t in raw_tags),
+        verifiers=verifiers,
     )
 
 
@@ -162,6 +241,18 @@ class SkillCatalog:
                 "roles": list(s.roles),
                 "tags": list(s.tags),
                 "body": s.body,
+                "verifiers": [
+                    {
+                        "id": v.id,
+                        "kind": v.kind,
+                        "tool": v.tool,
+                        "patterns": list(v.patterns),
+                        "command": v.command,
+                        "question": v.question,
+                        "message": v.message,
+                    }
+                    for v in s.verifiers
+                ],
             }
             for s in items
         ]

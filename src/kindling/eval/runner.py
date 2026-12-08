@@ -454,7 +454,7 @@ async def run_eval_with_actor(
                 def _on_agent_event(ev: AgentEvent) -> None:
                     payload = ev.event
                     etype = payload.get("type")
-                    role_name = ev.turn.role
+                    role_name = ev.turn["role"] if isinstance(ev.turn, dict) else getattr(ev.turn, "role", "?")
                     if etype == "STEP_STARTED":
                         print(f"  [stream {task.id}/{role_name}] >>> {payload.get('stepName')}", flush=True)
                     elif etype == "STEP_FINISHED":

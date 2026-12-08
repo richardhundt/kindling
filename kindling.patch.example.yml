@@ -76,6 +76,22 @@
 #       name: your-proposer-model
 #     limits: {request_limit: 20, context_window: 200000}
 #     settings: {temperature: 1.0, timeout: 600, parallel_tool_calls: false}
+#
+# Optional tickless scheduler (Tinderbox `scheduler` plugin) for idle-time dreaming or audits:
+# - id: scheduler
+#   name: scheduler
+#   config:
+#     timezone: UTC
+#     jobs:
+#       - name: nightly-audit
+#         cron: "0 3 * * *"
+#         when_idle: true
+#         role: Plan/lead
+#         message: Ask
+#         out:
+#           planId: "audit-{{date}}"
+#           projectId: demo
+#           goal: "Audit open tasks and verify repository health"
 
 # -- Project repositories & Docker sandbox ---------------------------------------
 
