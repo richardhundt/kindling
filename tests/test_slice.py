@@ -232,7 +232,7 @@ def _assign_root(runtime: Runtime, task_id: str, base_commit: str, goal: str) ->
             "round": 0,
             "baseCommit": base_commit,
             "goal": goal,
-            "targetFiles": "[]",
+            "targetFiles": [],
             "checkCmd": "",
             "contract": "",
             "priorContext": "",
@@ -262,11 +262,11 @@ async def test_slice_upfront_dag_parallel_siblings_and_dependent_fusion(tmp_path
         tree = Path(Directory(workspaces).open(slice_workspace_id(sid)).tree)
         if sid == "T-DAG.s0":
             dag = [
-                {"id": "a", "goal": "Write a.txt", "targetFiles": ["a.txt"]},
-                {"id": "b", "goal": "Write b.txt", "targetFiles": ["b.txt"]},
-                {"id": "c", "goal": "Write c.txt using a and b", "targetFiles": ["c.txt"], "dependsOn": ["a", "b"]},
+                {"id": "a", "goal": "Write a.txt", "targetFiles": ["a.txt"], "checkCmd": "", "contract": "", "dependsOn": []},
+                {"id": "b", "goal": "Write b.txt", "targetFiles": ["b.txt"], "checkCmd": "", "contract": "", "dependsOn": []},
+                {"id": "c", "goal": "Write c.txt using a and b", "targetFiles": ["c.txt"], "checkCmd": "", "contract": "", "dependsOn": ["a", "b"]},
             ]
-            return Engine.fill(by["Decompose"], {"dagJson": json.dumps(dag)})
+            return Engine.fill(by["Decompose"], {"dag": dag})
         if sid.endswith(".a"):
             (tree / "a.txt").write_text("from-a\n", encoding="utf-8")
             return Engine.fill(by["Implemented"], {"implSummary": "wrote a.txt"})
@@ -323,24 +323,20 @@ async def test_slice_dynamic_recursive_depth_2_fanout_and_reduce(tmp_path: Path)
             return Engine.fill(
                 by["Decompose"],
                 {
-                    "dagJson": json.dumps(
-                        [
-                            {"id": "sub", "goal": "Complex subsystem", "targetFiles": ["p1.txt", "p2.txt"]},
-                            {"id": "doc", "goal": "Document subsystem", "targetFiles": ["doc.txt"], "dependsOn": ["sub"]},
-                        ]
-                    )
+                    "dag": [
+                        {"id": "sub", "goal": "Complex subsystem", "targetFiles": ["p1.txt", "p2.txt"], "checkCmd": "", "contract": "", "dependsOn": []},
+                        {"id": "doc", "goal": "Document subsystem", "targetFiles": ["doc.txt"], "checkCmd": "", "contract": "", "dependsOn": ["sub"]},
+                    ]
                 },
             )
         if sid == "T-REC.s0.sub":
             return Engine.fill(
                 by["Decompose"],
                 {
-                    "dagJson": json.dumps(
-                        [
-                            {"id": "p1", "goal": "Write p1", "targetFiles": ["p1.txt"]},
-                            {"id": "p2", "goal": "Write p2", "targetFiles": ["p2.txt"]},
-                        ]
-                    )
+                    "dag": [
+                        {"id": "p1", "goal": "Write p1", "targetFiles": ["p1.txt"], "checkCmd": "", "contract": "", "dependsOn": []},
+                        {"id": "p2", "goal": "Write p2", "targetFiles": ["p2.txt"], "checkCmd": "", "contract": "", "dependsOn": []},
+                    ]
                 },
             )
         if sid == "T-REC.s0.sub.p1":
@@ -398,7 +394,7 @@ async def test_slice_reducer_repair_loop_fixes_seam_and_seals_on_round_2(tmp_pat
         if sid == "T-REP.s0":
             return Engine.fill(
                 by["Decompose"],
-                {"dagJson": json.dumps([{"id": "impl", "goal": "Write status.txt", "targetFiles": ["status.txt"]}])},
+                {"dag": [{"id": "impl", "goal": "Write status.txt", "targetFiles": ["status.txt"], "checkCmd": "", "contract": "", "dependsOn": []}]},
             )
         if sid == "T-REP.s0.impl":
             (tree / "status.txt").write_text("broken\n", encoding="utf-8")
@@ -418,7 +414,7 @@ async def test_slice_reducer_repair_loop_fixes_seam_and_seals_on_round_2(tmp_pat
         if content != "fixed":
             return Engine.fill(
                 by["RepairSlice"],
-                {"repairJson": json.dumps({"goal": "Fix status.txt", "fix": "Change broken to fixed", "targetFiles": ["status.txt"]})},
+                {"repair": {"goal": "Fix status.txt", "fix": "Change broken to fixed", "targetFiles": ["status.txt"], "checkCmd": ""}},
             )
         return Engine.fill(by["SealSlice"], {"sealSummary": f"Verified fixed status.txt in {sid}"})
 
@@ -455,13 +451,16 @@ async def test_slice_repair_budget_exhaustion_ends_failed(tmp_path: Path) -> Non
         sid: str = by["Implemented"]["keys"]["sliceId"]
         tree = Path(Directory(workspaces).open(slice_workspace_id(sid)).tree)
         if sid == "T-EXH.s0":
-            return Engine.fill(by["Decompose"], {"dagJson": json.dumps([{"id": "only", "goal": "Write x.txt"}])})
+            return Engine.fill(
+                by["Decompose"],
+                {"dag": [{"id": "only", "goal": "Write x.txt", "targetFiles": ["x.txt"], "checkCmd": "", "contract": "", "dependsOn": []}]},
+            )
         (tree / "x.txt").write_text("bad\n", encoding="utf-8")
         return Engine.fill(by["Implemented"], {"implSummary": "wrote x.txt"})
 
     def reducer(turn: Any) -> Any:
         by = {t["message"]: t for t in turn["templates"]}
-        return Engine.fill(by["RepairSlice"], {"repairJson": json.dumps({"fix": "still broken"})})
+        return Engine.fill(by["RepairSlice"], {"repair": {"goal": "Fix x", "fix": "still broken", "targetFiles": ["x.txt"], "checkCmd": ""}})
 
     kernel = _build_kernel(tmp_path, repo, max_depth=1, max_repairs=0)
     await kernel.start(strict=True)

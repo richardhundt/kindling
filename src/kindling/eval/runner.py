@@ -792,7 +792,7 @@ async def run_eval_with_slice(
                         "round": 0,
                         "baseCommit": base_sha,
                         "goal": f"{task.title}\n\n{task.brief}",
-                        "targetFiles": "[]",
+                        "targetFiles": [],
                         "checkCmd": "",
                         "contract": "",
                         "priorContext": "",

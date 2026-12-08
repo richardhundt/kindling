@@ -270,7 +270,7 @@
       Implemented: Report your completed, verified leaf slice edits.
       implSummary: Concise summary of files edited, behavior implemented, and tests verified.
       Decompose: Fan out a bounded, acyclic DAG of child slices (do not edit files directly when decomposing).
-      dagJson: JSON array of child slice objects `{id, goal, targetFiles, checkCmd, contract, dependsOn}`.
+      dag: Typed list of child slices `{id, goal, targetFiles, checkCmd, contract, dependsOn}`.
     limits: {request_limit: 16}
     attempts: 3
     capabilities: [kindling.capabilities:turn_budget]
@@ -289,7 +289,7 @@
       SealSlice: Approve the fused sub-tree commit to seal and return upward.
       sealSummary: Concise summary of what the sealed sub-tree delivers and verified checks.
       RepairSlice: Request one surgical leaf repair slice against combinedCommit.
-      repairJson: JSON object `{goal, fix, targetFiles, checkCmd}` describing the exact surgical fix.
+      repair: Typed repair spec `{goal, fix, targetFiles, checkCmd}` describing the exact surgical fix.
       FailSlice: Declare the slice infeasible or blocked.
       failReason: Concrete explanation of why the slice cannot be completed.
     limits: {request_limit: 10}

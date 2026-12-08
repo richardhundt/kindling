@@ -1,6 +1,6 @@
 {
   "head": {
-    "hash": "sha256:5ef7c0a8f2afe6788720345c9753db6fa405ff206ee896213b84736b2aa7fadc",
+    "hash": "sha256:230c71be1c1bd700df2e33ebd8b1cc14b2b37d52799abddff4c3106a3563099b",
     "instructions": {
       "AssignSlice": "Assign a slice (`round == 0`) or a fresh reduce round (`round >= 1`) to the coordinator.",
       "Unavailable": "Slice workspace could not be created: ends immediately as failed.",
@@ -8,7 +8,7 @@
       "ReadyToReduce": "All children (or a surgical repair leaf) fused onto the slice branch: enter local review/reduce.",
       "Implemented": "Base case: worker implemented and verified the slice directly in its worktree.",
       "SliceDone": "Coordinator committed the leaf slice and ran its check (`outcome = \"sealed\"` or `\"failed\"`).",
-      "Decompose": "Recursive case: worker decomposed the slice into a bounded DAG of child slices.",
+      "Decompose": "Recursive case: worker decomposed the slice into a bounded DAG of typed child slices.",
       "Decomposed": "Valid DAG accepted (`outcome = \"decomposed\"`): coordinator schedules child enactments asynchronously.",
       "DecomposeFailed": "Submitted DAG was invalid or exceeded depth/slice limits (`outcome = \"failed\"`).",
       "SealSlice": "Reducer approves the fused sub-tree commit to seal and return to the parent.",
@@ -20,7 +20,7 @@
     },
     "verdicts": [
       {
-        "protocol": "sha256:5ef7c0a8f2afe6788720345c9753db6fa405ff206ee896213b84736b2aa7fadc",
+        "protocol": "sha256:230c71be1c1bd700df2e33ebd8b1cc14b2b37d52799abddff4c3106a3563099b",
         "verifier": "charter-reference/0.1",
         "budget": 3000,
         "safe": {
@@ -93,12 +93,65 @@
         }
       },
       {
-        "name": "childResultsJson",
+        "name": "childResults",
         "is": "out",
         "key": false,
         "type": {
-          "type": "scalar",
-          "name": "String"
+          "type": "list",
+          "item": {
+            "type": "struct",
+            "fields": [
+              {
+                "name": "check",
+                "type": {
+                  "type": "scalar",
+                  "name": "String"
+                }
+              },
+              {
+                "name": "commit",
+                "type": {
+                  "type": "scalar",
+                  "name": "String"
+                }
+              },
+              {
+                "name": "error",
+                "type": {
+                  "type": "scalar",
+                  "name": "String"
+                }
+              },
+              {
+                "name": "id",
+                "type": {
+                  "type": "scalar",
+                  "name": "String"
+                }
+              },
+              {
+                "name": "sliceId",
+                "type": {
+                  "type": "scalar",
+                  "name": "String"
+                }
+              },
+              {
+                "name": "status",
+                "type": {
+                  "type": "scalar",
+                  "name": "String"
+                }
+              },
+              {
+                "name": "summary",
+                "type": {
+                  "type": "scalar",
+                  "name": "String"
+                }
+              }
+            ]
+          }
         },
         "private": true
       },
@@ -146,12 +199,64 @@
         }
       },
       {
-        "name": "dagJson",
+        "name": "dag",
         "is": "out",
         "key": false,
         "type": {
-          "type": "scalar",
-          "name": "String"
+          "type": "list",
+          "item": {
+            "type": "struct",
+            "fields": [
+              {
+                "name": "checkCmd",
+                "type": {
+                  "type": "scalar",
+                  "name": "String"
+                }
+              },
+              {
+                "name": "contract",
+                "type": {
+                  "type": "scalar",
+                  "name": "String"
+                }
+              },
+              {
+                "name": "dependsOn",
+                "type": {
+                  "type": "list",
+                  "item": {
+                    "type": "scalar",
+                    "name": "String"
+                  }
+                }
+              },
+              {
+                "name": "goal",
+                "type": {
+                  "type": "scalar",
+                  "name": "String"
+                }
+              },
+              {
+                "name": "id",
+                "type": {
+                  "type": "scalar",
+                  "name": "String"
+                }
+              },
+              {
+                "name": "targetFiles",
+                "type": {
+                  "type": "list",
+                  "item": {
+                    "type": "scalar",
+                    "name": "String"
+                  }
+                }
+              }
+            ]
+          }
         },
         "private": true
       },
@@ -245,12 +350,44 @@
         }
       },
       {
-        "name": "repairJson",
+        "name": "repair",
         "is": "out",
         "key": false,
         "type": {
-          "type": "scalar",
-          "name": "String"
+          "type": "struct",
+          "fields": [
+            {
+              "name": "checkCmd",
+              "type": {
+                "type": "scalar",
+                "name": "String"
+              }
+            },
+            {
+              "name": "fix",
+              "type": {
+                "type": "scalar",
+                "name": "String"
+              }
+            },
+            {
+              "name": "goal",
+              "type": {
+                "type": "scalar",
+                "name": "String"
+              }
+            },
+            {
+              "name": "targetFiles",
+              "type": {
+                "type": "list",
+                "item": {
+                  "type": "scalar",
+                  "name": "String"
+                }
+              }
+            }
+          ]
         },
         "private": true
       },
@@ -287,8 +424,11 @@
         "is": "out",
         "key": false,
         "type": {
-          "type": "scalar",
-          "name": "String"
+          "type": "list",
+          "item": {
+            "type": "scalar",
+            "name": "String"
+          }
         }
       },
       {
@@ -355,7 +495,7 @@
           "workspace"
         ],
         "out": [
-          "dagJson"
+          "dag"
         ],
         "nil": [
           "implSummary"
@@ -366,7 +506,7 @@
         "sender": "coordinator",
         "receiver": "lead",
         "in": [
-          "dagJson",
+          "dag",
           "depth",
           "parentId",
           "sliceId",
@@ -383,7 +523,7 @@
         "sender": "coordinator",
         "receiver": "lead",
         "in": [
-          "dagJson",
+          "dag",
           "depth",
           "parentId",
           "sliceId",
@@ -401,7 +541,7 @@
         "sender": "reducer",
         "receiver": "coordinator",
         "in": [
-          "childResultsJson",
+          "childResults",
           "combinedCheck",
           "combinedCommit",
           "sliceId",
@@ -411,7 +551,7 @@
           "failReason"
         ],
         "nil": [
-          "repairJson",
+          "repair",
           "sealSummary"
         ]
       },
@@ -430,7 +570,7 @@
           "implSummary"
         ],
         "nil": [
-          "dagJson"
+          "dag"
         ]
       },
       {
@@ -476,12 +616,12 @@
           "taskId"
         ],
         "out": [
-          "childResultsJson",
+          "childResults",
           "combinedCheck",
           "combinedCommit"
         ],
         "nil": [
-          "dagJson",
+          "dag",
           "implSummary",
           "unavailableReason",
           "workspace"
@@ -492,14 +632,14 @@
         "sender": "reducer",
         "receiver": "coordinator",
         "in": [
-          "childResultsJson",
+          "childResults",
           "combinedCheck",
           "combinedCommit",
           "sliceId",
           "taskId"
         ],
         "out": [
-          "repairJson"
+          "repair"
         ],
         "nil": [
           "failReason",
@@ -511,7 +651,7 @@
         "sender": "reducer",
         "receiver": "coordinator",
         "in": [
-          "childResultsJson",
+          "childResults",
           "combinedCheck",
           "combinedCommit",
           "sliceId",
@@ -522,7 +662,7 @@
         ],
         "nil": [
           "failReason",
-          "repairJson"
+          "repair"
         ]
       },
       {
@@ -567,7 +707,7 @@
           "combinedCommit",
           "depth",
           "parentId",
-          "repairJson",
+          "repair",
           "round",
           "sliceId",
           "taskId"

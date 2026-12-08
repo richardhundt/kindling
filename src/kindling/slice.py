@@ -125,28 +125,32 @@ class DagValidationError(ValueError):
 
 
 def parse_and_validate_dag(
-    raw: str,
+    raw: str | list[dict[str, Any]] | dict[str, Any],
     *,
     depth: int,
     max_depth: int,
     existing_slices: int,
     max_slices: int,
 ) -> list[ChildSliceSpec]:
-    """Parse and validate a ``Decompose`` DAG payload against depth, slice budget,
-    naming, reference, and acyclicity constraints."""
+    """Parse and validate a ``Decompose`` DAG payload (native Charter ``ChildSlice[]``
+    list or JSON string) against depth, slice budget, naming, reference, and
+    acyclicity constraints."""
     if depth >= max_depth:
         raise DagValidationError(f"cannot decompose at depth {depth}: max_depth is {max_depth}")
-    try:
-        parsed = json.loads(raw)
-    except ValueError as err:
-        raise DagValidationError(f"dagJson is not valid JSON: {err}") from None
+    if isinstance(raw, str):
+        try:
+            parsed: Any = json.loads(raw)
+        except ValueError as err:
+            raise DagValidationError(f"dag is not valid JSON: {err}") from None
+    else:
+        parsed = raw
 
     if isinstance(parsed, dict) and isinstance(parsed.get("slices"), list):
         items = parsed["slices"]
     elif isinstance(parsed, list):
         items = parsed
     else:
-        raise DagValidationError("dagJson must be a JSON list of child slices or {'slices': [...]}")
+        raise DagValidationError("dag must be a list of child slices")
 
     if not items:
         raise DagValidationError("DAG must contain at least one child slice")
@@ -202,8 +206,13 @@ def parse_and_validate_dag(
     return specs
 
 
-def parse_repair_spec(raw: str) -> RepairSpec:
-    """Parse ``RepairSlice.repairJson`` (JSON object or plain-text fallback)."""
+def parse_repair_spec(raw: str | dict[str, Any]) -> RepairSpec:
+    """Parse ``RepairSlice.repair`` (native Charter ``RepairSpec`` dict or string fallback)."""
+    if isinstance(raw, dict):
+        try:
+            return RepairSpec.model_validate(raw)
+        except ValidationError:
+            return RepairSpec(fix=str(raw.get("fix") or raw))
     text = raw.strip()
     if text.startswith("{"):
         try:
@@ -241,7 +250,7 @@ class SliceTreeState:
     depth: int
     base_commit: str
     goal: str
-    target_files: str
+    target_files: list[str]
     check_cmd: str
     contract: str
     children: list[ChildState] = field(default_factory=list)
@@ -386,7 +395,7 @@ class SliceBench:
                     unavailable,
                     {"unavailableReason": f"no decomposed tree state found for reduce slice {sid}", "outcome": "failed"},
                 )
-            child_summary = [
+            child_summary: list[dict[str, str]] = [
                 {
                     "id": c.local_id,
                     "sliceId": c.full_slice_id,
@@ -398,14 +407,34 @@ class SliceBench:
                 }
                 for c in tree_state.children
             ]
-            if tree_state.repair_history:
-                child_summary.append({"repairs": tree_state.repair_history})
-            if tree_state.merge_errors:
-                child_summary.append({"mergeErrors": tree_state.merge_errors})
+            for rep in tree_state.repair_history:
+                child_summary.append(
+                    {
+                        "id": str(rep.get("repairId", "repair")),
+                        "sliceId": str(rep.get("repairId", "")),
+                        "status": str(rep.get("outcome", "")),
+                        "commit": str(rep.get("commit", "")),
+                        "check": str(rep.get("check", "none")),
+                        "summary": str(rep.get("summary", "")),
+                        "error": str(rep.get("error", "")),
+                    }
+                )
+            for idx, merr in enumerate(tree_state.merge_errors, 1):
+                child_summary.append(
+                    {
+                        "id": f"merge-error-{idx}",
+                        "sliceId": tree_state.slice_id,
+                        "status": "failed",
+                        "commit": tree_state.combined_commit,
+                        "check": "failed",
+                        "summary": "",
+                        "error": merr,
+                    }
+                )
             return Engine.fill(
                 to_reduce,
                 {
-                    "childResultsJson": json.dumps(child_summary, indent=2),
+                    "childResults": child_summary,
                     "combinedCommit": tree_state.combined_commit,
                     "combinedCheck": tree_state.combined_check,
                 },
@@ -440,7 +469,7 @@ class SliceBench:
         task_id: str = given["taskId"]
         parent_id: str = given["parentId"]
         depth: int = given["depth"]
-        dag_json: str = given["dagJson"]
+        dag: list[dict[str, Any]] = given["dag"]
 
         ws_key = slice_workspace_id(sid)
         workspace = self.directory.get(ws_key)
@@ -454,7 +483,7 @@ class SliceBench:
 
         try:
             specs = parse_and_validate_dag(
-                dag_json,
+                dag,
                 depth=depth,
                 max_depth=self.max_depth,
                 existing_slices=self.store.count_for_task(task_id),
@@ -489,7 +518,7 @@ class SliceBench:
             depth=depth,
             base_commit=base_head,
             goal=meta.get("goal", ""),
-            target_files=meta.get("targetFiles", ""),
+            target_files=list(meta.get("targetFiles") or []),
             check_cmd=meta.get("checkCmd", ""),
             contract=meta.get("contract", ""),
             children=children,
@@ -818,7 +847,7 @@ class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
             if state is None or not state.pending_repair_id:
                 return
             rep_id = state.pending_repair_id
-            spec = parse_repair_spec(str(vals.get("repairJson") or ""))
+            spec = parse_repair_spec(vals.get("repair") or {})
             self._submit_assign(
                 runtime,
                 slice_id=rep_id,
@@ -829,7 +858,7 @@ class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
                 round_num=0,
                 base_commit=state.combined_commit,
                 goal=spec.goal or f"Surgical repair for {parent_logical}: {spec.fix}",
-                target_files=json.dumps(spec.target_files),
+                target_files=list(spec.target_files),
                 check_cmd=spec.check_cmd or state.check_cmd,
                 contract=state.contract,
                 prior_context=spec.fix,
@@ -957,7 +986,7 @@ class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
                         round_num=0,
                         base_commit=state.combined_commit,
                         goal=c.goal,
-                        target_files=json.dumps(c.target_files),
+                        target_files=list(c.target_files),
                         check_cmd=c.check_cmd,
                         contract=c.contract or state.contract,
                         prior_context="",
@@ -1006,7 +1035,7 @@ class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
         round_num: int,
         base_commit: str,
         goal: str,
-        target_files: str,
+        target_files: list[str],
         check_cmd: str,
         contract: str,
         prior_context: str,

@@ -1,6 +1,35 @@
 roleType User
 roleType Service
 
+/// One child node in a decomposed slice DAG.
+type ChildSlice = {
+  id: String;
+  goal: String;
+  targetFiles: String[];
+  checkCmd: String;
+  contract: String;
+  dependsOn: String[];
+};
+
+/// Surgical repair request emitted by a slice reducer.
+type RepairSpec = {
+  goal: String;
+  fix: String;
+  targetFiles: String[];
+  checkCmd: String;
+};
+
+/// Compact summary of one child slice (or repair leaf) handed to the parent reducer.
+type ChildResult = {
+  id: String;
+  sliceId: String;
+  status: String;
+  commit: String;
+  check: String;
+  summary: String;
+  error: String;
+};
+
 /// Recursive, locally in-distribution (LID) task decomposition protocol.
 ///
 /// Every node in the work tree is a non-blocking, finite, acyclic enactment
@@ -10,19 +39,20 @@ roleType Service
 ///   - `AssignSlice` -> `Ready` (or `Unavailable`)
 ///   - `worker` chooses either the base case (`Implemented` -> `SliceDone`,
 ///     committing and checking the leaf worktree) or the recursive case
-///     (`Decompose` -> `Decomposed` or `DecomposeFailed`).
+///     (`Decompose` with a natively typed `ChildSlice[]` DAG -> `Decomposed`
+///     or `DecomposeFailed`).
 ///   - On `Decomposed(outcome = "decomposed")`, the deterministic `coordinator`
 ///     schedules ready DAG children (concurrently for disjoint-file siblings),
 ///     fuses sealed child commits onto the slice's branch, and once all
 ///     children finish opens reduce round `round = 1` (`<sliceId>.r1`).
 ///
 /// Reduce phase (`round >= 1`, local reviewer + seam gate):
-///   - `AssignSlice` -> `ReadyToReduce` (fresh context with compact child
-///     summaries, fused commit, and combined check result).
+///   - `AssignSlice` -> `ReadyToReduce` (fresh context with typed
+///     `ChildResult[]`, fused commit, and combined check result).
 ///   - `reducer` chooses `SealSlice` (`SliceSealed`, fusing upward to parent),
-///     `RepairSlice` (`SliceRepaired(outcome = "repairing")`, spawning one
-///     surgical leaf repair slice followed by reduce round `round + 1`, or
-///     `outcome = "failed"` when `max_repairs` is reached), or `FailSlice`
+///     `RepairSlice` with a typed `RepairSpec` (`SliceRepaired(outcome = "repairing")`,
+///     spawning one surgical leaf repair slice followed by reduce round `round + 1`,
+///     or `outcome = "failed"` when `max_repairs` is reached), or `FailSlice`
 ///     (`SliceFailed(outcome = "failed")`).
 ///
 /// Public: what every enactment ends by binding (`sliceId`..`outcome`).
@@ -44,7 +74,7 @@ protocol Slice {
     round: Integer;
     baseCommit: String;
     goal: String;
-    targetFiles: String;
+    targetFiles: String[];
     checkCmd: String;
     contract: String;
     priorContext: String;
@@ -52,15 +82,15 @@ protocol Slice {
     workspace: String @private;
     unavailableReason: String @private;
     implSummary: String @private;
-    dagJson: String @private;
+    dag: ChildSlice[] @private;
     decomposeError: String @private;
     commit: String @private;
     check: "passed" | "failed" | "none" @private;
-    childResultsJson: String @private;
+    childResults: ChildResult[] @private;
     combinedCommit: String @private;
     combinedCheck: "passed" | "failed" | "none" @private;
     sealSummary: String @private;
-    repairJson: String @private;
+    repair: RepairSpec @private;
     failReason: String @private;
   }
 
@@ -123,13 +153,13 @@ protocol Slice {
       in checkCmd;
       in contract;
       in priorContext;
-      out childResultsJson;
+      out childResults;
       out combinedCommit;
       out combinedCheck;
       nil workspace;
       nil unavailableReason;
       nil implSummary;
-      nil dagJson;
+      nil dag;
     }
 
     /// Base case: worker implemented and verified the slice directly in its worktree.
@@ -140,7 +170,7 @@ protocol Slice {
       in goal;
       in workspace;
       out implSummary;
-      nil dagJson;
+      nil dag;
     }
 
     /// Coordinator committed the leaf slice and ran its check (`outcome = "sealed"` or `"failed"`).
@@ -155,14 +185,14 @@ protocol Slice {
       out outcome;
     }
 
-    /// Recursive case: worker decomposed the slice into a bounded DAG of child slices.
+    /// Recursive case: worker decomposed the slice into a bounded DAG of typed child slices.
     worker -> coordinator.Decompose {
       in sliceId;
       in taskId;
       in depth;
       in goal;
       in workspace;
-      out dagJson;
+      out dag;
       nil implSummary;
     }
 
@@ -172,7 +202,7 @@ protocol Slice {
       in taskId;
       in parentId;
       in depth;
-      in dagJson;
+      in dag;
       out outcome;
       nil decomposeError;
     }
@@ -183,7 +213,7 @@ protocol Slice {
       in taskId;
       in parentId;
       in depth;
-      in dagJson;
+      in dag;
       out decomposeError;
       out outcome;
     }
@@ -194,9 +224,9 @@ protocol Slice {
       in taskId;
       in combinedCommit;
       in combinedCheck;
-      in childResultsJson;
+      in childResults;
       out sealSummary;
-      nil repairJson;
+      nil repair;
       nil failReason;
     }
 
@@ -206,8 +236,8 @@ protocol Slice {
       in taskId;
       in combinedCommit;
       in combinedCheck;
-      in childResultsJson;
-      out repairJson;
+      in childResults;
+      out repair;
       nil sealSummary;
       nil failReason;
     }
@@ -218,10 +248,10 @@ protocol Slice {
       in taskId;
       in combinedCommit;
       in combinedCheck;
-      in childResultsJson;
+      in childResults;
       out failReason;
       nil sealSummary;
-      nil repairJson;
+      nil repair;
     }
 
     /// Sealed sub-tree commit returned upward (`outcome = "sealed"`).
@@ -245,7 +275,7 @@ protocol Slice {
       in depth;
       in round;
       in combinedCommit;
-      in repairJson;
+      in repair;
       out outcome;
     }
 
