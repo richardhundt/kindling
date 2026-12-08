@@ -45,8 +45,9 @@ from tinderbox.mcp import McpConfig, McpTools
 from tinderbox.runtime import Toolsets
 
 from kindling.sandbox import DOCKER, HEAD_CAP, Containers, NotStarted, deployment_of
+from kindling.slice import base_slice_id
 from kindling.workshop import WorkshopInfo
-from kindling.workspace import Directory, Git, Workspace, WorkspaceError, batch_workspace_id, parse_pass_id
+from kindling.workspace import Directory, Git, Workspace, WorkspaceError, batch_workspace_id, parse_pass_id, slice_workspace_id
 
 VARIABLE = "KINDLING_WORKSPACES"
 PROGRAM = "KINDLING_DOCKER"
@@ -148,7 +149,12 @@ class Shell:
                 return self.directory.open(batch_workspace_id(keys["batchId"]))
             except WorkspaceError as error:
                 raise Refused(str(error)) from None
-        raise NotATurnOfWork(f"this call is not made in a turn of Work or Integrate: its _meta says {turn or 'nothing'}")
+        if protocol == "Slice" and isinstance(keys.get("sliceId"), str):
+            try:
+                return self.directory.open(slice_workspace_id(base_slice_id(keys["sliceId"])))
+            except WorkspaceError as error:
+                raise Refused(str(error)) from None
+        raise NotATurnOfWork(f"this call is not made in a turn of Work, Integrate, or Slice: its _meta says {turn or 'nothing'}")
 
     def path(self, workspace: Workspace, given: str) -> Path:
         """Resolve *given* inside *workspace*, rejecting paths that escape the
@@ -342,7 +348,7 @@ class Shell:
         """
         _ = description  # Recorded in tool-call trajectory args for observability.
         workspace = self.workspace(ctx)
-        container_kind = "resolve" if workspace.kind == "integrate" else "work"
+        container_kind = "resolve" if workspace.kind == "integrate" else ("slice" if workspace.kind == "slice" else "work")
         container_name = self.containers.name(container_kind, workspace.task)
         self._run_seq += 1
         log_path = f"/tmp/kindling-run-{self._run_seq}.log"

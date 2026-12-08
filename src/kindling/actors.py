@@ -41,6 +41,7 @@ from tinderbox.service import KnowledgeService
 from kindling.capabilities import PassBudgetCapability
 from kindling.hydration import KbHydrationCapability
 from kindling.skills import SkillCatalog
+from kindling.slice import SliceDepthCapability, SliceInfo
 from kindling.workshop import WorkshopInfo
 
 _MUTATING_OR_EXEC_SUFFIXES = ("edit_file", "write_file", "run")
@@ -234,6 +235,38 @@ class SkillAwareAgentRole(AgentRole):
         if config.limits.max_tokens is not None and "max_tokens" not in effective_settings:
             effective_settings["max_tokens"] = config.limits.max_tokens
         caps = [*self.capabilities(ctx), KbHydrationCapability(knowledge), PassBudgetCapability(workshop.passes)]
+        return self.kind(
+            protocol,
+            self.model(),
+            brief=self._effective_brief(catalog),
+            instructions=config.instructions,
+            prompts=prompts,
+            toolsets=lambda: toolsets.of(config.role),
+            limits=config.limits.usage_limits(),
+            attempts=config.attempts,
+            settings=cast(ModelSettings, effective_settings) if effective_settings else None,
+            observe=ctx.get(Runtime).emit_agent_event,
+            capabilities=caps,
+            harness=lambda: self.harness_metadata(toolsets, prompts),
+        )
+
+
+class SliceAwareAgentRole(SkillAwareAgentRole):
+    """``SkillAwareAgentRole`` extended with ``SliceDepthCapability`` for ``Slice/worker`` and ``Slice/reducer``."""
+
+    needs = (Runtime, Toolsets, SkillCatalog, KnowledgeService, WorkshopInfo, SliceInfo)
+
+    def actor(self, ctx: Context, protocol: Protocol, role: str) -> Actor:
+        config = self.config
+        toolsets = ctx.get(Toolsets)
+        catalog = ctx.get(SkillCatalog)
+        knowledge = ctx.get(KnowledgeService)
+        slice_info = ctx.get(SliceInfo)
+        prompts = self.prompts(ctx.root)
+        effective_settings = dict(config.settings)
+        if config.limits.max_tokens is not None and "max_tokens" not in effective_settings:
+            effective_settings["max_tokens"] = config.limits.max_tokens
+        caps = [*self.capabilities(ctx), KbHydrationCapability(knowledge), SliceDepthCapability(slice_info)]
         return self.kind(
             protocol,
             self.model(),

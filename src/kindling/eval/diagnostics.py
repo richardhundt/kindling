@@ -159,6 +159,10 @@ def _task_of_keys(protocol_name: str, keys: Mapping[str, Any]) -> tuple[str, str
             return task_id, pass_id, pass_number
         except ValueError:
             return pass_id, pass_id, 1
+    if (protocol_name == "Slice" or "sliceId" in keys) and isinstance(keys.get("sliceId"), str):
+        sid = keys["sliceId"]
+        task_id = sid.split(".s0", 1)[0] if ".s0" in sid else sid
+        return task_id, sid, 1
     for key in ("taskId", "batchId", "planId", "returnId", "ticketId"):
         if isinstance(keys.get(key), str):
             return keys[key], None, None
@@ -497,6 +501,15 @@ def analyze_stores(log: SqliteLog, trajectories: SqliteTrajectories | None = Non
                 rep.outcome = "dropped"
             elif msg_name == "Dropped":
                 rep.outcome = "dropped"
+            elif msg_name in ("SliceDone", "SliceSealed"):
+                if not values.get("parentId"):
+                    rep.outcome = "done" if values.get("outcome") == "sealed" else "exhausted"
+            elif msg_name in ("SliceFailed", "DecomposeFailed"):
+                if not values.get("parentId"):
+                    rep.outcome = "dropped"
+            elif msg_name == "SliceRepaired":
+                if not values.get("parentId") and values.get("outcome") == "failed":
+                    rep.outcome = "exhausted"
 
     # Join trajectory runs onto tasks.
     for run in _read_all_runs(trajectories):

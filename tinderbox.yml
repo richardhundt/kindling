@@ -25,7 +25,7 @@
 - id: runtime
   name: runtime
   config:
-    protocols: [protocols/plan.protocol.json, protocols/triage.protocol.json, protocols/work.protocol.json, protocols/integrate.protocol.json]
+    protocols: [protocols/plan.protocol.json, protocols/triage.protocol.json, protocols/work.protocol.json, protocols/integrate.protocol.json, protocols/slice.protocol.json]
     retry: {attempts: 3, delay: 1.0}
 
 # What an agent did inside a turn: each request to its model and each tool
@@ -133,6 +133,27 @@
   config:
     role: Integrate/resolver
     function: "kindling.integrate:resolver"
+
+- id: slice-coordinator
+  name: kindling.slice:SliceCoordinator
+  config:
+    role: Slice/coordinator
+    max_depth: 2
+    max_slices: 12
+    max_repairs: 2
+    force_root_decompose: false
+
+- id: slice-worker
+  name: function
+  config:
+    role: Slice/worker
+    function: "kindling.slice:slice_worker"
+
+- id: slice-reducer
+  name: function
+  config:
+    role: Slice/reducer
+    function: "kindling.slice:slice_reducer"
 
 # The projects, their makeup and their tasks, and the principals who sign in.
 - id: knowledge

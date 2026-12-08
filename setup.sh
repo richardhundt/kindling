@@ -30,6 +30,7 @@ service load "$kb" "$here/protocols/work.protocol.json"
 service load "$kb" "$here/protocols/plan.protocol.json"
 service load "$kb" "$here/protocols/triage.protocol.json"
 service load "$kb" "$here/protocols/integrate.protocol.json"
+service load "$kb" "$here/protocols/slice.protocol.json"
 
 # The lead plans: projects, tasks, what each depends on and which component
 # it is about.  She reads a project's makeup, follows every message of the
@@ -82,6 +83,13 @@ done
 # records PassNotes (completed/remaining/dead_ends) for fresh-context continuations.
 for scope in Project:read Task:read Component:read Document:read Section:read AcceptanceCriterion:read AcceptanceCriterion:write PassNote:read PassNote:write Convention:read; do
   service grant "$kb" Work/worker "$scope"
+  service grant "$kb" Slice/worker "$scope"
+done
+for scope in Project:read Task:read Component:read Document:read Section:read AcceptanceCriterion:read AcceptanceCriterion:write PassNote:read Convention:read; do
+  service grant "$kb" Slice/reducer "$scope"
+done
+for scope in Project:read Task:read Component:read Document:read Section:read AcceptanceCriterion:read AcceptanceCriterion:write PassNote:read Convention:read runtime.log:read trajectory.events:read; do
+  service grant "$kb" Slice/lead "$scope"
 done
 # The bridge writes what each message says of its task, makes a task that
 # the lead accepted with its links to its project and its component, and
@@ -112,6 +120,7 @@ person olga Work/lead
 service bind "$kb" olga Plan/lead
 service bind "$kb" olga Triage/lead
 service bind "$kb" olga Integrate/lead
+service bind "$kb" olga Slice/lead
 person rita Work/reviewer
 service bind "$kb" rita Integrate/reviewer
 person oscar operator

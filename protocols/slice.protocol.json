@@ -1,0 +1,629 @@
+{
+  "head": {
+    "hash": "sha256:5ef7c0a8f2afe6788720345c9753db6fa405ff206ee896213b84736b2aa7fadc",
+    "instructions": {
+      "AssignSlice": "Assign a slice (`round == 0`) or a fresh reduce round (`round >= 1`) to the coordinator.",
+      "Unavailable": "Slice workspace could not be created: ends immediately as failed.",
+      "Ready": "Slice workspace is ready on its own branch for the worker to implement or decompose.",
+      "ReadyToReduce": "All children (or a surgical repair leaf) fused onto the slice branch: enter local review/reduce.",
+      "Implemented": "Base case: worker implemented and verified the slice directly in its worktree.",
+      "SliceDone": "Coordinator committed the leaf slice and ran its check (`outcome = \"sealed\"` or `\"failed\"`).",
+      "Decompose": "Recursive case: worker decomposed the slice into a bounded DAG of child slices.",
+      "Decomposed": "Valid DAG accepted (`outcome = \"decomposed\"`): coordinator schedules child enactments asynchronously.",
+      "DecomposeFailed": "Submitted DAG was invalid or exceeded depth/slice limits (`outcome = \"failed\"`).",
+      "SealSlice": "Reducer approves the fused sub-tree commit to seal and return to the parent.",
+      "RepairSlice": "Reducer requests one surgical repair leaf slice against `combinedCommit`.",
+      "FailSlice": "Reducer declares the slice infeasible or blocked.",
+      "SliceSealed": "Sealed sub-tree commit returned upward (`outcome = \"sealed\"`).",
+      "SliceRepaired": "Coordinator accepted a repair request (`outcome = \"repairing\"`) or exhausted `max_repairs` (`outcome = \"failed\"`).",
+      "SliceFailed": "Slice failed during reduction (`outcome = \"failed\"`)."
+    },
+    "verdicts": [
+      {
+        "protocol": "sha256:5ef7c0a8f2afe6788720345c9753db6fa405ff206ee896213b84736b2aa7fadc",
+        "verifier": "charter-reference/0.1",
+        "budget": 3000,
+        "safe": {
+          "shown": true,
+          "by": [
+            "transfer"
+          ]
+        },
+        "completes": {
+          "verdict": "proved",
+          "by": [
+            "one enactment"
+          ]
+        }
+      }
+    ]
+  },
+  "body": {
+    "form": "charter.protocol/1",
+    "name": "Slice",
+    "roles": [
+      {
+        "name": "coordinator",
+        "type": "Service"
+      },
+      {
+        "name": "lead",
+        "type": "User"
+      },
+      {
+        "name": "reducer",
+        "type": "Agent"
+      },
+      {
+        "name": "worker",
+        "type": "Agent"
+      }
+    ],
+    "parameters": [
+      {
+        "name": "baseCommit",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        }
+      },
+      {
+        "name": "check",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "enum",
+          "values": [
+            "passed",
+            "failed",
+            "none"
+          ]
+        },
+        "private": true
+      },
+      {
+        "name": "checkCmd",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        }
+      },
+      {
+        "name": "childResultsJson",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        },
+        "private": true
+      },
+      {
+        "name": "combinedCheck",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "enum",
+          "values": [
+            "passed",
+            "failed",
+            "none"
+          ]
+        },
+        "private": true
+      },
+      {
+        "name": "combinedCommit",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        },
+        "private": true
+      },
+      {
+        "name": "commit",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        },
+        "private": true
+      },
+      {
+        "name": "contract",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        }
+      },
+      {
+        "name": "dagJson",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        },
+        "private": true
+      },
+      {
+        "name": "decomposeError",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        },
+        "private": true
+      },
+      {
+        "name": "depth",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "Integer"
+        }
+      },
+      {
+        "name": "failReason",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        },
+        "private": true
+      },
+      {
+        "name": "goal",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        }
+      },
+      {
+        "name": "implSummary",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        },
+        "private": true
+      },
+      {
+        "name": "outcome",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "enum",
+          "values": [
+            "sealed",
+            "decomposed",
+            "repairing",
+            "failed"
+          ]
+        }
+      },
+      {
+        "name": "parentId",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        }
+      },
+      {
+        "name": "priorContext",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        }
+      },
+      {
+        "name": "projectId",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        }
+      },
+      {
+        "name": "repairJson",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        },
+        "private": true
+      },
+      {
+        "name": "round",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "Integer"
+        }
+      },
+      {
+        "name": "sealSummary",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        },
+        "private": true
+      },
+      {
+        "name": "sliceId",
+        "is": "out",
+        "key": true,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        }
+      },
+      {
+        "name": "targetFiles",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        }
+      },
+      {
+        "name": "taskId",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        }
+      },
+      {
+        "name": "unavailableReason",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        },
+        "private": true
+      },
+      {
+        "name": "workspace",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        },
+        "private": true
+      }
+    ],
+    "messages": [
+      {
+        "name": "AssignSlice",
+        "sender": "lead",
+        "receiver": "coordinator",
+        "in": [],
+        "out": [
+          "baseCommit",
+          "checkCmd",
+          "contract",
+          "depth",
+          "goal",
+          "parentId",
+          "priorContext",
+          "projectId",
+          "round",
+          "sliceId",
+          "targetFiles",
+          "taskId"
+        ],
+        "nil": []
+      },
+      {
+        "name": "Decompose",
+        "sender": "worker",
+        "receiver": "coordinator",
+        "in": [
+          "depth",
+          "goal",
+          "sliceId",
+          "taskId",
+          "workspace"
+        ],
+        "out": [
+          "dagJson"
+        ],
+        "nil": [
+          "implSummary"
+        ]
+      },
+      {
+        "name": "DecomposeFailed",
+        "sender": "coordinator",
+        "receiver": "lead",
+        "in": [
+          "dagJson",
+          "depth",
+          "parentId",
+          "sliceId",
+          "taskId"
+        ],
+        "out": [
+          "decomposeError",
+          "outcome"
+        ],
+        "nil": []
+      },
+      {
+        "name": "Decomposed",
+        "sender": "coordinator",
+        "receiver": "lead",
+        "in": [
+          "dagJson",
+          "depth",
+          "parentId",
+          "sliceId",
+          "taskId"
+        ],
+        "out": [
+          "outcome"
+        ],
+        "nil": [
+          "decomposeError"
+        ]
+      },
+      {
+        "name": "FailSlice",
+        "sender": "reducer",
+        "receiver": "coordinator",
+        "in": [
+          "childResultsJson",
+          "combinedCheck",
+          "combinedCommit",
+          "sliceId",
+          "taskId"
+        ],
+        "out": [
+          "failReason"
+        ],
+        "nil": [
+          "repairJson",
+          "sealSummary"
+        ]
+      },
+      {
+        "name": "Implemented",
+        "sender": "worker",
+        "receiver": "coordinator",
+        "in": [
+          "depth",
+          "goal",
+          "sliceId",
+          "taskId",
+          "workspace"
+        ],
+        "out": [
+          "implSummary"
+        ],
+        "nil": [
+          "dagJson"
+        ]
+      },
+      {
+        "name": "Ready",
+        "sender": "coordinator",
+        "receiver": "worker",
+        "in": [
+          "baseCommit",
+          "checkCmd",
+          "contract",
+          "depth",
+          "goal",
+          "parentId",
+          "priorContext",
+          "round",
+          "sliceId",
+          "targetFiles",
+          "taskId"
+        ],
+        "out": [
+          "workspace"
+        ],
+        "nil": [
+          "combinedCommit",
+          "unavailableReason"
+        ]
+      },
+      {
+        "name": "ReadyToReduce",
+        "sender": "coordinator",
+        "receiver": "reducer",
+        "in": [
+          "baseCommit",
+          "checkCmd",
+          "contract",
+          "depth",
+          "goal",
+          "parentId",
+          "priorContext",
+          "round",
+          "sliceId",
+          "targetFiles",
+          "taskId"
+        ],
+        "out": [
+          "childResultsJson",
+          "combinedCheck",
+          "combinedCommit"
+        ],
+        "nil": [
+          "dagJson",
+          "implSummary",
+          "unavailableReason",
+          "workspace"
+        ]
+      },
+      {
+        "name": "RepairSlice",
+        "sender": "reducer",
+        "receiver": "coordinator",
+        "in": [
+          "childResultsJson",
+          "combinedCheck",
+          "combinedCommit",
+          "sliceId",
+          "taskId"
+        ],
+        "out": [
+          "repairJson"
+        ],
+        "nil": [
+          "failReason",
+          "sealSummary"
+        ]
+      },
+      {
+        "name": "SealSlice",
+        "sender": "reducer",
+        "receiver": "coordinator",
+        "in": [
+          "childResultsJson",
+          "combinedCheck",
+          "combinedCommit",
+          "sliceId",
+          "taskId"
+        ],
+        "out": [
+          "sealSummary"
+        ],
+        "nil": [
+          "failReason",
+          "repairJson"
+        ]
+      },
+      {
+        "name": "SliceDone",
+        "sender": "coordinator",
+        "receiver": "lead",
+        "in": [
+          "depth",
+          "implSummary",
+          "parentId",
+          "sliceId",
+          "taskId"
+        ],
+        "out": [
+          "check",
+          "commit",
+          "outcome"
+        ],
+        "nil": []
+      },
+      {
+        "name": "SliceFailed",
+        "sender": "coordinator",
+        "receiver": "lead",
+        "in": [
+          "depth",
+          "failReason",
+          "parentId",
+          "sliceId",
+          "taskId"
+        ],
+        "out": [
+          "outcome"
+        ],
+        "nil": []
+      },
+      {
+        "name": "SliceRepaired",
+        "sender": "coordinator",
+        "receiver": "lead",
+        "in": [
+          "combinedCommit",
+          "depth",
+          "parentId",
+          "repairJson",
+          "round",
+          "sliceId",
+          "taskId"
+        ],
+        "out": [
+          "outcome"
+        ],
+        "nil": []
+      },
+      {
+        "name": "SliceSealed",
+        "sender": "coordinator",
+        "receiver": "lead",
+        "in": [
+          "combinedCheck",
+          "combinedCommit",
+          "depth",
+          "parentId",
+          "sealSummary",
+          "sliceId",
+          "taskId"
+        ],
+        "out": [
+          "commit",
+          "outcome"
+        ],
+        "nil": []
+      },
+      {
+        "name": "Unavailable",
+        "sender": "coordinator",
+        "receiver": "lead",
+        "in": [
+          "projectId",
+          "sliceId",
+          "taskId"
+        ],
+        "out": [
+          "outcome",
+          "unavailableReason"
+        ],
+        "nil": [
+          "combinedCommit",
+          "workspace"
+        ]
+      }
+    ],
+    "roleTypes": [
+      {
+        "name": "Service",
+        "extends": "Agent"
+      },
+      {
+        "name": "User",
+        "extends": "Agent"
+      }
+    ]
+  }
+}

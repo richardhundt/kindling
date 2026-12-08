@@ -1,0 +1,262 @@
+roleType User
+roleType Service
+
+/// Recursive, locally in-distribution (LID) task decomposition protocol.
+///
+/// Every node in the work tree is a non-blocking, finite, acyclic enactment
+/// keyed by `sliceId` (for example `T-1.s0`, `T-1.s0.1`, `T-1.s0.r1`).
+///
+/// Execution phase (`round == 0`):
+///   - `AssignSlice` -> `Ready` (or `Unavailable`)
+///   - `worker` chooses either the base case (`Implemented` -> `SliceDone`,
+///     committing and checking the leaf worktree) or the recursive case
+///     (`Decompose` -> `Decomposed` or `DecomposeFailed`).
+///   - On `Decomposed(outcome = "decomposed")`, the deterministic `coordinator`
+///     schedules ready DAG children (concurrently for disjoint-file siblings),
+///     fuses sealed child commits onto the slice's branch, and once all
+///     children finish opens reduce round `round = 1` (`<sliceId>.r1`).
+///
+/// Reduce phase (`round >= 1`, local reviewer + seam gate):
+///   - `AssignSlice` -> `ReadyToReduce` (fresh context with compact child
+///     summaries, fused commit, and combined check result).
+///   - `reducer` chooses `SealSlice` (`SliceSealed`, fusing upward to parent),
+///     `RepairSlice` (`SliceRepaired(outcome = "repairing")`, spawning one
+///     surgical leaf repair slice followed by reduce round `round + 1`, or
+///     `outcome = "failed"` when `max_repairs` is reached), or `FailSlice`
+///     (`SliceFailed(outcome = "failed")`).
+///
+/// Public: what every enactment ends by binding (`sliceId`..`outcome`).
+/// Private: branch-specific workspace, leaf, DAG, and reduce artifacts.
+protocol Slice {
+  roles {
+    lead: User;
+    coordinator: Service;
+    worker: Agent;
+    reducer: Agent;
+  }
+
+  bindings {
+    sliceId: String @key;
+    taskId: String;
+    projectId: String;
+    parentId: String;
+    depth: Integer;
+    round: Integer;
+    baseCommit: String;
+    goal: String;
+    targetFiles: String;
+    checkCmd: String;
+    contract: String;
+    priorContext: String;
+    outcome: "sealed" | "decomposed" | "repairing" | "failed";
+    workspace: String @private;
+    unavailableReason: String @private;
+    implSummary: String @private;
+    dagJson: String @private;
+    decomposeError: String @private;
+    commit: String @private;
+    check: "passed" | "failed" | "none" @private;
+    childResultsJson: String @private;
+    combinedCommit: String @private;
+    combinedCheck: "passed" | "failed" | "none" @private;
+    sealSummary: String @private;
+    repairJson: String @private;
+    failReason: String @private;
+  }
+
+  messages {
+    /// Assign a slice (`round == 0`) or a fresh reduce round (`round >= 1`) to the coordinator.
+    lead -> coordinator.AssignSlice {
+      out sliceId;
+      out taskId;
+      out projectId;
+      out parentId;
+      out depth;
+      out round;
+      out baseCommit;
+      out goal;
+      out targetFiles;
+      out checkCmd;
+      out contract;
+      out priorContext;
+    }
+
+    /// Slice workspace could not be created: ends immediately as failed.
+    coordinator -> lead.Unavailable {
+      in sliceId;
+      in taskId;
+      in projectId;
+      out unavailableReason;
+      out outcome;
+      nil workspace;
+      nil combinedCommit;
+    }
+
+    /// Slice workspace is ready on its own branch for the worker to implement or decompose.
+    coordinator -> worker.Ready {
+      in sliceId;
+      in taskId;
+      in parentId;
+      in depth;
+      in round;
+      in baseCommit;
+      in goal;
+      in targetFiles;
+      in checkCmd;
+      in contract;
+      in priorContext;
+      out workspace;
+      nil unavailableReason;
+      nil combinedCommit;
+    }
+
+    /// All children (or a surgical repair leaf) fused onto the slice branch: enter local review/reduce.
+    coordinator -> reducer.ReadyToReduce {
+      in sliceId;
+      in taskId;
+      in parentId;
+      in depth;
+      in round;
+      in baseCommit;
+      in goal;
+      in targetFiles;
+      in checkCmd;
+      in contract;
+      in priorContext;
+      out childResultsJson;
+      out combinedCommit;
+      out combinedCheck;
+      nil workspace;
+      nil unavailableReason;
+      nil implSummary;
+      nil dagJson;
+    }
+
+    /// Base case: worker implemented and verified the slice directly in its worktree.
+    worker -> coordinator.Implemented {
+      in sliceId;
+      in taskId;
+      in depth;
+      in goal;
+      in workspace;
+      out implSummary;
+      nil dagJson;
+    }
+
+    /// Coordinator committed the leaf slice and ran its check (`outcome = "sealed"` or `"failed"`).
+    coordinator -> lead.SliceDone {
+      in sliceId;
+      in taskId;
+      in parentId;
+      in depth;
+      in implSummary;
+      out commit;
+      out check;
+      out outcome;
+    }
+
+    /// Recursive case: worker decomposed the slice into a bounded DAG of child slices.
+    worker -> coordinator.Decompose {
+      in sliceId;
+      in taskId;
+      in depth;
+      in goal;
+      in workspace;
+      out dagJson;
+      nil implSummary;
+    }
+
+    /// Valid DAG accepted (`outcome = "decomposed"`): coordinator schedules child enactments asynchronously.
+    coordinator -> lead.Decomposed {
+      in sliceId;
+      in taskId;
+      in parentId;
+      in depth;
+      in dagJson;
+      out outcome;
+      nil decomposeError;
+    }
+
+    /// Submitted DAG was invalid or exceeded depth/slice limits (`outcome = "failed"`).
+    coordinator -> lead.DecomposeFailed {
+      in sliceId;
+      in taskId;
+      in parentId;
+      in depth;
+      in dagJson;
+      out decomposeError;
+      out outcome;
+    }
+
+    /// Reducer approves the fused sub-tree commit to seal and return to the parent.
+    reducer -> coordinator.SealSlice {
+      in sliceId;
+      in taskId;
+      in combinedCommit;
+      in combinedCheck;
+      in childResultsJson;
+      out sealSummary;
+      nil repairJson;
+      nil failReason;
+    }
+
+    /// Reducer requests one surgical repair leaf slice against `combinedCommit`.
+    reducer -> coordinator.RepairSlice {
+      in sliceId;
+      in taskId;
+      in combinedCommit;
+      in combinedCheck;
+      in childResultsJson;
+      out repairJson;
+      nil sealSummary;
+      nil failReason;
+    }
+
+    /// Reducer declares the slice infeasible or blocked.
+    reducer -> coordinator.FailSlice {
+      in sliceId;
+      in taskId;
+      in combinedCommit;
+      in combinedCheck;
+      in childResultsJson;
+      out failReason;
+      nil sealSummary;
+      nil repairJson;
+    }
+
+    /// Sealed sub-tree commit returned upward (`outcome = "sealed"`).
+    coordinator -> lead.SliceSealed {
+      in sliceId;
+      in taskId;
+      in parentId;
+      in depth;
+      in combinedCommit;
+      in combinedCheck;
+      in sealSummary;
+      out commit;
+      out outcome;
+    }
+
+    /// Coordinator accepted a repair request (`outcome = "repairing"`) or exhausted `max_repairs` (`outcome = "failed"`).
+    coordinator -> lead.SliceRepaired {
+      in sliceId;
+      in taskId;
+      in parentId;
+      in depth;
+      in round;
+      in combinedCommit;
+      in repairJson;
+      out outcome;
+    }
+
+    /// Slice failed during reduction (`outcome = "failed"`).
+    coordinator -> lead.SliceFailed {
+      in sliceId;
+      in taskId;
+      in parentId;
+      in depth;
+      in failReason;
+      out outcome;
+    }
+  }
+}

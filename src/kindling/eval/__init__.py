@@ -41,6 +41,7 @@ from kindling.eval.runner import (
     load_corpus,
     next_iteration_dir,
     run_eval_with_actor,
+    run_eval_with_slice,
     verify_task,
 )
 
@@ -65,5 +66,6 @@ __all__ = [
     "load_corpus",
     "next_iteration_dir",
     "run_eval_with_actor",
+    "run_eval_with_slice",
     "verify_task",
 ]

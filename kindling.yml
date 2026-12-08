@@ -30,6 +30,7 @@
       - protocols/triage.protocol.json
       - protocols/work.protocol.json
       - protocols/integrate.protocol.json
+      - protocols/slice.protocol.json
     retry: {attempts: 3, delay: 1.0}
 
 - id: trajectory
@@ -68,12 +69,21 @@
     batch_size: 4
     auto_resolve_conflicts: true
 
+- id: slice-coordinator
+  name: kindling.slice:SliceCoordinator
+  config:
+    role: Slice/coordinator
+    max_depth: 2
+    max_slices: 12
+    max_repairs: 2
+    force_root_decompose: false
+
 # -- Shared agent toolsets (knowledge base, sandboxed shell, read-only review) ----
 
 - id: knowledge-tools
   name: knowledge-tools
   config:
-    roles: [Work/specifier, Work/worker, Plan/planner, Work/reviewer, Integrate/resolver, Integrate/reviewer]
+    roles: [Work/specifier, Work/worker, Plan/planner, Work/reviewer, Integrate/resolver, Integrate/reviewer, Slice/worker, Slice/reducer]
 
 - id: shell-readonly
   name: kindling.shell:ShellMcp
@@ -87,7 +97,7 @@
 - id: shell
   name: kindling.shell:ShellMcp
   config:
-    roles: [Work/worker, Integrate/resolver]
+    roles: [Work/worker, Integrate/resolver, Slice/worker]
     module: kindling.shell
     prefix: shell
     run_limit: 30
@@ -95,7 +105,7 @@
 - id: review
   name: kindling.review:ReviewMcp
   config:
-    roles: [Work/reviewer, Integrate/reviewer]
+    roles: [Work/reviewer, Integrate/reviewer, Slice/reducer]
     module: kindling.review
     prefix: review
 
@@ -103,7 +113,7 @@
   name: kindling.skills:SkillsPlugin
   config:
     directory: harness/skills
-    roles: [Work/specifier, Work/worker, Plan/planner, Work/reviewer, Integrate/resolver, Integrate/reviewer]
+    roles: [Work/specifier, Work/worker, Plan/planner, Work/reviewer, Integrate/resolver, Integrate/reviewer, Slice/worker, Slice/reducer]
 
 # -- Autonomous model-backed roles (endpoints configured in kindling.patch.yml) ---
 
@@ -243,6 +253,45 @@
       RejectResolution: Reject the resolution if conflict markers remain, tests failed or were weakened, or changes were dropped.
       takenCommit: The exact resolvedCommit SHA from SealedResolution that you inspected and approve.
       dropReason: Concrete explanation of why the resolution was rejected.
+    limits: {request_limit: 10}
+    attempts: 3
+    settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: false}
+
+- id: slice-worker-agent
+  name: kindling.actors:SliceAwareAgentRole
+  config:
+    role: Slice/worker
+    prompts: prompts/slice-worker
+    brief: >-
+      You are a recursive slice worker of a software factory. Either implement and verify your scoped
+      slice directly as a small leaf (`Implemented`), or inspect read-only and decompose it into a
+      contract-pinned DAG of child slices (`Decompose`).
+    instructions:
+      Implemented: Report your completed, verified leaf slice edits.
+      implSummary: Concise summary of files edited, behavior implemented, and tests verified.
+      Decompose: Fan out a bounded, acyclic DAG of child slices (do not edit files directly when decomposing).
+      dagJson: JSON array of child slice objects `{id, goal, targetFiles, checkCmd, contract, dependsOn}`.
+    limits: {request_limit: 16}
+    attempts: 3
+    capabilities: [kindling.capabilities:turn_budget]
+    settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: false}
+
+- id: slice-reducer-agent
+  name: kindling.actors:SliceAwareAgentRole
+  config:
+    role: Slice/reducer
+    prompts: prompts/slice-reducer
+    brief: >-
+      You are the local slice reducer and reviewer of a software factory. Inspect the fused sub-tree
+      diff and child results read-only, then either SealSlice to fuse upward, RepairSlice to run one
+      surgical leaf repair, or FailSlice if blocked.
+    instructions:
+      SealSlice: Approve the fused sub-tree commit to seal and return upward.
+      sealSummary: Concise summary of what the sealed sub-tree delivers and verified checks.
+      RepairSlice: Request one surgical leaf repair slice against combinedCommit.
+      repairJson: JSON object `{goal, fix, targetFiles, checkCmd}` describing the exact surgical fix.
+      FailSlice: Declare the slice infeasible or blocked.
+      failReason: Concrete explanation of why the slice cannot be completed.
     limits: {request_limit: 10}
     attempts: 3
     settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: false}

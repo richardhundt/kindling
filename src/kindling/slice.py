@@ -1,0 +1,1138 @@
+"""Recursive ``Slice`` protocol coordinator, DAG scheduler, git fusion, and LID depth capability.
+
+Implements the formally verified ``protocols/slice.charter`` protocol so tasks can
+execute as either:
+
+- **Flat leaf** (``max_depth=0``): single-level ``AssignSlice -> Ready -> Implemented -> SliceDone``.
+- **Up-front DAG Decomposer** (``max_depth=1, force_root_decompose=True``): root
+  decomposes into a DAG of leaf slices, parallel disjoint-file siblings run
+  concurrently, dependent slices inherit fused commits, and root ``Slice/reducer``
+  reviews/seals (or triggers surgical ``RepairSlice`` rounds).
+- **Dynamic Recursive Fan-Out / Reduce** (``max_depth>=2, force_root_decompose=False``):
+  every node chooses ``Implemented`` (base case) or ``Decompose`` (recursive DAG
+  fan-out) within ``max_depth`` and ``max_slices``, with local review/reduce at
+  every internal node.
+
+Every coordinator turn is strictly non-blocking: ``Decompose`` returns
+``Decomposed(outcome="decomposed")`` immediately, and ``DispatchFinished`` +
+crash-recovery ``ctx.ready`` advance DAG scheduling, git fusion, reduce rounds,
+and surgical repair leaves asynchronously.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+from collections import deque
+from dataclasses import asdict, dataclass, field, replace
+from pathlib import Path
+from typing import Any
+
+from charter.engine import Engine
+from charter.engine.types import Template
+from charter.model.protocol import Protocol
+from firebox import Context, Next
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic_ai import RunContext
+from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.messages import ModelRequest, UserPromptPart
+from pydantic_ai.models import ModelRequestContext
+
+from tinderbox.host import Actor, Turn
+from tinderbox.runtime import DispatchFinished, Dispatching, RoleActor, RoleConfig, Runtime
+
+from kindling.sandbox import Place
+from kindling.workshop import WorkshopInfo
+from kindling.workspace import (
+    Directory,
+    Git,
+    GitFailed,
+    NoRepository,
+    NoWorkspace,
+    Workspace,
+    WorkspaceError,
+    slice_workspace_id,
+    unlocked,
+)
+
+log = logging.getLogger(__name__)
+
+_LOCAL_CHILD_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+_RESERVED_CHILD_RE = re.compile(r"^(r\d+|fix\d+)$")
+_REDUCE_SUFFIX_RE = re.compile(r"\.r([1-9]\d*)$")
+
+
+def root_slice_id(task_id: str) -> str:
+    """Return the root slice identifier ``<task_id>.s0``."""
+    return f"{task_id}.s0"
+
+
+def reduce_slice_id(base_id: str, round_num: int) -> str:
+    """Return the enactment key ``<base_id>.r<round_num>`` for reduce round *round_num* (>= 1)."""
+    if round_num < 1:
+        raise ValueError(f"reduce round must be >= 1, got {round_num}")
+    return f"{base_id}.r{round_num}"
+
+
+def repair_slice_id(base_id: str, round_num: int) -> str:
+    """Return the leaf repair slice key ``<base_id>.fix<round_num>``."""
+    if round_num < 1:
+        raise ValueError(f"repair round must be >= 1, got {round_num}")
+    return f"{base_id}.fix{round_num}"
+
+
+def base_slice_id(slice_id: str) -> str:
+    """Strip any trailing ``.r<N>`` reduce-round suffix to obtain the logical slice ID."""
+    return _REDUCE_SUFFIX_RE.sub("", slice_id)
+
+
+def child_slice_id(parent_id: str, local_id: str) -> str:
+    """Return the full hierarchical slice ID ``<parent_id>.<local_id>``."""
+    return f"{base_slice_id(parent_id)}.{local_id}"
+
+
+# -- DAG & repair schemas -------------------------------------------------------------
+
+
+class ChildSliceSpec(BaseModel):
+    """One child node inside a ``Decompose`` DAG."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    id: str
+    goal: str
+    target_files: list[str] = Field(default_factory=list, alias="targetFiles")
+    check_cmd: str = Field(default="", alias="checkCmd")
+    contract: str = ""
+    depends_on: list[str] = Field(default_factory=list, alias="dependsOn")
+
+
+class RepairSpec(BaseModel):
+    """Surgical repair request emitted in ``RepairSlice.repairJson``."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    fix: str
+    goal: str = ""
+    target_files: list[str] = Field(default_factory=list, alias="targetFiles")
+    check_cmd: str = Field(default="", alias="checkCmd")
+
+
+class DagValidationError(ValueError):
+    """Raised when a submitted ``Decompose`` DAG is malformed, cyclic, or over budget."""
+
+
+def parse_and_validate_dag(
+    raw: str,
+    *,
+    depth: int,
+    max_depth: int,
+    existing_slices: int,
+    max_slices: int,
+) -> list[ChildSliceSpec]:
+    """Parse and validate a ``Decompose`` DAG payload against depth, slice budget,
+    naming, reference, and acyclicity constraints."""
+    if depth >= max_depth:
+        raise DagValidationError(f"cannot decompose at depth {depth}: max_depth is {max_depth}")
+    try:
+        parsed = json.loads(raw)
+    except ValueError as err:
+        raise DagValidationError(f"dagJson is not valid JSON: {err}") from None
+
+    if isinstance(parsed, dict) and isinstance(parsed.get("slices"), list):
+        items = parsed["slices"]
+    elif isinstance(parsed, list):
+        items = parsed
+    else:
+        raise DagValidationError("dagJson must be a JSON list of child slices or {'slices': [...]}")
+
+    if not items:
+        raise DagValidationError("DAG must contain at least one child slice")
+    if existing_slices + len(items) > max_slices:
+        raise DagValidationError(
+            f"DAG requests {len(items)} child slice(s), exceeding max_slices={max_slices} "
+            f"(already allocated {existing_slices})"
+        )
+
+    specs: list[ChildSliceSpec] = []
+    seen: set[str] = set()
+    for idx, item in enumerate(items):
+        try:
+            spec = ChildSliceSpec.model_validate(item)
+        except ValidationError as err:
+            raise DagValidationError(f"invalid child slice at index {idx}: {err}") from None
+        if not _LOCAL_CHILD_RE.fullmatch(spec.id) or _RESERVED_CHILD_RE.fullmatch(spec.id):
+            raise DagValidationError(
+                f"invalid child slice id {spec.id!r}: use alphanumerics/hyphens/underscores "
+                "(and avoid reserved names like 'r1' or 'fix1')"
+            )
+        if spec.id in seen:
+            raise DagValidationError(f"duplicate child slice id {spec.id!r}")
+        if not spec.goal.strip():
+            raise DagValidationError(f"child slice {spec.id!r} must specify a non-empty goal")
+        seen.add(spec.id)
+        specs.append(spec)
+
+    # Validate dependency references and acyclicity via Kahn's topological sort.
+    indegree: dict[str, int] = {s.id: 0 for s in specs}
+    dependents: dict[str, list[str]] = {s.id: [] for s in specs}
+    for spec in specs:
+        for dep in spec.depends_on:
+            if dep not in seen:
+                raise DagValidationError(f"child slice {spec.id!r} depends on unknown sibling {dep!r}")
+            if dep == spec.id:
+                raise DagValidationError(f"child slice {spec.id!r} cannot depend on itself")
+            indegree[spec.id] += 1
+            dependents[dep].append(spec.id)
+
+    queue: deque[str] = deque(cid for cid, deg in indegree.items() if deg == 0)
+    visited = 0
+    while queue:
+        cur = queue.popleft()
+        visited += 1
+        for nxt in dependents[cur]:
+            indegree[nxt] -= 1
+            if indegree[nxt] == 0:
+                queue.append(nxt)
+    if visited != len(specs):
+        raise DagValidationError("DAG contains a dependency cycle")
+
+    return specs
+
+
+def parse_repair_spec(raw: str) -> RepairSpec:
+    """Parse ``RepairSlice.repairJson`` (JSON object or plain-text fallback)."""
+    text = raw.strip()
+    if text.startswith("{"):
+        try:
+            return RepairSpec.model_validate_json(text)
+        except ValidationError:
+            pass
+    return RepairSpec(fix=text or "Address issues identified during slice reduction.")
+
+
+# -- Durable slice tree store ---------------------------------------------------------
+
+
+@dataclass
+class ChildState:
+    local_id: str
+    full_slice_id: str
+    goal: str
+    target_files: list[str]
+    check_cmd: str
+    contract: str
+    depends_on: list[str]
+    status: str = "pending"  # pending | dispatched | sealed | failed
+    commit: str = ""
+    check: str = "none"
+    summary: str = ""
+    error: str = ""
+
+
+@dataclass
+class SliceTreeState:
+    slice_id: str  # logical base slice ID (no .rN suffix)
+    task_id: str
+    project_id: str
+    parent_id: str
+    depth: int
+    base_commit: str
+    goal: str
+    target_files: str
+    check_cmd: str
+    contract: str
+    children: list[ChildState] = field(default_factory=list)
+    merged_children: list[str] = field(default_factory=list)
+    merge_errors: list[str] = field(default_factory=list)
+    active_round: int = 0
+    pending_repair_id: str | None = None
+    repair_history: list[dict[str, Any]] = field(default_factory=list)
+    status: str = "decomposed"  # decomposed | reducing | repairing | sealed | failed
+    combined_commit: str = ""
+    combined_check: str = "none"
+    final_summary: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> SliceTreeState:
+        raw_children = [ChildState(**c) for c in data.get("children", [])]
+        return cls(**{**data, "children": raw_children})
+
+
+class SliceStore:
+    """Atomic JSON persistence for decomposed slice DAG states under ``<workspaces>/slices/``."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root / "slices"
+
+    def _file(self, slice_id: str) -> Path:
+        return self.root / f"{base_slice_id(slice_id)}.json"
+
+    def get(self, slice_id: str) -> SliceTreeState | None:
+        path = self._file(slice_id)
+        if not path.exists():
+            return None
+        return SliceTreeState.from_dict(json.loads(path.read_text(encoding="utf-8")))
+
+    def put(self, state: SliceTreeState) -> None:
+        self.root.mkdir(parents=True, exist_ok=True)
+        path = self._file(state.slice_id)
+        tmp = path.with_suffix(".json.new")
+        tmp.write_text(json.dumps(state.to_dict(), indent=2), encoding="utf-8")
+        tmp.replace(path)
+
+    def all_states(self) -> list[SliceTreeState]:
+        if not self.root.exists():
+            return []
+        return [SliceTreeState.from_dict(json.loads(p.read_text(encoding="utf-8"))) for p in sorted(self.root.glob("*.json"))]
+
+    def count_for_task(self, task_id: str) -> int:
+        """Count logical slices already allocated for *task_id* (1 root + all decomposed children)."""
+        total = 1
+        for state in self.all_states():
+            if state.task_id == task_id:
+                total += len(state.children)
+        return total
+
+
+# -- Configuration & Firebox service metadata -----------------------------------------
+
+
+@dataclass(frozen=True)
+class SliceInfo:
+    """Typed Firebox service provided by ``SliceCoordinator`` for capabilities and tools."""
+
+    max_depth: int
+    max_slices: int
+    max_repairs: int
+    force_root_decompose: bool
+
+
+class SliceCoordinatorConfig(RoleConfig):
+    role: str = "Slice/coordinator"
+    lead: str = "Slice/lead"
+    worker: str = "Slice/worker"
+    reducer: str = "Slice/reducer"
+    max_depth: int = Field(default=2, ge=0)
+    """Maximum recursion depth (0 = flat leaves only, 1 = up-front DAG, 2+ = recursive)."""
+    max_slices: int = Field(default=12, ge=1)
+    """Maximum total slices allowed across a single task's decomposition tree."""
+    max_repairs: int = Field(default=2, ge=0)
+    """Maximum ``RepairSlice`` rounds per decomposed node before ending as failed."""
+    force_root_decompose: bool = False
+    """When ``True`` (and ``max_depth >= 1``), instructs root (depth 0) to always decompose."""
+    merge_root_to_target: bool = False
+    """When ``True``, merges a sealed root slice commit onto the project's target branch."""
+
+
+# -- Slice actor & coordinator --------------------------------------------------------
+
+
+class SliceBench:
+    """Deterministic actor handling every ``Slice/coordinator`` turn."""
+
+    def __init__(
+        self,
+        directory: Directory,
+        store: SliceStore,
+        info: WorkshopInfo,
+        *,
+        max_depth: int = 2,
+        max_slices: int = 12,
+        max_repairs: int = 2,
+        merge_root_to_target: bool = False,
+    ) -> None:
+        self.directory = directory
+        self.store = store
+        self.info = info
+        self.max_depth = max_depth
+        self.max_slices = max_slices
+        self.max_repairs = max_repairs
+        self.merge_root_to_target = merge_root_to_target
+
+    async def __call__(self, turn: Turn) -> Any:
+        by: dict[str, Template] = {tpl["message"]: tpl for tpl in turn["templates"]}
+        if "Ready" in by and "ReadyToReduce" in by:
+            return await self.prepare(by["Ready"], by["ReadyToReduce"], by["Unavailable"])
+        if "SliceDone" in by:
+            return await self.finish_leaf(by["SliceDone"])
+        if "Decomposed" in by:
+            return await asyncio.to_thread(self.accept_decompose, by["Decomposed"], by["DecomposeFailed"])
+        if "SliceSealed" in by:
+            return await asyncio.to_thread(self.seal_reduced, by["SliceSealed"])
+        if "SliceRepaired" in by:
+            return await asyncio.to_thread(self.accept_repair, by["SliceRepaired"])
+        if "SliceFailed" in by:
+            return await asyncio.to_thread(self.fail_reduced, by["SliceFailed"])
+        raise RuntimeError(f"SliceBench has no step for turn templates {sorted(by)}")
+
+    async def prepare(self, ready: Template, to_reduce: Template, unavailable: Template) -> Any:
+        given = ready["in"]
+        sid: str = ready["keys"]["sliceId"]
+        round_num: int = given["round"]
+        project: str = unavailable["in"]["projectId"]
+        base_commit: str = given["baseCommit"]
+
+        # Reduce round (round >= 1): jump directly to Slice/reducer with the fused slice state.
+        if round_num >= 1:
+            tree_state = self.store.get(sid)
+            if tree_state is None:
+                return Engine.fill(
+                    unavailable,
+                    {"unavailableReason": f"no decomposed tree state found for reduce slice {sid}", "outcome": "failed"},
+                )
+            child_summary = [
+                {
+                    "id": c.local_id,
+                    "sliceId": c.full_slice_id,
+                    "status": c.status,
+                    "commit": c.commit,
+                    "check": c.check,
+                    "summary": c.summary,
+                    "error": c.error,
+                }
+                for c in tree_state.children
+            ]
+            if tree_state.repair_history:
+                child_summary.append({"repairs": tree_state.repair_history})
+            if tree_state.merge_errors:
+                child_summary.append({"mergeErrors": tree_state.merge_errors})
+            return Engine.fill(
+                to_reduce,
+                {
+                    "childResultsJson": json.dumps(child_summary, indent=2),
+                    "combinedCommit": tree_state.combined_commit,
+                    "combinedCheck": tree_state.combined_check,
+                },
+            )
+
+        # Execution round (round == 0): create or reuse the slice's isolated git worktree.
+        try:
+            workspace = await asyncio.to_thread(self.make_workspace, sid, project, base_commit)
+        except WorkspaceError as err:
+            log.info("no slice workspace for %s: %s", sid, err)
+            return Engine.fill(unavailable, {"unavailableReason": str(err), "outcome": "failed"})
+        return Engine.fill(ready, {"workspace": workspace.branch})
+
+    async def finish_leaf(self, done_tpl: Template) -> Any:
+        sid: str = done_tpl["keys"]["sliceId"]
+        parent_id: str = done_tpl["in"]["parentId"]
+        ws_key = slice_workspace_id(sid)
+        workspace = self.directory.open(ws_key)
+        commit = await asyncio.to_thread(self._commit_tree, workspace, f"Slice {sid}")
+        # Check command comes from the turn record's checkCmd (stored in workspace check metadata or repo check).
+        check_cmd = self._effective_check_cmd(workspace, parent_id == "", done_tpl)
+        check_result = await self._run_check(workspace, commit, check_cmd)
+        outcome = "failed" if check_result == "failed" else "sealed"
+        if outcome == "sealed" and not parent_id and self.merge_root_to_target:
+            await asyncio.to_thread(self._merge_to_target, workspace, commit, f"Slice {sid}")
+        await asyncio.to_thread(self.end_workspace, workspace)
+        return Engine.fill(done_tpl, {"commit": commit, "check": check_result, "outcome": outcome})
+
+    def accept_decompose(self, ok_tpl: Template, err_tpl: Template) -> Any:
+        given = ok_tpl["in"]
+        sid: str = ok_tpl["keys"]["sliceId"]
+        task_id: str = given["taskId"]
+        parent_id: str = given["parentId"]
+        depth: int = given["depth"]
+        dag_json: str = given["dagJson"]
+
+        ws_key = slice_workspace_id(sid)
+        workspace = self.directory.get(ws_key)
+        if workspace is None:
+            return Engine.fill(err_tpl, {"decomposeError": f"missing workspace for {sid}", "outcome": "failed"})
+
+        # Idempotent retry: if already decomposed and saved, accept cleanly.
+        existing = self.store.get(sid)
+        if existing is not None:
+            return Engine.fill(ok_tpl, {"outcome": "decomposed"})
+
+        try:
+            specs = parse_and_validate_dag(
+                dag_json,
+                depth=depth,
+                max_depth=self.max_depth,
+                existing_slices=self.store.count_for_task(task_id),
+                max_slices=self.max_slices,
+            )
+        except DagValidationError as err:
+            log.info("rejected DAG for %s: %s", sid, err)
+            self.end_workspace(workspace)
+            return Engine.fill(err_tpl, {"decomposeError": str(err), "outcome": "failed"})
+
+        # Commit any preparatory state on the slice branch (usually clean) so branch HEAD is authoritative.
+        base_head = self._commit_tree(workspace, f"Slice {sid} base")
+        children = [
+            ChildState(
+                local_id=s.id,
+                full_slice_id=child_slice_id(sid, s.id),
+                goal=s.goal,
+                target_files=list(s.target_files),
+                check_cmd=s.check_cmd,
+                contract=s.contract,
+                depends_on=list(s.depends_on),
+            )
+            for s in specs
+        ]
+        # Store metadata from AssignSlice (recovered later when opening reduce rounds).
+        meta = self._read_slice_meta(sid)
+        state = SliceTreeState(
+            slice_id=base_slice_id(sid),
+            task_id=task_id,
+            project_id=workspace.project,
+            parent_id=parent_id,
+            depth=depth,
+            base_commit=base_head,
+            goal=meta.get("goal", ""),
+            target_files=meta.get("targetFiles", ""),
+            check_cmd=meta.get("checkCmd", ""),
+            contract=meta.get("contract", ""),
+            children=children,
+            combined_commit=base_head,
+        )
+        self.store.put(state)
+        return Engine.fill(ok_tpl, {"outcome": "decomposed"})
+
+    def seal_reduced(self, sealed_tpl: Template) -> Any:
+        given = sealed_tpl["in"]
+        sid: str = sealed_tpl["keys"]["sliceId"]
+        parent_id: str = given["parentId"]
+        commit: str = given["combinedCommit"]
+        summary: str = given["sealSummary"]
+        logical = base_slice_id(sid)
+        state = self.store.get(logical)
+        if state is not None:
+            state.status = "sealed"
+            state.final_summary = summary
+            state.combined_commit = commit
+            self.store.put(state)
+        ws = self.directory.get(slice_workspace_id(logical))
+        if ws is not None:
+            if not parent_id and self.merge_root_to_target:
+                self._merge_to_target(ws, commit, f"Slice {logical}")
+            self.end_workspace(ws)
+        return Engine.fill(sealed_tpl, {"commit": commit, "outcome": "sealed"})
+
+    def accept_repair(self, rep_tpl: Template) -> Any:
+        given = rep_tpl["in"]
+        sid: str = rep_tpl["keys"]["sliceId"]
+        round_num: int = given["round"]
+        logical = base_slice_id(sid)
+        state = self.store.get(logical)
+        if round_num <= self.max_repairs and state is not None:
+            state.status = "repairing"
+            state.pending_repair_id = repair_slice_id(logical, round_num)
+            self.store.put(state)
+            return Engine.fill(rep_tpl, {"outcome": "repairing"})
+        if state is not None:
+            state.status = "failed"
+            self.store.put(state)
+        ws = self.directory.get(slice_workspace_id(logical))
+        if ws is not None:
+            self.end_workspace(ws)
+        return Engine.fill(rep_tpl, {"outcome": "failed"})
+
+    def fail_reduced(self, fail_tpl: Template) -> Any:
+        given = fail_tpl["in"]
+        sid: str = fail_tpl["keys"]["sliceId"]
+        reason: str = given["failReason"]
+        logical = base_slice_id(sid)
+        state = self.store.get(logical)
+        if state is not None:
+            state.status = "failed"
+            state.final_summary = reason
+            self.store.put(state)
+        ws = self.directory.get(slice_workspace_id(logical))
+        if ws is not None:
+            self.end_workspace(ws)
+        return Engine.fill(fail_tpl, {"outcome": "failed"})
+
+    # -- workspace, metadata, git, and check helpers ----------------------------------
+
+    def _meta_file(self, slice_id: str) -> Path:
+        return self.directory.root / "slice_meta" / f"{base_slice_id(slice_id)}.json"
+
+    def save_slice_meta(self, slice_id: str, values: dict[str, Any]) -> None:
+        path = self._meta_file(slice_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(values, indent=2), encoding="utf-8")
+
+    def _read_slice_meta(self, slice_id: str) -> dict[str, Any]:
+        path = self._meta_file(slice_id)
+        if not path.exists():
+            return {}
+        return dict(json.loads(path.read_text(encoding="utf-8")))
+
+    def make_workspace(self, slice_id: str, project: str, base_commit: str) -> Workspace:
+        ws_key = slice_workspace_id(slice_id)
+        found = self.directory.get(ws_key)
+        if found is not None:
+            if found.ended:
+                raise NoWorkspace(f"slice workspace {slice_id} has already ended")
+            return found
+        if project not in self.info.repositories:
+            raise NoRepository(f"the project {project} has no repository in this deployment")
+        given = self.info.repositories[project]
+        root = self.info.root or Path.cwd()
+        repository = (root / given.path).resolve()
+        git = Git(repository)
+        branch = self.directory.branch(ws_key)
+        tree = self.directory.tree(ws_key)
+        tree.parent.mkdir(parents=True, exist_ok=True)
+        if git.run("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", check=False).returncode == 0:
+            base = git.head(base_commit) if base_commit else git.out("merge-base", given.branch, branch).strip()
+            if not tree.exists():
+                git.run("worktree", "add", "-q", str(tree), branch)
+        else:
+            base = git.head(base_commit) if base_commit else git.head(given.branch)
+            git.run("worktree", "add", "-q", "-b", branch, str(tree), base)
+        workspace = Workspace(
+            task=ws_key,
+            project=project,
+            repository=str(repository),
+            target=given.branch,
+            branch=branch,
+            base=base,
+            tree=str(tree),
+            kind="slice",
+        )
+        self.directory.put(workspace)
+        return workspace
+
+    def end_workspace(self, workspace: Workspace) -> None:
+        if workspace.ended:
+            return
+        if Path(workspace.tree).exists():
+            unlocked(Path(workspace.tree))
+            Git(Path(workspace.repository)).run("worktree", "remove", "--force", workspace.tree)
+        self.directory.put(replace(workspace, ended=True))
+
+    def _commit_tree(self, workspace: Workspace, message: str) -> str:
+        tree = Git(Path(workspace.tree))
+        tree.commit(message)
+        return tree.head()
+
+    def _merge_to_target(self, workspace: Workspace, commit: str, message: str) -> None:
+        repo = Git(Path(workspace.repository))
+        if repo.holds(commit, workspace.target):
+            return
+        repo.merge(commit, message)
+
+    def _effective_check_cmd(self, workspace: Workspace, is_root: bool, tpl: Template) -> str | None:
+        sid = tpl["keys"]["sliceId"]
+        meta = self._read_slice_meta(sid)
+        cmd = str(meta.get("checkCmd") or "").strip()
+        if cmd:
+            return cmd
+        if is_root:
+            repo_cfg = self.info.repositories.get(workspace.project)
+            return repo_cfg.check if repo_cfg is not None else None
+        return None
+
+    async def _run_check(self, workspace: Workspace, commit: str, check_cmd: str | None) -> str:
+        if not check_cmd:
+            return "none"
+        if not self.info.contained or self.info.containers is None or self.info.slots is None:
+            return "none"
+        repo_cfg = self.info.repositories.get(workspace.project)
+        image = (repo_cfg.image if repo_cfg is not None else None) or self.info.default_image
+        if image is None:
+            return "none"
+        place = Place(workspace=Path(workspace.tree), repository=Path(workspace.repository))
+        cname = self.info.containers.name("slice-check", workspace.task)
+        await self.info.slots.acquire()
+        try:
+            await self.info.containers.start(cname, image, place)
+            ran = await self.info.containers.run(cname, check_cmd, place.workspace, self.info.limit)
+            return "passed" if ran.status == 0 else "failed"
+        finally:
+            await self.info.containers.remove(cname)
+            self.info.slots.release()
+
+    def fuse_child_commit(self, parent_logical_id: str, child_commit: str, child_label: str) -> tuple[str, str | None]:
+        """Merge *child_commit* onto *parent_logical_id*'s slice worktree.
+
+        Returns ``(new_head_sha, None)`` on clean merge/fast-forward, or
+        ``(current_head_sha, error_message)`` if git refuses the merge.
+        """
+        parent_ws = self.directory.open(slice_workspace_id(parent_logical_id))
+        tree = Git(Path(parent_ws.tree))
+        if tree.holds(child_commit, "HEAD"):
+            return tree.head(), None
+        try:
+            tree.merge(child_commit, f"Fuse {child_label} into {parent_logical_id}")
+            return tree.head(), None
+        except GitFailed as err:
+            if tree.run("rev-parse", "--verify", "--quiet", "MERGE_HEAD", check=False).returncode == 0:
+                tree.run("merge", "--abort", check=False)
+            return tree.head(), f"merge conflict fusing {child_label} ({child_commit[:10]}): {err}"
+
+
+class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
+    """Firebox plugin running ``Slice/coordinator`` with DAG scheduling, git fusion,
+    container lifecycle middleware, and crash-safe resume."""
+
+    needs = (Runtime, WorkshopInfo)
+    provides = (SliceInfo,)
+
+    def __init__(self, config: SliceCoordinatorConfig) -> None:
+        super().__init__(config)
+        self._locks: dict[str, asyncio.Lock] = {}
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
+
+    def _lock(self, logical_id: str) -> asyncio.Lock:
+        lock = self._locks.get(logical_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[logical_id] = lock
+        return lock
+
+    async def mount(self, ctx: Context) -> None:
+        info = ctx.get(WorkshopInfo)
+        directory = Directory(info.directory)
+        store = SliceStore(info.directory)
+        self._bench = SliceBench(
+            directory,
+            store,
+            info,
+            max_depth=self.config.max_depth,
+            max_slices=self.config.max_slices,
+            max_repairs=self.config.max_repairs,
+            merge_root_to_target=self.config.merge_root_to_target,
+        )
+        await super().mount(ctx)
+        runtime = ctx.get(Runtime)
+        protocol, role = runtime.role(self.config.role)
+        ctx.provide(
+            SliceInfo,
+            SliceInfo(
+                max_depth=self.config.max_depth,
+                max_slices=self.config.max_slices,
+                max_repairs=self.config.max_repairs,
+                force_root_decompose=self.config.force_root_decompose,
+            ),
+        )
+        ctx.on(Dispatching, lambda dispatching, next: self._on_dispatching(info, directory, dispatching, next))
+        ctx.on(DispatchFinished, lambda finished: self._on_finished(runtime, protocol, role, finished))
+        ctx.ready(lambda: self._schedule_bg(self._resume_all(runtime)))
+        ctx.defer(self._cancel_bg)
+
+    def actor(self, ctx: Context, protocol: Protocol, role: str) -> Actor:
+        return self._bench
+
+    def _schedule_bg(self, coro: Any) -> None:
+        task = asyncio.create_task(coro)
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+
+    async def _cancel_bg(self) -> None:
+        for t in list(self._bg_tasks):
+            t.cancel()
+        if self._bg_tasks:
+            await asyncio.gather(*self._bg_tasks, return_exceptions=True)
+
+    async def _on_dispatching(
+        self,
+        info: WorkshopInfo,
+        directory: Directory,
+        dispatching: Dispatching,
+        next: Next[Dispatching],
+    ) -> Any:
+        # Capture AssignSlice metadata right before coordinator handles Prepare so
+        # accept_decompose / finish_leaf always have goal/checkCmd/contract.
+        if dispatching.role == self.config.role:
+            for tpl in dispatching.turn["templates"]:
+                if tpl["message"] == "Ready":
+                    sid = tpl["keys"]["sliceId"]
+                    self._bench.save_slice_meta(sid, {**dict(tpl["keys"]), **dict(tpl["in"])})
+                    break
+            return await next()
+
+        if dispatching.role == self.config.worker:
+            [sid] = {tpl["keys"]["sliceId"] for tpl in dispatching.turn["templates"]}
+            ws_key = slice_workspace_id(sid)
+            workspace = directory.open(ws_key)
+            await asyncio.to_thread(Git(Path(workspace.tree)).reset)
+            repo_cfg = info.repositories.get(workspace.project)
+            image = (repo_cfg.image if repo_cfg is not None else None) or info.default_image
+            if info.contained and image is not None and info.containers is not None and info.slots is not None:
+                cname = info.containers.name("slice", workspace.task)
+                await info.slots.acquire()
+                try:
+                    await info.containers.start(cname, image, Place(Path(workspace.tree), Path(workspace.repository)))
+                    return await next()
+                finally:
+                    await info.containers.remove(cname)
+                    info.slots.release()
+        return await next()
+
+    def _on_finished(self, runtime: Runtime, protocol: Protocol, role: str, finished: DispatchFinished) -> None:
+        result = finished.result
+        if result["protocol"] != protocol.content_hash or result["role"] != role:
+            return
+        submitted = result["submitted"]
+        if submitted is None or submitted["outcome"]["outcome"] != "accepted":
+            return
+        self._schedule_bg(self._handle_coordinator_event(runtime, result["keys"]))
+
+    async def _resume_all(self, runtime: Runtime) -> None:
+        for state in self._bench.store.all_states():
+            if state.status in ("decomposed", "repairing"):
+                await self._advance_tree(runtime, state.slice_id)
+
+    async def _handle_coordinator_event(self, runtime: Runtime, keys: dict[str, Any]) -> None:
+        rec = runtime.acting(self.config.role).record(keys)
+        if rec is None:
+            return
+        sent = {m for cell in rec["cells"] for m in cell["messages"]}
+        vals: dict[str, Any] = {k: v for cell in rec["cells"] for k, v in cell["values"].items()}
+        sid: str = str(keys.get("sliceId") or vals["sliceId"])
+        parent_id: str = vals.get("parentId", "")
+        logical = base_slice_id(sid)
+
+        # 1. This slice just decomposed: launch all ready children.
+        if "Decomposed" in sent and vals.get("outcome") == "decomposed":
+            await self._advance_tree(runtime, logical)
+            return
+
+        # 2. This slice requested a surgical repair leaf: dispatch it now.
+        if "SliceRepaired" in sent and vals.get("outcome") == "repairing":
+            await self._dispatch_repair_leaf(runtime, logical, vals)
+            return
+
+        # 3. Terminal slice completion: if it belongs to a parent DAG (or is a repair leaf), notify parent.
+        if any(m in sent for m in ("SliceDone", "SliceSealed", "SliceFailed", "DecomposeFailed", "Unavailable")) or (
+            "SliceRepaired" in sent and vals.get("outcome") == "failed"
+        ):
+            if parent_id:
+                await self._on_child_completed(runtime, parent_id, logical, sent, vals)
+
+    async def _dispatch_repair_leaf(self, runtime: Runtime, parent_logical: str, vals: dict[str, Any]) -> None:
+        async with self._lock(parent_logical):
+            state = self._bench.store.get(parent_logical)
+            if state is None or not state.pending_repair_id:
+                return
+            rep_id = state.pending_repair_id
+            spec = parse_repair_spec(str(vals.get("repairJson") or ""))
+            self._submit_assign(
+                runtime,
+                slice_id=rep_id,
+                task_id=state.task_id,
+                project_id=state.project_id,
+                parent_id=parent_logical,
+                depth=self.config.max_depth,  # Force leaf execution on repair slices.
+                round_num=0,
+                base_commit=state.combined_commit,
+                goal=spec.goal or f"Surgical repair for {parent_logical}: {spec.fix}",
+                target_files=json.dumps(spec.target_files),
+                check_cmd=spec.check_cmd or state.check_cmd,
+                contract=state.contract,
+                prior_context=spec.fix,
+            )
+
+    async def _on_child_completed(
+        self,
+        runtime: Runtime,
+        parent_logical: str,
+        child_logical: str,
+        sent: set[str],
+        vals: dict[str, Any],
+    ) -> None:
+        async with self._lock(parent_logical):
+            state = self._bench.store.get(parent_logical)
+            if state is None:
+                return
+
+            outcome = vals.get("outcome", "failed")
+            commit = str(vals.get("commit") or "")
+            check = str(vals.get("check") or vals.get("combinedCheck") or "none")
+            summary = str(vals.get("implSummary") or vals.get("sealSummary") or "")
+            error = str(vals.get("failReason") or vals.get("decomposeError") or vals.get("unavailableReason") or "")
+
+            # Case A: surgical repair leaf completed -> fuse and open next reduce round.
+            if state.pending_repair_id and child_logical == state.pending_repair_id:
+                merge_err: str | None = None
+                if outcome == "sealed" and commit:
+                    new_head, merge_err = await asyncio.to_thread(
+                        self._bench.fuse_child_commit, parent_logical, commit, child_logical
+                    )
+                    state.combined_commit = new_head
+                    if merge_err:
+                        state.merge_errors.append(merge_err)
+                state.repair_history.append(
+                    {
+                        "repairId": child_logical,
+                        "outcome": outcome,
+                        "commit": commit,
+                        "check": check,
+                        "summary": summary,
+                        "error": merge_err or error,
+                    }
+                )
+                state.pending_repair_id = None
+                # Re-run parent check after repair fusion.
+                parent_ws = self._bench.directory.get(slice_workspace_id(parent_logical))
+                if parent_ws is not None and not parent_ws.ended:
+                    if merge_err:
+                        state.combined_check = "failed"
+                    else:
+                        state.combined_check = await self._bench._run_check(
+                            parent_ws, state.combined_commit, state.check_cmd or None
+                        )
+                state.active_round += 1
+                state.status = "reducing"
+                self._bench.store.put(state)
+                self._submit_assign(
+                    runtime,
+                    slice_id=reduce_slice_id(parent_logical, state.active_round),
+                    task_id=state.task_id,
+                    project_id=state.project_id,
+                    parent_id=state.parent_id,
+                    depth=state.depth,
+                    round_num=state.active_round,
+                    base_commit=state.base_commit,
+                    goal=state.goal,
+                    target_files=state.target_files,
+                    check_cmd=state.check_cmd,
+                    contract=state.contract,
+                    prior_context=json.dumps(state.repair_history[-1]),
+                )
+                return
+
+            # Case B: regular DAG child completed -> record result, fuse commit, advance DAG.
+            target = next((c for c in state.children if c.full_slice_id == child_logical), None)
+            if target is None:
+                return
+            target.status = "sealed" if outcome == "sealed" else "failed"
+            target.commit = commit
+            target.check = check
+            target.summary = summary
+            target.error = error
+            if target.status == "sealed" and commit and child_logical not in state.merged_children:
+                new_head, merge_err = await asyncio.to_thread(
+                    self._bench.fuse_child_commit, parent_logical, commit, child_logical
+                )
+                state.combined_commit = new_head
+                state.merged_children.append(child_logical)
+                if merge_err:
+                    state.merge_errors.append(merge_err)
+            self._bench.store.put(state)
+
+        await self._advance_tree(runtime, parent_logical)
+
+    async def _advance_tree(self, runtime: Runtime, parent_logical: str) -> None:
+        async with self._lock(parent_logical):
+            state = self._bench.store.get(parent_logical)
+            if state is None or state.status not in ("decomposed",):
+                return
+
+            by_local = {c.local_id: c for c in state.children}
+            # Mark any pending child whose dependency failed as failed (cannot run).
+            changed = True
+            while changed:
+                changed = False
+                for c in state.children:
+                    if c.status == "pending" and any(by_local[d].status == "failed" for d in c.depends_on):
+                        c.status = "failed"
+                        c.error = "blocked by failed dependency"
+                        changed = True
+
+            # Dispatch every pending child whose dependencies are all sealed.
+            for c in state.children:
+                if c.status == "pending" and all(by_local[d].status == "sealed" for d in c.depends_on):
+                    c.status = "dispatched"
+                    self._bench.store.put(state)
+                    self._submit_assign(
+                        runtime,
+                        slice_id=c.full_slice_id,
+                        task_id=state.task_id,
+                        project_id=state.project_id,
+                        parent_id=parent_logical,
+                        depth=state.depth + 1,
+                        round_num=0,
+                        base_commit=state.combined_commit,
+                        goal=c.goal,
+                        target_files=json.dumps(c.target_files),
+                        check_cmd=c.check_cmd,
+                        contract=c.contract or state.contract,
+                        prior_context="",
+                    )
+
+            # Check if every child has reached a terminal state (sealed or failed).
+            if all(c.status in ("sealed", "failed") for c in state.children):
+                parent_ws = self._bench.directory.get(slice_workspace_id(parent_logical))
+                if state.merge_errors or any(c.status == "failed" for c in state.children):
+                    state.combined_check = "failed"
+                elif parent_ws is not None and not parent_ws.ended:
+                    check_cmd = state.check_cmd or (
+                        self._bench.info.repositories[state.project_id].check
+                        if (state.depth == 0 and state.project_id in self._bench.info.repositories)
+                        else None
+                    )
+                    state.combined_check = await self._bench._run_check(parent_ws, state.combined_commit, check_cmd)
+                state.active_round = 1
+                state.status = "reducing"
+                self._bench.store.put(state)
+                self._submit_assign(
+                    runtime,
+                    slice_id=reduce_slice_id(parent_logical, 1),
+                    task_id=state.task_id,
+                    project_id=state.project_id,
+                    parent_id=state.parent_id,
+                    depth=state.depth,
+                    round_num=1,
+                    base_commit=state.base_commit,
+                    goal=state.goal,
+                    target_files=state.target_files,
+                    check_cmd=state.check_cmd,
+                    contract=state.contract,
+                    prior_context="",
+                )
+
+    def _submit_assign(
+        self,
+        runtime: Runtime,
+        *,
+        slice_id: str,
+        task_id: str,
+        project_id: str,
+        parent_id: str,
+        depth: int,
+        round_num: int,
+        base_commit: str,
+        goal: str,
+        target_files: str,
+        check_cmd: str,
+        contract: str,
+        prior_context: str,
+    ) -> bool:
+        lead = runtime.acting(self.config.lead)
+        if lead.record({"sliceId": slice_id}) is not None:
+            return False
+        opening = lead.opening()
+        if opening is None:
+            return False
+        [tpl] = [t for t in opening["templates"] if t["message"] == "AssignSlice"]
+        tx = Engine.fill(
+            tpl,
+            {
+                "sliceId": slice_id,
+                "taskId": task_id,
+                "projectId": project_id,
+                "parentId": parent_id,
+                "depth": depth,
+                "round": round_num,
+                "baseCommit": base_commit,
+                "goal": goal,
+                "targetFiles": target_files,
+                "checkCmd": check_cmd,
+                "contract": contract,
+                "priorContext": prior_context,
+            },
+        )
+        submitted = lead.submit(tx, by="slice-coordinator")
+        log.info("opened slice %s (depth=%d round=%d): %s", slice_id, depth, round_num, submitted["outcome"]["outcome"])
+        return submitted["outcome"]["outcome"] == "accepted"
+
+
+# -- LID depth & repair capability for Slice agents -----------------------------------
+
+
+def _slice_turn_values(turn: dict[str, Any]) -> dict[str, Any]:
+    record = turn.get("record") or {}
+    return {k: v for cell in (record.get("cells") or []) for k, v in (cell.get("values") or {}).items()}
+
+
+class SliceDepthCapability(AbstractCapability[Any]):
+    """Guide ``Slice/worker`` and ``Slice/reducer`` on recursion depth and repair bounds."""
+
+    def __init__(self, info: SliceInfo) -> None:
+        self.info = info
+
+    async def before_model_request(
+        self,
+        ctx: RunContext[Any],
+        request_context: ModelRequestContext,
+    ) -> ModelRequestContext:
+        if ctx.usage.requests != 0 or not request_context.messages:
+            return request_context
+        deps = getattr(ctx, "deps", None)
+        turn = getattr(deps, "turn", None)
+        if not isinstance(turn, dict):
+            return request_context
+        vals = _slice_turn_values(turn)
+        depth = vals.get("depth")
+        round_num = vals.get("round")
+        if not isinstance(depth, int) or not isinstance(round_num, int):
+            return request_context
+
+        templates = {t.get("message") for t in (turn.get("templates") or ()) if isinstance(t, dict)}
+        is_decide = request_context.model_request_parameters.output_object is not None
+        notice: str | None = None
+
+        if "Decompose" in templates:
+            if depth >= self.info.max_depth:
+                notice = (
+                    f"[LEAF SLICE (depth {depth} of {self.info.max_depth}): max recursion depth reached. "
+                    "Implement and verify this slice directly and choose `Implemented` — do NOT choose `Decompose`.]"
+                )
+            elif depth == 0 and self.info.force_root_decompose:
+                notice = (
+                    f"[ROOT DECOMPOSER (depth 0 of {self.info.max_depth}): inspect the repo read-only, pin exact "
+                    "interface contracts, and choose `Decompose` with a clean DAG of leaf slices — do NOT edit files directly.]"
+                )
+            elif not is_decide:
+                notice = (
+                    f"[RECURSIVE SLICE (depth {depth} of {self.info.max_depth}): if this slice fits cleanly in <=10 steps, "
+                    "implement and verify it directly (`Implemented`). If it spans multiple files or concerns, choose "
+                    "`Decompose` with a small DAG of child slices (`id`, `goal`, `targetFiles`, `checkCmd`, `contract`, `dependsOn`).]"
+                )
+        elif "SealSlice" in templates:
+            if round_num > self.info.max_repairs:
+                notice = (
+                    f"[FINAL REDUCE ROUND ({round_num} of {self.info.max_repairs} repairs): no repair rounds remain. "
+                    "Choose `SealSlice` if acceptable or `FailSlice` if blocked — `RepairSlice` will fail.]"
+                )
+            elif not is_decide:
+                left = max(0, self.info.max_repairs - round_num + 1)
+                notice = (
+                    f"[REDUCE / LOCAL REVIEW (depth {depth}, round {round_num}, {left} repair round(s) available): "
+                    "review the child summaries, combined commit diff, and check result. Choose `SealSlice` to fuse upward, "
+                    "`RepairSlice` for a surgical fix leaf, or `FailSlice` if infeasible.]"
+                )
+
+        if not notice:
+            return request_context
+        messages = list(request_context.messages)
+        last = messages[-1]
+        if isinstance(last, ModelRequest):
+            messages[-1] = replace(last, parts=[*last.parts, UserPromptPart(content=notice)])
+        else:
+            messages.append(ModelRequest(parts=[UserPromptPart(content=notice)]))
+        return replace(request_context, messages=messages)
+
+
+# -- Offline deterministic fallback actors (for tinderbox.yml & tests) ----------------
+
+
+def slice_worker(turn: Turn) -> Any:
+    """Offline fallback for ``Slice/worker``: immediately emits ``Implemented``."""
+    tpl = next((t for t in turn["templates"] if t["message"] == "Implemented"), None)
+    if tpl is None:
+        return None
+    return Engine.fill(tpl, {"implSummary": f"Implemented slice {tpl['keys']['sliceId']}: {tpl['in']['goal']}"})
+
+
+def slice_reducer(turn: Turn) -> Any:
+    """Offline fallback for ``Slice/reducer``: seals when check != failed, else fails."""
+    by = {t["message"]: t for t in turn["templates"]}
+    if "SealSlice" not in by:
+        return None
+    if by["SealSlice"]["in"].get("combinedCheck") == "failed" and "FailSlice" in by:
+        return Engine.fill(by["FailSlice"], {"failReason": "combined check failed"})
+    return Engine.fill(by["SealSlice"], {"sealSummary": f"Sealed slice {by['SealSlice']['keys']['sliceId']}"})

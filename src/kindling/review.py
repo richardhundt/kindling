@@ -37,8 +37,9 @@ from firebox import Context as PluginContext
 from tinderbox.mcp import McpConfig, McpTools
 from tinderbox.runtime import Toolsets
 
+from kindling.slice import base_slice_id
 from kindling.workshop import COMMIT, Checked, WorkshopInfo
-from kindling.workspace import Directory, Git, Workspace, WorkspaceError, batch_workspace_id, parse_pass_id
+from kindling.workspace import Directory, Git, Workspace, WorkspaceError, batch_workspace_id, parse_pass_id, slice_workspace_id
 
 VARIABLE = "KINDLING_WORKSPACES"
 DIFF_CAP = 16_000
@@ -142,7 +143,16 @@ class Review:
             if found is None:
                 raise NoWorkspaceYet(f"the integration batch {keys['batchId']} has no workspace yet")
             return found
-        raise NotATurnOfWork(f"this call is not made in a turn of Work or Integrate: its _meta says {turn or 'nothing'}")
+        if protocol == "Slice" and isinstance(keys.get("sliceId"), str):
+            try:
+                key = slice_workspace_id(base_slice_id(keys["sliceId"]))
+                found = self.directory.get(key)
+            except WorkspaceError as error:
+                raise Refused(str(error)) from None
+            if found is None:
+                raise NoWorkspaceYet(f"the slice {keys['sliceId']} has no workspace yet")
+            return found
+        raise NotATurnOfWork(f"this call is not made in a turn of Work, Integrate, or Slice: its _meta says {turn or 'nothing'}")
 
     def commit(self, workspace: Workspace, given: str) -> str:
         """Validate that *given* is a hex SHA on *workspace*'s branch and

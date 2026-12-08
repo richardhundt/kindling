@@ -65,6 +65,18 @@
       url: http://localhost:8000/v1
       name: your-chat-model
 
+- id: slice-worker-agent
+  config:
+    model:
+      url: http://localhost:8000/v1
+      name: your-chat-model
+
+- id: slice-reducer-agent
+  config:
+    model:
+      url: http://localhost:8000/v1
+      name: your-chat-model
+
 # Optional dedicated model for `kindling eval evolve` (defaults to worker-agent if omitted;
 # e.g. point at a larger cluster model for deeper Ring 1-2 harness proposals).
 # - id: proposer-agent

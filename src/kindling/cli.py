@@ -792,21 +792,110 @@ def eval_run(
     patch: Annotated[Path | None, typer.Option("--patch", help="Optional harness patch overlay YAML.")] = None,
     with_reviewer: Annotated[bool, typer.Option("--with-reviewer", help="Run the frozen reviewer-agent alongside worker-agent.")] = False,
     passes: Annotated[int, typer.Option("--passes", help="Max passes per task.")] = 1,
+    slice_depth: Annotated[int | None, typer.Option("--slice-depth", help="Run via recursive Slice protocol with this max_depth (0=leaf, 1=DAG, 2+=recursive).")] = None,
+    force_root_decompose: Annotated[bool, typer.Option("--force-root-decompose", help="When using --slice-depth >= 1, require root (depth 0) to decompose into a DAG.")] = False,
+    max_slices: Annotated[int, typer.Option("--max-slices", help="Max total slices per task when using --slice-depth.")] = 12,
+    max_repairs: Annotated[int, typer.Option("--max-repairs", help="Max repair rounds per slice node when using --slice-depth.")] = 2,
+    no_thinking: Annotated[bool, typer.Option("--no-thinking", help="Disable reasoning/thinking tokens via chat_template_kwargs.enable_thinking=false.")] = False,
+    request_limit: Annotated[int | None, typer.Option("--request-limit", help="Override worker / slice-worker request_limit for quick experiments.")] = None,
     timeout: Annotated[float, typer.Option("--timeout", help="Per-pass timeout in seconds (resets when a follow-up pass opens).")] = 1800.0,
     stream: Annotated[bool, typer.Option("--stream", help="Stream live AG-UI step and tool events to stdout.")] = False,
     out: Annotated[Path | None, typer.Option("--out", help="Output archive directory (defaults to next evals/iter-NNN).")] = None,
 ) -> None:
     """Run Tier 1 isolated offline evaluation and export a Meta-Harness archive."""
     import asyncio
-    from kindling.eval import format_eval_result, load_corpus, next_iteration_dir, run_eval_with_actor
+    from firebox.config import load as load_firebox_config
+    from kindling.eval import format_eval_result, load_corpus, next_iteration_dir, run_eval_with_actor, run_eval_with_slice
+
+    def _apply_overrides(entry: Any | None, *, override_limit: bool = False) -> Any | None:
+        if entry is None:
+            return None
+        cfg = dict(entry.config)
+        if no_thinking:
+            settings = dict(cfg.get("settings") or {})
+            extra_body = dict(settings.get("extra_body") or {})
+            ctk = dict(extra_body.get("chat_template_kwargs") or {})
+            ctk["enable_thinking"] = False
+            extra_body["chat_template_kwargs"] = ctk
+            settings["extra_body"] = extra_body
+            cfg["settings"] = settings
+        if override_limit and request_limit is not None:
+            limits = dict(cfg.get("limits") or {})
+            limits["request_limit"] = request_limit
+            cfg["limits"] = limits
+        return entry.model_copy(update={"config": cfg})
 
     root = corpus.resolve().parent.parent
     selected = load_corpus(corpus, split=split, task_ids=task)  # type: ignore[arg-type]
+    out_dir = out or next_iteration_dir(corpus.resolve().parent)
+    patch_text = patch.read_text(encoding="utf-8") if patch is not None and patch.is_file() else None
+
+    if slice_depth is not None:
+        deploy_root = deployment.resolve().parent
+        patch_files = [patch] if patch is not None else []
+        entries = load_firebox_config(deployment, *patch_files)
+        by_id = {entry.id: entry for entry in entries}
+        for req_id in ("slice-worker-agent", "slice-reducer-agent"):
+            if req_id not in by_id:
+                typer.echo(f"error: no '{req_id}' entry in {deployment}", err=True)
+                raise typer.Exit(code=1)
+
+        def _abs(entry: Any, key: str) -> Any:
+            cfg = dict(entry.config)
+            val = cfg.get(key)
+            if isinstance(val, str) and not Path(val).is_absolute():
+                cfg[key] = str((deploy_root / val).resolve())
+            return entry.model_copy(update={"config": cfg})
+
+        sw = _apply_overrides(_abs(by_id["slice-worker-agent"], "prompts"), override_limit=True)
+        sr = _apply_overrides(_abs(by_id["slice-reducer-agent"], "prompts"), override_limit=False)
+        extra_slice: list[Any] = []
+        if "skills" in by_id:
+            se = _abs(by_id["skills"], "directory")
+            scfg = dict(se.config)
+            scfg["roles"] = [r for r in scfg.get("roles", []) if str(r).startswith("Slice/")]
+            if scfg["roles"]:
+                extra_slice.append(se.model_copy(update={"config": scfg}))
+        workshop_overrides: dict[str, Any] = {}
+        if "workshop" in by_id:
+            wcfg = by_id["workshop"].config
+            for key in ("docker", "image", "memory", "processes", "processors", "limit"):
+                if key in wcfg and wcfg[key] is not None:
+                    workshop_overrides[key] = wcfg[key]
+        result = asyncio.run(
+            run_eval_with_slice(
+                selected,
+                root=root,
+                out_dir=out_dir,
+                split=split,
+                slice_worker_entry=sw,
+                slice_reducer_entry=sr,
+                extra_entries=extra_slice,
+                workshop_overrides=workshop_overrides,
+                max_depth=slice_depth,
+                max_slices=max_slices,
+                max_repairs=max_repairs,
+                force_root_decompose=force_root_decompose,
+                timeout_per_slice=timeout,
+                stream=stream,
+                harness_patch_text=patch_text,
+                manifest_extra={
+                    "deployment": str(deployment),
+                    "patch": str(patch) if patch else None,
+                    "no_thinking": no_thinking,
+                    "request_limit": request_limit,
+                },
+            )
+        )
+        typer.echo(format_eval_result(result))
+        return
+
     worker_entry, specifier_entry, reviewer_entry, _, extra, workshop_overrides = _load_eval_entries(
         deployment, patch, with_reviewer=with_reviewer
     )
-    out_dir = out or next_iteration_dir(corpus.resolve().parent)
-    patch_text = patch.read_text(encoding="utf-8") if patch is not None and patch.is_file() else None
+    worker_entry = _apply_overrides(worker_entry, override_limit=True)
+    specifier_entry = _apply_overrides(specifier_entry, override_limit=False)
+    reviewer_entry = _apply_overrides(reviewer_entry, override_limit=False)
 
     result = asyncio.run(
         run_eval_with_actor(
@@ -823,7 +912,13 @@ def eval_run(
             timeout_per_task=timeout,
             stream=stream,
             harness_patch_text=patch_text,
-            manifest_extra={"deployment": str(deployment), "patch": str(patch) if patch else None, "with_reviewer": with_reviewer},
+            manifest_extra={
+                "deployment": str(deployment),
+                "patch": str(patch) if patch else None,
+                "with_reviewer": with_reviewer,
+                "no_thinking": no_thinking,
+                "request_limit": request_limit,
+            },
         )
     )
     typer.echo(format_eval_result(result))

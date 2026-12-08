@@ -1,0 +1,483 @@
+"""Unit and real-git end-to-end tests for the recursive ``Slice`` protocol."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+import yaml
+from charter.engine import Engine
+from firebox import Entry, Kernel, plugins
+from pydantic_ai.messages import ModelRequest, UserPromptPart
+from pydantic_ai.models import ModelRequestContext, ModelRequestParameters
+from pydantic_ai.usage import RunUsage
+from tinderbox.knowledge import Ontology
+from tinderbox.log import SqliteLog
+from tinderbox.runtime import Runtime
+from tinderbox.service import KnowledgeService
+
+from kindling.slice import (
+    DagValidationError,
+    SliceDepthCapability,
+    SliceInfo,
+    parse_and_validate_dag,
+    root_slice_id,
+)
+from kindling.workspace import Directory, Git, slice_workspace_id
+
+APP = Path(__file__).resolve().parent.parent
+
+
+# -- Unit tests: DAG validation & depth capability -----------------------------------
+
+
+def test_parse_and_validate_dag_checks_cycles_bounds_and_ids() -> None:
+    good = json.dumps(
+        [
+            {"id": "core", "goal": "Write core", "targetFiles": ["a.py"]},
+            {"id": "tests", "goal": "Write tests", "targetFiles": ["t.py"], "dependsOn": ["core"]},
+        ]
+    )
+    specs = parse_and_validate_dag(good, depth=0, max_depth=2, existing_slices=1, max_slices=8)
+    assert [s.id for s in specs] == ["core", "tests"]
+    assert specs[1].depends_on == ["core"]
+
+    # Wrapped {"slices": [...]} form also accepted.
+    wrapped = json.dumps({"slices": [{"id": "only", "goal": "One step"}]})
+    assert len(parse_and_validate_dag(wrapped, depth=0, max_depth=1, existing_slices=1, max_slices=4)) == 1
+
+    # Depth exceeded.
+    with pytest.raises(DagValidationError, match="max_depth"):
+        parse_and_validate_dag(good, depth=2, max_depth=2, existing_slices=1, max_slices=8)
+
+    # Slice budget exceeded.
+    with pytest.raises(DagValidationError, match="max_slices"):
+        parse_and_validate_dag(good, depth=0, max_depth=2, existing_slices=7, max_slices=8)
+
+    # Cycle rejected.
+    cyclic = json.dumps(
+        [
+            {"id": "a", "goal": "A", "dependsOn": ["b"]},
+            {"id": "b", "goal": "B", "dependsOn": ["a"]},
+        ]
+    )
+    with pytest.raises(DagValidationError, match="cycle"):
+        parse_and_validate_dag(cyclic, depth=0, max_depth=2, existing_slices=1, max_slices=8)
+
+    # Unknown dependency rejected.
+    unknown_dep = json.dumps([{"id": "a", "goal": "A", "dependsOn": ["ghost"]}])
+    with pytest.raises(DagValidationError, match="unknown sibling"):
+        parse_and_validate_dag(unknown_dep, depth=0, max_depth=2, existing_slices=1, max_slices=8)
+
+    # Reserved child ID rejected.
+    reserved = json.dumps([{"id": "r1", "goal": "Reserved"}])
+    with pytest.raises(DagValidationError, match="invalid child slice id"):
+        parse_and_validate_dag(reserved, depth=0, max_depth=2, existing_slices=1, max_slices=8)
+
+
+@pytest.mark.asyncio
+async def test_slice_depth_capability_guides_worker_and_reducer() -> None:
+    def _req(structured: bool = False) -> ModelRequestContext:
+        return ModelRequestContext(
+            model=SimpleNamespace(),  # type: ignore[arg-type]
+            messages=[ModelRequest(parts=[UserPromptPart(content="Work now")])],
+            model_settings=None,
+            model_request_parameters=ModelRequestParameters(
+                function_tools=[],
+                output_object=SimpleNamespace() if structured else None,
+            ),
+        )
+
+    def _texts(req: ModelRequestContext) -> list[str]:
+        return [
+            p.content
+            for m in req.messages
+            if isinstance(m, ModelRequest)
+            for p in m.parts
+            if isinstance(p, UserPromptPart) and isinstance(p.content, str)
+        ]
+
+    def _ctx(depth: int, round_num: int, templates: list[str]) -> Any:
+        turn = {
+            "record": {"cells": [{"values": {"depth": depth, "round": round_num}}]},
+            "templates": [{"message": m} for m in templates],
+        }
+        return SimpleNamespace(usage=RunUsage(requests=0), deps=SimpleNamespace(turn=turn))
+
+    # Up-front DAG mode (max_depth=1, force_root_decompose=True).
+    upfront = SliceDepthCapability(SliceInfo(max_depth=1, max_slices=8, max_repairs=2, force_root_decompose=True))
+    root_work = await upfront.before_model_request(_ctx(0, 0, ["Implemented", "Decompose"]), _req())
+    assert any("ROOT DECOMPOSER" in t for t in _texts(root_work))
+    leaf_decide = await upfront.before_model_request(_ctx(1, 0, ["Implemented", "Decompose"]), _req(structured=True))
+    assert any("LEAF SLICE" in t and "do NOT choose `Decompose`" in t for t in _texts(leaf_decide))
+
+    # Dynamic recursive mode (max_depth=2, force_root_decompose=False).
+    dyn = SliceDepthCapability(SliceInfo(max_depth=2, max_slices=12, max_repairs=1, force_root_decompose=False))
+    mid_work = await dyn.before_model_request(_ctx(1, 0, ["Implemented", "Decompose"]), _req())
+    assert any("RECURSIVE SLICE (depth 1 of 2)" in t for t in _texts(mid_work))
+    # Reducer past max_repairs gets final-round directive.
+    red_final = await dyn.before_model_request(_ctx(0, 2, ["SealSlice", "RepairSlice", "FailSlice"]), _req(structured=True))
+    assert any("FINAL REDUCE ROUND" in t for t in _texts(red_final))
+
+
+# -- End-to-end real-git integration helpers -----------------------------------------
+
+
+def _init_repo(path: Path) -> str:
+    path.mkdir(parents=True, exist_ok=True)
+    git = Git(path)
+    git.run("init", "-b", "main")
+    git.run("config", "user.email", "test@kindling.local")
+    git.run("config", "user.name", "Kindling Test")
+    (path / "README.md").write_text("root\n", encoding="utf-8")
+    git.run("add", "README.md")
+    git.run("commit", "-m", "initial")
+    return git.head()
+
+
+async def _setup_slice_kb(kb_dir: Path) -> None:
+    ontology = Ontology.model_validate(yaml.safe_load((APP / "ontology.yml").read_text(encoding="utf-8")))
+    work_proto = json.loads((APP / "protocols" / "work.protocol.json").read_text(encoding="utf-8"))
+    slice_proto = json.loads((APP / "protocols" / "slice.protocol.json").read_text(encoding="utf-8"))
+    with KnowledgeService.create(kb_dir, ontology) as service:
+        await service.administration.load(work_proto)
+        await service.administration.load(slice_proto)
+
+
+async def _wait_log(log_path: Path, predicate, *, timeout: float = 15.0) -> list[dict[str, Any]]:
+    async with asyncio.timeout(timeout):
+        while True:
+            with SqliteLog.open(log_path) as store:
+                entries = [kept.value for kept in store.read(0, 10000)]
+            if predicate(entries):
+                return entries
+            await asyncio.sleep(0.05)
+
+
+def _sent_matching(rows: list[dict[str, Any]], *, slice_id: str | None = None, messages: set[str] | None = None) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = []
+    for r in rows:
+        if r.get("form") != "host.entry/1" or r.get("kind") != "sent":
+            continue
+        m = r["message"]
+        if slice_id is not None and (m.get("keys") or {}).get("sliceId") != slice_id:
+            continue
+        if messages is not None and m.get("message") not in messages:
+            continue
+        found.append(m)
+    return found
+
+
+def _build_kernel(
+    tmp_path: Path,
+    repo: Path,
+    *,
+    max_depth: int,
+    max_slices: int = 12,
+    max_repairs: int = 2,
+    force_root_decompose: bool = False,
+) -> Kernel:
+    work_proto = str((APP / "protocols" / "work.protocol.json").resolve())
+    slice_proto = str((APP / "protocols" / "slice.protocol.json").resolve())
+    entries = [
+        Entry(id="log", name="sqlite-log", config={"file": "data/work.log"}),
+        Entry(id="state", name="sqlite-state", config={"file": "data/work.state"}),
+        Entry(id="knowledge", name="knowledge-server", config={"directory": "data/kb"}),
+        Entry(id="runtime", name="runtime", config={"protocols": [work_proto, slice_proto]}),
+        Entry(id="rest", name="rest", config={"title": "Slice Test"}),
+        Entry(
+            id="workshop",
+            name="kindling.workshop:Workshop",
+            config={
+                "role": "Work/workshop",
+                "directory": "data/workspaces",
+                "repositories": {"demo": {"path": str(repo), "branch": "main"}},
+                "passes": 1,
+                "containers": 2,
+            },
+        ),
+        Entry(
+            id="slice-coordinator",
+            name="kindling.slice:SliceCoordinator",
+            config={
+                "role": "Slice/coordinator",
+                "max_depth": max_depth,
+                "max_slices": max_slices,
+                "max_repairs": max_repairs,
+                "force_root_decompose": force_root_decompose,
+                "merge_root_to_target": True,
+            },
+        ),
+    ]
+    return Kernel(plugins(entries), root=tmp_path)
+
+
+def _assign_root(runtime: Runtime, task_id: str, base_commit: str, goal: str) -> None:
+    lead = runtime.acting("Slice/lead")
+    opening = lead.opening()
+    assert opening is not None
+    [tpl] = [t for t in opening["templates"] if t["message"] == "AssignSlice"]
+    tx = Engine.fill(
+        tpl,
+        {
+            "sliceId": root_slice_id(task_id),
+            "taskId": task_id,
+            "projectId": "demo",
+            "parentId": "",
+            "depth": 0,
+            "round": 0,
+            "baseCommit": base_commit,
+            "goal": goal,
+            "targetFiles": "[]",
+            "checkCmd": "",
+            "contract": "",
+            "priorContext": "",
+        },
+    )
+    assert lead.submit(tx, by="tester")["outcome"]["outcome"] == "accepted"
+
+
+# -- End-to-end scenarios ------------------------------------------------------------
+
+
+async def test_slice_upfront_dag_parallel_siblings_and_dependent_fusion(tmp_path: Path) -> None:
+    """max_depth=1 up-front DAG: root decomposes into parallel siblings [a, b]
+    plus dependent [c] (dependsOn=[a, b]). Verifies c sees both a.txt and b.txt
+    on disk, all three fuse cleanly, and reducer seals onto main."""
+    repo = tmp_path / "repo"
+    base = _init_repo(repo)
+    data = tmp_path / "data"
+    data.mkdir()
+    await _setup_slice_kb(data / "kb")
+    workspaces = data / "workspaces"
+    seen_in_c: list[bool] = []
+
+    def worker(turn: Any) -> Any:
+        by = {t["message"]: t for t in turn["templates"]}
+        sid: str = by["Implemented"]["keys"]["sliceId"]
+        tree = Path(Directory(workspaces).open(slice_workspace_id(sid)).tree)
+        if sid == "T-DAG.s0":
+            dag = [
+                {"id": "a", "goal": "Write a.txt", "targetFiles": ["a.txt"]},
+                {"id": "b", "goal": "Write b.txt", "targetFiles": ["b.txt"]},
+                {"id": "c", "goal": "Write c.txt using a and b", "targetFiles": ["c.txt"], "dependsOn": ["a", "b"]},
+            ]
+            return Engine.fill(by["Decompose"], {"dagJson": json.dumps(dag)})
+        if sid.endswith(".a"):
+            (tree / "a.txt").write_text("from-a\n", encoding="utf-8")
+            return Engine.fill(by["Implemented"], {"implSummary": "wrote a.txt"})
+        if sid.endswith(".b"):
+            (tree / "b.txt").write_text("from-b\n", encoding="utf-8")
+            return Engine.fill(by["Implemented"], {"implSummary": "wrote b.txt"})
+        if sid.endswith(".c"):
+            seen_in_c.append((tree / "a.txt").exists() and (tree / "b.txt").exists())
+            combined = (tree / "a.txt").read_text(encoding="utf-8").strip() + "+" + (tree / "b.txt").read_text(encoding="utf-8").strip()
+            (tree / "c.txt").write_text(combined + "\n", encoding="utf-8")
+            return Engine.fill(by["Implemented"], {"implSummary": "wrote c.txt combining a and b"})
+        raise AssertionError(f"unexpected slice {sid}")
+
+    def reducer(turn: Any) -> Any:
+        by = {t["message"]: t for t in turn["templates"]}
+        return Engine.fill(by["SealSlice"], {"sealSummary": "All 3 DAG slices verified and sealed."})
+
+    kernel = _build_kernel(tmp_path, repo, max_depth=1, force_root_decompose=True)
+    await kernel.start(strict=True)
+    try:
+        runtime = kernel.get(Runtime)
+        with runtime.assign("Slice/worker", worker), runtime.assign("Slice/reducer", reducer):
+            _assign_root(runtime, "T-DAG", base, "Build a, b, then c")
+            await _wait_log(
+                data / "work.log",
+                lambda rows: bool(_sent_matching(rows, slice_id="T-DAG.s0.r1", messages={"SliceSealed"})),
+            )
+    finally:
+        await kernel.stop()
+
+    assert seen_in_c == [True]
+    assert (repo / "a.txt").read_text(encoding="utf-8") == "from-a\n"
+    assert (repo / "b.txt").read_text(encoding="utf-8") == "from-b\n"
+    assert (repo / "c.txt").read_text(encoding="utf-8") == "from-a+from-b\n"
+
+
+async def test_slice_dynamic_recursive_depth_2_fanout_and_reduce(tmp_path: Path) -> None:
+    """max_depth=2 dynamic recursion: root fans out [sub, doc] (doc dependsOn sub),
+    and child `sub` (depth 1) recursively fans out [p1, p2] (depth 2 leaves),
+    reduces locally, and returns its fused sub-tree upward before `doc` runs."""
+    repo = tmp_path / "repo"
+    base = _init_repo(repo)
+    data = tmp_path / "data"
+    data.mkdir()
+    await _setup_slice_kb(data / "kb")
+    workspaces = data / "workspaces"
+    reduced_ids: list[str] = []
+
+    def worker(turn: Any) -> Any:
+        by = {t["message"]: t for t in turn["templates"]}
+        sid: str = by["Implemented"]["keys"]["sliceId"]
+        tree = Path(Directory(workspaces).open(slice_workspace_id(sid)).tree)
+        if sid == "T-REC.s0":
+            return Engine.fill(
+                by["Decompose"],
+                {
+                    "dagJson": json.dumps(
+                        [
+                            {"id": "sub", "goal": "Complex subsystem", "targetFiles": ["p1.txt", "p2.txt"]},
+                            {"id": "doc", "goal": "Document subsystem", "targetFiles": ["doc.txt"], "dependsOn": ["sub"]},
+                        ]
+                    )
+                },
+            )
+        if sid == "T-REC.s0.sub":
+            return Engine.fill(
+                by["Decompose"],
+                {
+                    "dagJson": json.dumps(
+                        [
+                            {"id": "p1", "goal": "Write p1", "targetFiles": ["p1.txt"]},
+                            {"id": "p2", "goal": "Write p2", "targetFiles": ["p2.txt"]},
+                        ]
+                    )
+                },
+            )
+        if sid == "T-REC.s0.sub.p1":
+            (tree / "p1.txt").write_text("part-1\n", encoding="utf-8")
+            return Engine.fill(by["Implemented"], {"implSummary": "wrote p1"})
+        if sid == "T-REC.s0.sub.p2":
+            (tree / "p2.txt").write_text("part-2\n", encoding="utf-8")
+            return Engine.fill(by["Implemented"], {"implSummary": "wrote p2"})
+        if sid == "T-REC.s0.doc":
+            assert (tree / "p1.txt").exists() and (tree / "p2.txt").exists()
+            (tree / "doc.txt").write_text("docs-for-p1-and-p2\n", encoding="utf-8")
+            return Engine.fill(by["Implemented"], {"implSummary": "wrote doc"})
+        raise AssertionError(f"unexpected slice {sid}")
+
+    def reducer(turn: Any) -> Any:
+        by = {t["message"]: t for t in turn["templates"]}
+        sid = by["SealSlice"]["keys"]["sliceId"]
+        reduced_ids.append(sid)
+        return Engine.fill(by["SealSlice"], {"sealSummary": f"Locally reduced and sealed {sid}"})
+
+    kernel = _build_kernel(tmp_path, repo, max_depth=2)
+    await kernel.start(strict=True)
+    try:
+        runtime = kernel.get(Runtime)
+        with runtime.assign("Slice/worker", worker), runtime.assign("Slice/reducer", reducer):
+            _assign_root(runtime, "T-REC", base, "Build recursive subsystem and docs")
+            await _wait_log(
+                data / "work.log",
+                lambda rows: bool(_sent_matching(rows, slice_id="T-REC.s0.r1", messages={"SliceSealed"})),
+            )
+    finally:
+        await kernel.stop()
+
+    assert reduced_ids == ["T-REC.s0.sub.r1", "T-REC.s0.r1"]
+    assert (repo / "p1.txt").read_text(encoding="utf-8") == "part-1\n"
+    assert (repo / "p2.txt").read_text(encoding="utf-8") == "part-2\n"
+    assert (repo / "doc.txt").read_text(encoding="utf-8") == "docs-for-p1-and-p2\n"
+
+
+async def test_slice_reducer_repair_loop_fixes_seam_and_seals_on_round_2(tmp_path: Path) -> None:
+    """Reducer on round 1 catches a broken child artifact, issues RepairSlice,
+    coordinator runs surgical leaf T-REP.s0.fix1 and opens fresh reduce round 2,
+    which verifies the fix and seals onto main."""
+    repo = tmp_path / "repo"
+    base = _init_repo(repo)
+    data = tmp_path / "data"
+    data.mkdir()
+    await _setup_slice_kb(data / "kb")
+    workspaces = data / "workspaces"
+
+    def worker(turn: Any) -> Any:
+        by = {t["message"]: t for t in turn["templates"]}
+        sid: str = by["Implemented"]["keys"]["sliceId"]
+        tree = Path(Directory(workspaces).open(slice_workspace_id(sid)).tree)
+        if sid == "T-REP.s0":
+            return Engine.fill(
+                by["Decompose"],
+                {"dagJson": json.dumps([{"id": "impl", "goal": "Write status.txt", "targetFiles": ["status.txt"]}])},
+            )
+        if sid == "T-REP.s0.impl":
+            (tree / "status.txt").write_text("broken\n", encoding="utf-8")
+            return Engine.fill(by["Implemented"], {"implSummary": "wrote initial status.txt"})
+        if sid == "T-REP.s0.fix1":
+            assert (tree / "status.txt").read_text(encoding="utf-8") == "broken\n"
+            (tree / "status.txt").write_text("fixed\n", encoding="utf-8")
+            return Engine.fill(by["Implemented"], {"implSummary": "repaired status.txt -> fixed"})
+        raise AssertionError(f"unexpected slice {sid}")
+
+    def reducer(turn: Any) -> Any:
+        by = {t["message"]: t for t in turn["templates"]}
+        given = by["SealSlice"]["in"]
+        sid: str = by["SealSlice"]["keys"]["sliceId"]
+        commit: str = given["combinedCommit"]
+        content = Git(repo).out("show", f"{commit}:status.txt").strip()
+        if content != "fixed":
+            return Engine.fill(
+                by["RepairSlice"],
+                {"repairJson": json.dumps({"goal": "Fix status.txt", "fix": "Change broken to fixed", "targetFiles": ["status.txt"]})},
+            )
+        return Engine.fill(by["SealSlice"], {"sealSummary": f"Verified fixed status.txt in {sid}"})
+
+    kernel = _build_kernel(tmp_path, repo, max_depth=1, max_repairs=2)
+    await kernel.start(strict=True)
+    try:
+        runtime = kernel.get(Runtime)
+        with runtime.assign("Slice/worker", worker), runtime.assign("Slice/reducer", reducer):
+            _assign_root(runtime, "T-REP", base, "Ensure status.txt says fixed")
+            rows = await _wait_log(
+                data / "work.log",
+                lambda r: bool(_sent_matching(r, slice_id="T-REP.s0.r2", messages={"SliceSealed"})),
+            )
+    finally:
+        await kernel.stop()
+
+    assert bool(_sent_matching(rows, slice_id="T-REP.s0.r1", messages={"SliceRepaired"}))
+    assert bool(_sent_matching(rows, slice_id="T-REP.s0.fix1", messages={"SliceDone"}))
+    assert (repo / "status.txt").read_text(encoding="utf-8") == "fixed\n"
+
+
+async def test_slice_repair_budget_exhaustion_ends_failed(tmp_path: Path) -> None:
+    """With max_repairs=0, RepairSlice on round 1 immediately emits
+    SliceRepaired(outcome='failed') and cleans up the slice worktree."""
+    repo = tmp_path / "repo"
+    base = _init_repo(repo)
+    data = tmp_path / "data"
+    data.mkdir()
+    await _setup_slice_kb(data / "kb")
+    workspaces = data / "workspaces"
+
+    def worker(turn: Any) -> Any:
+        by = {t["message"]: t for t in turn["templates"]}
+        sid: str = by["Implemented"]["keys"]["sliceId"]
+        tree = Path(Directory(workspaces).open(slice_workspace_id(sid)).tree)
+        if sid == "T-EXH.s0":
+            return Engine.fill(by["Decompose"], {"dagJson": json.dumps([{"id": "only", "goal": "Write x.txt"}])})
+        (tree / "x.txt").write_text("bad\n", encoding="utf-8")
+        return Engine.fill(by["Implemented"], {"implSummary": "wrote x.txt"})
+
+    def reducer(turn: Any) -> Any:
+        by = {t["message"]: t for t in turn["templates"]}
+        return Engine.fill(by["RepairSlice"], {"repairJson": json.dumps({"fix": "still broken"})})
+
+    kernel = _build_kernel(tmp_path, repo, max_depth=1, max_repairs=0)
+    await kernel.start(strict=True)
+    try:
+        runtime = kernel.get(Runtime)
+        with runtime.assign("Slice/worker", worker), runtime.assign("Slice/reducer", reducer):
+            _assign_root(runtime, "T-EXH", base, "Exhaust repair budget")
+            rows = await _wait_log(
+                data / "work.log",
+                lambda r: any(
+                    (m.get("out") or {}).get("outcome") == "failed"
+                    for m in _sent_matching(r, slice_id="T-EXH.s0.r1", messages={"SliceRepaired"})
+                ),
+            )
+    finally:
+        await kernel.stop()
+
+    assert not (workspaces / "trees" / "slice-T-EXH.s0").exists()
+    assert not _sent_matching(rows, slice_id="T-EXH.s0.fix1", messages={"AssignSlice"})

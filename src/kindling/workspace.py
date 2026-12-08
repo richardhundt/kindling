@@ -87,6 +87,13 @@ def batch_workspace_id(batch_id: str) -> str:
     return f"integrate-{batch_id}"
 
 
+def slice_workspace_id(slice_id: str) -> str:
+    """Return the workspace identifier ``slice-<slice_id>`` for a ``Slice`` enactment."""
+    if not slice_id or NAME.fullmatch(slice_id) is None or slice_id.endswith(".lock"):
+        raise BadTaskName(f"the slice id {slice_id!r} cannot name a slice workspace")
+    return f"slice-{slice_id}"
+
+
 def unlocked(path: Path) -> None:
     """Restore owner read/write/execute permissions across *path* (without
     following symlinks) so git can reset or delete files modified inside a
@@ -176,7 +183,7 @@ class Workspace:
     """Absolute path to the git worktree directory."""
     ended: bool = False
     kind: str = "task"
-    """``"task"`` for a ``Work`` workspace or ``"integrate"`` for an ``Integrate`` batch workspace."""
+    """``"task"`` for ``Work``, ``"integrate"`` for ``Integrate``, or ``"slice"`` for ``Slice``."""
 
 
 class Directory:
