@@ -34,12 +34,15 @@ from typing import Any
 
 from firebox import Entry
 from pydantic_ai import Agent
+from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.models import Model
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai.usage import UsageLimits
+
+from kindling.capabilities import TurnBudget
 
 from kindling.eval.diagnostics import DiagnosticReport, analyze_deployment
 from kindling.eval.runner import (
@@ -68,7 +71,7 @@ _FAST_UNIT_TESTS: tuple[str, ...] = (
     "tests/test_capabilities.py",
     "tests/test_actors.py",
     "tests/test_skills.py",
-    "tests/test_eval.py",
+    "tests/test_verifiers.py",
 )
 
 PROPOSER_INSTRUCTIONS = """You are the Meta-Harness proposer for Kindling, an autonomous software factory.
@@ -91,10 +94,12 @@ Process:
    (do not repeat already-rejected ideas).
 2. Inspect raw failure traces with `inspect_trace(iteration, task_id)` to find the highest-leverage
    mechanical or procedural failure mode.
-3. Read the relevant Ring 1–2 file(s) with `read_repo_file(path)` and apply ONE clean, minimal
+3. Read `kindling.yml` first to confirm which role classes, prompts, skills, and capabilities are
+   actually mounted in the active deployment (e.g. `Work/specifier` and `Work/worker`).
+4. Read the relevant Ring 1–2 file(s) with `read_repo_file(path)` and apply ONE clean, minimal
    edit with `edit_repo_file` or `write_repo_file`.
-4. Call `check_candidate()` to verify Ring 0 boundaries and fast unit tests pass.
-5. Finish with a concise summary (no tool call) naming your hypothesis, changed files, and
+5. Call `check_candidate()` to verify Ring 0 boundaries and fast unit tests pass.
+6. Finish with a concise summary (no tool call) naming your hypothesis, changed files, and
    expected impact.
 """
 
@@ -225,9 +230,75 @@ def load_archive(evals_dir: Path) -> list[ArchiveEntry]:
     return entries
 
 
-def best_baseline(entries: Sequence[ArchiveEntry], *, split: str = "train") -> ArchiveEntry | None:
-    """Return the strongest prior entry on ``split`` (highest pass rate, lowest friction, lowest tokens)."""
-    matching = [e for e in entries if e.split == split and e.total > 0]
+def _project_entry(entry: ArchiveEntry, target_ids: set[str]) -> ArchiveEntry:
+    """Project an archive entry onto ``target_ids`` so subset evaluations compare apples-to-apples."""
+    if not target_ids or set(entry.task_outcomes) == target_ids:
+        return entry
+    sub_outcomes = {tid: entry.task_outcomes[tid] for tid in sorted(target_ids) if tid in entry.task_outcomes}
+    if not sub_outcomes:
+        return entry
+    passed = sum(1 for v in sub_outcomes.values() if v == "PASS")
+    total = len(sub_outcomes)
+    # Recompute exact per-task tokens/friction/duration from scores.json + diagnostics.json when present.
+    avg_in, avg_out, avg_dur = entry.avg_tokens_in, entry.avg_tokens_out, entry.avg_duration_s
+    tool_err, edit_err, sandbox, limits = entry.tool_errors, entry.edit_errors, entry.sandbox_denials, entry.limit_hits
+    scores_path = entry.path / "scores.json"
+    if scores_path.is_file():
+        sdata = json.loads(scores_path.read_text(encoding="utf-8"))
+        sub_tasks = [t for t in (sdata.get("tasks") or []) if t.get("task_id") in target_ids]
+        if sub_tasks:
+            avg_in = sum(float(t.get("tokens_in", 0) or 0) for t in sub_tasks) / len(sub_tasks)
+            avg_out = sum(float(t.get("tokens_out", 0) or 0) for t in sub_tasks) / len(sub_tasks)
+    diag_path = entry.path / "diagnostics.json"
+    if diag_path.is_file():
+        ddata = json.loads(diag_path.read_text(encoding="utf-8"))
+        sub_en = [en for en in (ddata.get("enactments") or []) if en.get("task_id") in target_ids]
+        if sub_en:
+            avg_dur = sum(float(en.get("duration_s", 0.0) or 0.0) for en in sub_en) / len(sub_en)
+            tool_err = sum(int((en.get("friction") or {}).get("tool_errors", 0) or 0) for en in sub_en)
+            edit_err = sum(int((en.get("friction") or {}).get("edit_errors", 0) or 0) for en in sub_en)
+            sandbox = sum(int((en.get("friction") or {}).get("sandbox_denials", 0) or 0) for en in sub_en)
+            limits = sum(int((en.get("friction") or {}).get("limit_hits", 0) or 0) for en in sub_en)
+    return ArchiveEntry(
+        name=entry.name,
+        path=entry.path,
+        split=entry.split,
+        passed=passed,
+        total=total,
+        pass_rate=round(passed / total, 4),
+        avg_tokens_in=avg_in,
+        avg_tokens_out=avg_out,
+        avg_duration_s=avg_dur,
+        friction_total=tool_err + edit_err + sandbox + limits,
+        tool_errors=tool_err,
+        edit_errors=edit_err,
+        sandbox_denials=sandbox,
+        limit_hits=limits,
+        status=entry.status,
+        hypothesis=entry.hypothesis,
+        has_patch=entry.has_patch,
+        task_outcomes=sub_outcomes,
+    )
+
+
+def best_baseline(
+    entries: Sequence[ArchiveEntry],
+    *,
+    split: str = "train",
+    task_ids: Sequence[str] | None = None,
+) -> ArchiveEntry | None:
+    """Return the strongest prior entry on ``split`` covering ``task_ids`` (projected onto ``task_ids``)."""
+    target = set(task_ids) if task_ids else None
+    matching: list[ArchiveEntry] = []
+    for e in entries:
+        if e.split != split or e.total <= 0:
+            continue
+        if target is not None:
+            if not (target <= set(e.task_outcomes)):
+                continue
+            matching.append(_project_entry(e, target))
+        else:
+            matching.append(e)
     if not matching:
         return None
     return max(
@@ -396,7 +467,10 @@ def build_proposer_toolset(
         return found
 
     def read_repo_file(path: str, start_line: int = 1, end_line: int | None = None) -> str:
-        """Read a bounded, line-numbered slice of any file in the Kindling worktree."""
+        """Read a bounded, line-numbered slice of any non-held-out file in the Kindling worktree."""
+        norm = path.replace("\\", "/").lstrip("./")
+        if norm == "evals/corpus.yml" or norm.startswith("evals/"):
+            return "error: evals/ files are off-limits to read_repo_file; use list_iterations/inspect_trace for train archive access"
         target = (wt_root / path).resolve()
         if not target.is_relative_to(wt_root) or not target.is_file():
             return f"error: '{path}' is not a readable file in the worktree"
@@ -481,7 +555,8 @@ async def propose_harness_patch(
     worktree: Path,
     model: Model | str,
     settings: ModelSettings | None = None,
-    request_limit: int = 20,
+    request_limit: int = 40,
+    stream: bool = False,
     live_data_dir: Path | None = None,
 ) -> tuple[str, list[str], str]:
     """Run the proposer agent inside ``worktree`` and return ``(hypothesis, changed_files, patch_text)``."""
@@ -491,14 +566,30 @@ async def propose_harness_patch(
         output_type=str,
         instructions=PROPOSER_INSTRUCTIONS,
         toolsets=[toolset],
+        capabilities=[TurnBudget()],
         model_settings=settings,
     )
-    result = await agent.run(
+    prompt = (
         "Inspect the eval archive, identify the single highest-leverage Ring 1–2 improvement "
-        "not yet tried, apply it cleanly in the worktree, verify with `check_candidate()`, and summarize your hypothesis.",
-        usage_limits=UsageLimits(request_limit=request_limit),
+        "not yet tried, apply it cleanly in the worktree, verify with `check_candidate()`, and summarize your hypothesis."
     )
-    hypothesis = str(result.output).strip()
+    hypothesis = ""
+    try:
+        async with agent.iter(prompt, usage_limits=UsageLimits(request_limit=request_limit)) as run:
+            async for node in run:
+                if stream and Agent.is_call_tools_node(node):
+                    for part in node.model_response.parts:
+                        tname = getattr(part, "tool_name", None)
+                        if tname:
+                            args_preview = str(getattr(part, "args", ""))[:90]
+                            print(f"  [proposer] tool {tname}({args_preview})", flush=True)
+            if run.result is not None:
+                hypothesis = str(run.result.output).strip()
+    except UsageLimitExceeded:
+        changed_so_far = git_changed_files(worktree)
+        if not changed_so_far:
+            raise
+        hypothesis = f"(reached request_limit={request_limit} after editing {', '.join(changed_so_far)})"
     changed = git_changed_files(worktree)
     violations = check_ring_boundary(changed)
     if violations:
@@ -563,13 +654,15 @@ async def run_evolve_iteration(
     workshop_overrides: dict[str, Any] | None = None,
     passes: int = 1,
     timeout_per_task: float = 1800.0,
+    stream: bool = False,
     live_data_dir: Path | None = None,
 ) -> ProposalOutcome:
     """Run one full Meta-Harness autonomous iteration: propose → validate → Tier 1 eval → Pareto archive."""
     prior = load_archive(evals_dir)
-    baseline = best_baseline(prior, split="train")
+    baseline = best_baseline(prior, split="train", task_ids=[t.id for t in tasks])
     out_dir = next_iteration_dir(evals_dir)
 
+    print(f"[evolve] starting proposer against {evals_dir} ({len(prior)} prior iterations)...", flush=True)
     model, settings, req_limit = model_from_entry(proposer_entry)
     with tempfile.TemporaryDirectory(prefix="kindling-evolve-") as tmp:
         wt = Path(tmp) / "kindling"
@@ -581,9 +674,12 @@ async def run_evolve_iteration(
             worktree=wt,
             model=model,
             settings=settings,
-            request_limit=req_limit,
+            request_limit=max(40, req_limit),
+            stream=stream,
             live_data_dir=live_data_dir,
         )
+        print(f"[evolve] proposer finished: changed={changed}", flush=True)
+        print(f"[evolve] hypothesis: {hypothesis[:300]}", flush=True)
         if not changed or not patch_text.strip():
             out_dir.mkdir(parents=True, exist_ok=True)
             (out_dir / "manifest.json").write_text(
@@ -600,27 +696,71 @@ async def run_evolve_iteration(
                 eval_result=None,
             )
 
-        # Evaluate the candidate prompts & skills from `wt` on the train split.
-        cand_worker = _retarget_entry_paths(worker_entry, wt)
-        cand_specifier = _retarget_entry_paths(specifier_entry, wt) if specifier_entry is not None else None
-        cand_reviewer = _retarget_entry_paths(reviewer_entry, wt) if reviewer_entry is not None else None
-        cand_extra = [_retarget_entry_paths(e, wt) for e in extra_entries]
+        # If any Ring 1 Python file changed, run Tier 1 eval in a fresh Python
+        # subprocess with `wt/src` first on PYTHONPATH so candidate code loads cleanly.
+        touches_python = any(path.endswith(".py") for path in changed)
+        if touches_python:
+            # Copy local gitignored patch overlay into `wt` so firebox loads endpoints.
+            local_patch = root / "kindling.patch.yml"
+            if local_patch.is_file():
+                (wt / "kindling.patch.yml").write_text(local_patch.read_text(encoding="utf-8"), encoding="utf-8")
+            # Symlink sibling repos / evals corpus via absolute --corpus path.
+            cmd = [
+                sys.executable,
+                "-m",
+                "kindling",
+                "eval",
+                "run",
+                "--corpus",
+                str((evals_dir / "corpus.yml").resolve()),
+                "--split",
+                "train",
+                "--deployment",
+                str((wt / "kindling.yml").resolve()),
+                "--out",
+                str(out_dir.resolve()),
+                "--passes",
+                str(passes),
+                "--timeout",
+                str(timeout_per_task),
+            ]
+            if reviewer_entry is not None:
+                cmd.append("--with-reviewer")
+            if stream:
+                cmd.append("--stream")
+            for task in tasks:
+                cmd.extend(["--task", task.id])
+            env = {**os.environ, "PYDANTIC_AI_NO_BANNER": "1", "PYTHONPATH": str((wt / "src").resolve())}
+            subprocess.run(cmd, cwd=wt, env=env, check=True)
+            (out_dir / "harness.patch").write_text(patch_text, encoding="utf-8")
+            manifest_path = out_dir / "manifest.json"
+            mdata = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
+            mdata.update({"hypothesis": hypothesis, "changed_files": changed, "status": "evaluating"})
+            manifest_path.write_text(json.dumps(mdata, indent=2, sort_keys=True), encoding="utf-8")
+            eval_res = None
+        else:
+            # Ring 2 edits (prompts / skills): evaluate directly with paths retargeted to `wt`.
+            cand_worker = _retarget_entry_paths(worker_entry, wt)
+            cand_specifier = _retarget_entry_paths(specifier_entry, wt) if specifier_entry is not None else None
+            cand_reviewer = _retarget_entry_paths(reviewer_entry, wt) if reviewer_entry is not None else None
+            cand_extra = [_retarget_entry_paths(e, wt) for e in extra_entries]
 
-        eval_res = await run_eval_with_actor(
-            tasks,
-            root=root,
-            out_dir=out_dir,
-            split="train",
-            worker_entry=cand_worker,
-            specifier_entry=cand_specifier,
-            reviewer_entry=cand_reviewer,
-            extra_entries=cand_extra,
-            workshop_overrides=workshop_overrides,
-            passes=passes,
-            timeout_per_task=timeout_per_task,
-            harness_patch_text=patch_text,
-            manifest_extra={"hypothesis": hypothesis, "changed_files": changed, "status": "evaluating"},
-        )
+            eval_res = await run_eval_with_actor(
+                tasks,
+                root=root,
+                out_dir=out_dir,
+                split="train",
+                worker_entry=cand_worker,
+                specifier_entry=cand_specifier,
+                reviewer_entry=cand_reviewer,
+                extra_entries=cand_extra,
+                workshop_overrides=workshop_overrides,
+                passes=passes,
+                timeout_per_task=timeout_per_task,
+                stream=stream,
+                harness_patch_text=patch_text,
+                manifest_extra={"hypothesis": hypothesis, "changed_files": changed, "status": "evaluating"},
+            )
 
     cand_entries = [e for e in load_archive(evals_dir) if e.name == out_dir.name]
     improved, reason = is_pareto_improvement(cand_entries[0], baseline) if cand_entries else (False, "missing archive entry")
@@ -694,6 +834,7 @@ async def promote_iteration(
             workshop_overrides=workshop_overrides,
             passes=passes,
             timeout_per_task=timeout_per_task,
+            stream=stream,
             harness_patch_text=patch_text,
             manifest_extra={"promoted_from": iteration_dir.name, "status": "held_out_gate"},
         )

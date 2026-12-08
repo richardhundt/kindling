@@ -22,6 +22,8 @@ entity_types:
       - {name: summary}
       - {name: group}
       - {name: code, type: json}
+      - {name: test_cmd}
+      - {name: invariants, type: json}
 
   - label: Document
     properties:
@@ -66,6 +68,31 @@ entity_types:
       - {name: reason}
       - {name: outcome, type: Outcome}
 
+  - label: AcceptanceCriterion
+    properties:
+      - {name: criterion_id, identity: true}
+      - {name: kind, type: CriterionKind, required: true}
+      - {name: statement, required: true}
+      - {name: check_cmd}
+      - {name: status, type: CriterionStatus}
+      - {name: evidence}
+
+  - label: PassNote
+    properties:
+      - {name: pass_id, identity: true}
+      - {name: attempt, type: integer}
+      - {name: commit}
+      - {name: completed}
+      - {name: remaining}
+      - {name: dead_ends}
+
+  - label: Convention
+    properties:
+      - {name: convention_id, identity: true}
+      - {name: kind, type: ConventionKind}
+      - {name: summary, required: true}
+      - {name: source}
+
 relationships:
   - {type: of_project, source: Task, target: Project}
   - {type: depends_on, source: Task, target: Task}
@@ -73,6 +100,10 @@ relationships:
   - {type: part_of, source: Component, target: Project}
   - {type: describes, source: Document, target: Component}
   - {type: section_of, source: Section, target: Document}
+  - {type: criterion_of, source: AcceptanceCriterion, target: Task}
+  - {type: note_of, source: PassNote, target: Task}
+  - {type: applies_to, source: Convention, target: Component}
+  - {type: applies_to_project, source: Convention, target: Project}
 
 enumerations:
   Outcome:
@@ -132,3 +163,31 @@ enumerations:
       description: Task is deferred by the lead for later.
     - value: dropped
       description: Task is dropped by the lead and will not be worked.
+
+  CriterionKind:
+    - value: test
+      description: Verified by an automated unit or integration test.
+    - value: command
+      description: Verified by a deterministic shell command (build, lint, typecheck, schema check).
+    - value: rubric
+      description: Verified by reviewer or judge-model yes/no checklist against diff and behavior.
+    - value: hitl
+      description: Requires explicit human lead sign-off (UI feel, product trade-off, or risky migration).
+
+  CriterionStatus:
+    - value: pending
+      description: Criterion has not yet been verified on the current branch.
+    - value: passed
+      description: Criterion has been verified with recorded evidence.
+    - value: failed
+      description: Criterion failed verification and needs another pass.
+    - value: waived
+      description: Criterion was explicitly waived by the lead or stakeholder.
+
+  ConventionKind:
+    - value: convention
+      description: Architectural or coding convention to follow in this component or project.
+    - value: pitfall
+      description: Known recurring failure mode or gotcha distilled from past reviews or bugs.
+    - value: invariant
+      description: Hard rule or contract that changes must never violate.

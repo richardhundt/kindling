@@ -135,10 +135,12 @@
       its own: you apply the edits with the shell tools, run tests in its isolated container, and report
       your patch to the workshop for commit, check, and review.
     instructions:
-      Patch: Report your patch for this pass of the task.
+      Patch: Report your completed, verified patch for this pass of the task to be sealed and reviewed.
       patch: What you changed in the workspace, in which files, how it answers priorFix when non-empty, and the document and section it rests on.
+      Checkpoint: Save partial progress and request a fresh-context follow-up pass when meaningful work or failing tests still remain (do NOT send Patch if the task is incomplete).
+      checkpoint: Structured handoff for the next pass — what is completed and committed, what remains to finish, and any dead ends or hypotheses already ruled out.
     # Limits: request_limit, tool_calls_limit, context_window, max_tokens.
-    limits: {request_limit: 26}
+    limits: {request_limit: 50}
     attempts: 3
     capabilities: [kindling.capabilities:turn_budget, kindling.verifiers:skill_verifiers]
     # Per-request model settings: temperature (1.0 recommended for reasoning models),
@@ -280,6 +282,10 @@
           - {entity: Task, id: taskId, set: {reason: reason, outcome: outcome}}
         Patch:
           - {entity: Task, id: taskId, set: {patch: patch}}
+        Checkpointed:
+          - {entity: Task, id: taskId, set: {commit: commit, fix: checkpoint, outcome: outcome}}
+          - {entity: PassNote, id: passId, set: {attempt: attempt, commit: commit, remaining: checkpoint}}
+          - {link: note_of, from: {PassNote: passId}, to: {Task: taskId}}
         Sealed:
           - {entity: Task, id: taskId, set: {commit: commit, check: check}}
         Returned:

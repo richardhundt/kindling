@@ -126,3 +126,54 @@ async def test_turn_budget_adapts_to_read_only_spec_stage() -> None:
     # Low-budget tells it to write its Implementation Spec.
     low = await cap.before_model_request(_ctx(10, limit=14, run_id="r-spec"), _req_ctx(tool_return=True, editable=False))
     assert any("Implementation Spec" in t for t in _user_texts(low))
+
+
+@pytest.mark.asyncio
+async def test_turn_budget_verification_reserve_withholds_read_tools_until_run() -> None:
+    cap = TurnBudget()
+    await cap.before_run(_ctx(0, limit=20, run_id="r-res"))
+
+    # Edit a file without running shell_run.
+    await cap.after_tool_execute(
+        _ctx(15, limit=20, run_id="r-res"),
+        call=ToolCallPart(tool_name="shell_edit_file", args={}, tool_call_id="e1"),
+        tool_def=ToolDefinition(name="shell_edit_file"),
+        args={},
+        result="edited app.py",
+    )
+    req_with_run = ModelRequestContext(
+        model=SimpleNamespace(),  # type: ignore[arg-type]
+        messages=[ModelRequest(parts=[ToolReturnPart(tool_name="shell_edit_file", content="edited app.py", tool_call_id="e1")])],
+        model_settings=None,
+        model_request_parameters=ModelRequestParameters(
+            function_tools=[
+                ToolDefinition(name="shell_read_file"),
+                ToolDefinition(name="shell_grep_files"),
+                ToolDefinition(name="shell_list_files"),
+                ToolDefinition(name="shell_edit_file"),
+                ToolDefinition(name="shell_run"),
+            ]
+        ),
+    )
+    # Inside verification reserve (remaining=4 <= 5): read/grep/list withheld, edit/run kept.
+    narrowed = await cap.before_model_request(_ctx(16, limit=20, run_id="r-res"), req_with_run)
+    advertised = {td.name for td in narrowed.model_request_parameters.function_tools}
+    assert advertised == {"shell_edit_file", "shell_run"}
+    assert any("Verification reserve" in t for t in _user_texts(narrowed))
+
+    # Once shell_run runs, full read tools are restored for the fix loop.
+    await cap.after_tool_execute(
+        _ctx(17, limit=20, run_id="r-res"),
+        call=ToolCallPart(tool_name="shell_run", args={"command": "pytest -q"}, tool_call_id="r1"),
+        tool_def=ToolDefinition(name="shell_run"),
+        args={},
+        result="1 failed",
+    )
+    restored = await cap.before_model_request(_ctx(17, limit=20, run_id="r-res"), req_with_run)
+    assert {td.name for td in restored.model_request_parameters.function_tools} == {
+        "shell_read_file",
+        "shell_grep_files",
+        "shell_list_files",
+        "shell_edit_file",
+        "shell_run",
+    }

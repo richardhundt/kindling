@@ -111,6 +111,26 @@ def test_archive_loading_and_pareto_frontier(tmp_path: Path) -> None:
     assert not ok and "regressed" in reason
 
 
+def test_best_baseline_matches_overlapping_task_subset(tmp_path: Path) -> None:
+    evals = tmp_path / "evals"
+    # iter-006 ran only 2 easy tasks (100%); iter-007 ran 3 tasks (1/3 = 33.3%).
+    for name, tasks in [
+        ("iter-006", [{"task_id": "t1", "passed": True, "tokens_in": 100, "tokens_out": 20}, {"task_id": "t2", "passed": True, "tokens_in": 100, "tokens_out": 20}]),
+        ("iter-007", [{"task_id": "t1", "passed": True, "tokens_in": 200, "tokens_out": 40}, {"task_id": "t2", "passed": False, "tokens_in": 200, "tokens_out": 40}, {"task_id": "t3", "passed": False, "tokens_in": 200, "tokens_out": 40}]),
+    ]:
+        d = evals / name
+        d.mkdir(parents=True)
+        passed = sum(1 for t in tasks if t["passed"])
+        (d / "scores.json").write_text(
+            json.dumps({"split": "train", "passed": passed, "total": len(tasks), "pass_rate": passed / len(tasks), "avg_tokens_in": 150, "avg_tokens_out": 30, "tasks": tasks}),
+            encoding="utf-8",
+        )
+    entries = load_archive(evals)
+    # Comparing a 3-task run (t1, t2, t3) must select iter-007 (the only run covering all 3), not iter-006!
+    base = best_baseline(entries, split="train", task_ids=["t1", "t2", "t3"])
+    assert base is not None and base.name == "iter-007" and base.total == 3 and base.passed == 1
+
+
 @pytest.mark.asyncio
 async def test_proposer_writes_ring2_skill_and_blocks_ring0(tmp_path: Path) -> None:
     repo = tmp_path / "repo"

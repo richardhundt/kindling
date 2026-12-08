@@ -850,10 +850,13 @@ def eval_evolve(
     corpus: Annotated[Path, typer.Option("--corpus", help="Path to corpus.yml.")] = Path("evals/corpus.yml"),
     task: Annotated[list[str] | None, typer.Option("--task", "-t", help="Optional subset of train task id(s).")] = None,
     deployment: Annotated[Path, typer.Option("--deployment", help="Deployment YAML providing agent configs.")] = Path("kindling.yml"),
-    patch: Annotated[Path | None, typer.Option("--patch", help="Optional patch overlay YAML (e.g. custom proposer model).")] = None,
+    patch: Annotated[Path | None, typer.Option("--patch", help="Optional patch overlay YAML.")] = None,
+    proposer_url: Annotated[str | None, typer.Option("--proposer-url", help="Override OpenAI-compatible base URL for the proposer model.")] = None,
+    proposer_model: Annotated[str | None, typer.Option("--proposer-model", help="Override model identifier for the proposer.")] = None,
     with_reviewer: Annotated[bool, typer.Option("--with-reviewer", help="Include frozen reviewer-agent during Tier 1 eval.")] = False,
     passes: Annotated[int, typer.Option("--passes", help="Max passes per task.")] = 1,
     timeout: Annotated[float, typer.Option("--timeout", help="Per-task timeout in seconds.")] = 1800.0,
+    stream: Annotated[bool, typer.Option("--stream", help="Stream live AG-UI step and tool events during evaluation.")] = False,
     live_data: Annotated[Path | None, typer.Option("--live-data", help="Optional live deployment .data dir for Tier 0 diagnostics.")] = Path(".data"),
 ) -> None:
     """Run one autonomous Meta-Harness propose -> validate -> Tier 1 train eval -> Pareto step."""
@@ -866,6 +869,15 @@ def eval_evolve(
     worker_entry, specifier_entry, reviewer_entry, proposer_entry, extra, workshop_overrides = _load_eval_entries(
         deployment, patch, with_reviewer=with_reviewer
     )
+    if proposer_url or proposer_model:
+        pcfg = dict(proposer_entry.config)
+        mcfg = dict(pcfg.get("model") or {})
+        if proposer_url:
+            mcfg["url"] = proposer_url
+        if proposer_model:
+            mcfg["name"] = proposer_model
+        pcfg["model"] = mcfg
+        proposer_entry = proposer_entry.model_copy(update={"config": pcfg})
     outcome = asyncio.run(
         run_evolve_iteration(
             root=root,
@@ -879,6 +891,7 @@ def eval_evolve(
             workshop_overrides=workshop_overrides,
             passes=passes,
             timeout_per_task=timeout,
+            stream=stream,
             live_data_dir=live_data if live_data and live_data.is_dir() else None,
         )
     )

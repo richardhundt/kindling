@@ -4,13 +4,15 @@ roleType Service
 /// to the workshop, which makes or reuses the task's workspace and tells the specifier
 /// that it is ready; the specifier reads the workspace (read-only) and expands the brief
 /// into a concrete implementation spec handed to the worker in a fresh context; the worker
-/// reports a patch to the workshop, which commits it, runs the project's check on it, and
-/// passes it on to the reviewer with the commit's id and the check's result; the reviewer
-/// takes that commit, returns it with what to fix, or drops it.  A take goes to the
-/// workshop, which merges it; a return goes to the workshop, which either keeps the
-/// workspace alive (`outcome = "fixes"`, after which the workshop opens the next pass when
-/// within the configured pass budget) or ends it (`outcome = "not_done"` when the pass
-/// budget is reached); a drop ends the workspace immediately (`outcome = "not_done"`).
+/// either reports a patch to the workshop (which commits it, runs the project's check on it,
+/// and passes it on to the reviewer with the commit's id and the check's result) or
+/// checkpoints partial progress (`Checkpoint` -> `Checkpointed`, which commits the worktree
+/// and either opens a fresh-context follow-up pass when within budget or ends `not_done`).
+/// On a sealed patch, the reviewer takes that commit, returns it with what to fix, or drops
+/// it.  A take goes to the workshop, which merges it; a return goes to the workshop, which
+/// either keeps the workspace alive (`outcome = "fixes"`, after which the workshop opens the
+/// next pass when within the configured pass budget) or ends it (`outcome = "not_done"` when
+/// the pass budget is reached); a drop ends the workspace immediately (`outcome = "not_done"`).
 /// Public: what every enactment ends by binding, `outcome` among it, which only the
 /// workshop binds.  Private: what one branch alone binds.
 protocol Work {
@@ -37,6 +39,7 @@ protocol Work {
     spec: String @private;
     reason: String @private;
     patch: String @private;
+    checkpoint: String @private;
     commit: String @private;
     check: "passed" | "failed" | "none" @private;
     taken: String @private;
@@ -107,6 +110,33 @@ protocol Work {
       in workspace;
       in spec;
       out patch;
+      nil checkpoint;
+    }
+
+    /// Save partial work and request a fresh-context follow-up pass when more work remains.
+    worker -> workshop.Checkpoint {
+      in passId;
+      in taskId;
+      in title;
+      in brief;
+      in attempt;
+      in priorCommit;
+      in priorFix;
+      in workspace;
+      in spec;
+      out checkpoint;
+      nil patch;
+    }
+
+    /// The worker checkpointed partial progress: either a fresh-context next pass follows
+    /// (`outcome = "fixes"`) or the pass budget is exhausted (`outcome = "not_done"`).
+    workshop -> lead.Checkpointed {
+      in passId;
+      in taskId;
+      in attempt;
+      in checkpoint;
+      out commit;
+      out outcome;
     }
 
     /// The patch, committed and checked: the commit's id, and the

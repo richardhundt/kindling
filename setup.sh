@@ -35,7 +35,7 @@ service load "$kb" "$here/protocols/integrate.protocol.json"
 # it is about.  She reads a project's makeup, follows every message of the
 # log and what the agent did in each turn, and sees the parked turns;
 # releasing one stays the operator's.
-for scope in Project:read Project:write Task:read Task:write Component:read Document:read Section:read runtime.log:read runtime.parked:read trajectory.events:read forge.sync:read forge.sync:write health.models:read health.models:write integrate.queue:read integrate.queue:write; do
+for scope in Project:read Project:write Task:read Task:write Component:read Document:read Section:read AcceptanceCriterion:read AcceptanceCriterion:write PassNote:read Convention:read Convention:write runtime.log:read runtime.parked:read trajectory.events:read forge.sync:read forge.sync:write health.models:read health.models:write integrate.queue:read integrate.queue:write; do
   service grant "$kb" Work/lead "$scope"
 done
 # The lead is also the lead of Plan, a role of its own with grants of its
@@ -67,24 +67,26 @@ done
 for scope in Project:read Task:read Component:read Document:read Section:read; do
   service grant "$kb" Plan/planner "$scope"
 done
-# The reviewer reads the board, the task and the makeup, and follows every
-# message of the log and what the agent did in each turn.
-for scope in Project:read Task:read Component:read Document:read Section:read runtime.log:read trajectory.events:read health.models:read; do
+# The reviewer reads the board, the task and the makeup, verifies acceptance
+# criteria, distills recurring pitfalls into Convention nodes, and follows
+# every message of the log and what the agent did in each turn.
+for scope in Project:read Task:read Component:read Document:read Section:read AcceptanceCriterion:read AcceptanceCriterion:write PassNote:read Convention:read Convention:write runtime.log:read trajectory.events:read health.models:read; do
   service grant "$kb" Work/reviewer "$scope"
 done
-# The specifier inspects the workspace read-only and expands the brief into an implementation spec.
-for scope in Project:read Task:read Component:read Document:read Section:read; do
+# The specifier inspects the workspace read-only, reads prior notes and
+# conventions, and writes structured acceptance criteria + implementation specs.
+for scope in Project:read Task:read Component:read Document:read Section:read AcceptanceCriterion:read AcceptanceCriterion:write PassNote:read Convention:read; do
   service grant "$kb" Work/specifier "$scope"
 done
-# The worker, the agent of agent.yml, reads the project, the task, the
-# components and their documents, and nothing else.
-for scope in Project:read Task:read Component:read Document:read Section:read; do
+# The worker reads symbolic context, updates acceptance criterion evidence, and
+# records PassNotes (completed/remaining/dead_ends) for fresh-context continuations.
+for scope in Project:read Task:read Component:read Document:read Section:read AcceptanceCriterion:read AcceptanceCriterion:write PassNote:read PassNote:write Convention:read; do
   service grant "$kb" Work/worker "$scope"
 done
 # The bridge writes what each message says of its task, makes a task that
 # the lead accepted with its links to its project and its component, and
 # keeps its place.
-for scope in Task:read Task:write Project:read Component:read knowledge.marks:read knowledge.marks:write; do
+for scope in Task:read Task:write Project:read Component:read AcceptanceCriterion:read AcceptanceCriterion:write PassNote:read PassNote:write Convention:read Convention:write knowledge.marks:read knowledge.marks:write; do
   service grant "$kb" bridge "$scope"
 done
 # The forge reconciler mirrors configured Forgejo projects, imports open
@@ -97,7 +99,7 @@ done
 # entry of the log, the parked turns, and the consumers of the log.
 # kindling.parts:read is Kindling's own noun: the parts of the deployment and
 # their changes (src/kindling/parts.py).
-for scope in Project:read Project:write Component:read Component:write Document:read Document:write Section:read Section:write Task:read runtime.log:read runtime.parked:read runtime.parked:write runtime.consumers:read runtime.consumers:write trajectory.events:read kindling.parts:read forge.sync:read forge.sync:write health.models:read health.models:write integrate.queue:read integrate.queue:write; do
+for scope in Project:read Project:write Component:read Component:write Document:read Document:write Section:read Section:write Task:read AcceptanceCriterion:read AcceptanceCriterion:write PassNote:read PassNote:write Convention:read Convention:write runtime.log:read runtime.parked:read runtime.parked:write runtime.consumers:read runtime.consumers:write trajectory.events:read kindling.parts:read forge.sync:read forge.sync:write health.models:read health.models:write integrate.queue:read integrate.queue:write; do
   service grant "$kb" operator "$scope"
 done
 

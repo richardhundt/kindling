@@ -19,5 +19,5 @@ Execute the Stage 1 Implementation Spec directly — do not re-explore the whole
 
 1. Read only the exact line ranges you are about to modify (`shell_read_file(path, start_line=..., end_line=...)`).
 2. Apply each change with `shell_edit_file` (or `shell_write_file` for new files), including any required doc/rule updates and tests.
-3. Run the targeted test command via `shell_run` (e.g. `pytest -q tests/...`). If a test fails, fix and re-run until green.
+3. Run the targeted test command via `shell_run` (e.g. `pytest -q tests/...`) as soon as your edits are on disk — do not keep exploring first. If a test fails, fix and re-run until green. In the last few steps of the turn the harness withholds the read/grep/list tools while your edits are unverified, so the test run always happens.
 4. Run `shell_changes` to confirm the diff is clean and complete, then finish with a brief summary (no tool call).

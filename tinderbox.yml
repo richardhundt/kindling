@@ -173,6 +173,10 @@
           - {entity: Task, id: taskId, set: {reason: reason, outcome: outcome}}
         Patch:
           - {entity: Task, id: taskId, set: {patch: patch}}
+        Checkpointed:
+          - {entity: Task, id: taskId, set: {commit: commit, fix: checkpoint, outcome: outcome}}
+          - {entity: PassNote, id: passId, set: {attempt: attempt, commit: commit, remaining: checkpoint}}
+          - {link: note_of, from: {PassNote: passId}, to: {Task: taskId}}
         Sealed:
           - {entity: Task, id: taskId, set: {commit: commit, check: check}}
         Returned:

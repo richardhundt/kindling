@@ -1,12 +1,14 @@
 {
   "head": {
-    "hash": "sha256:80730f5e78e73deb9fdfe19fc304a2a1955e354a90d5cc72b0ca1a2cca77c13f",
+    "hash": "sha256:2b483a8e1db95a10376a4c209a0ebe6f9af99722912c381a6c10ae452db1b406",
     "instructions": {
       "Assign": "Assign one pass of a task, of a project, to the workshop.",
       "Ready": "The task's workspace is ready: its reference is the task's branch.",
       "Specified": "Expanded implementation spec produced read-only by the specifier for the worker.",
       "Unavailable": "The task's workspace cannot be made, and why: the pass ends as not done.",
       "Patch": "Report the patch: what was changed in the workspace.",
+      "Checkpoint": "Save partial work and request a fresh-context follow-up pass when more work remains.",
+      "Checkpointed": "The worker checkpointed partial progress: either a fresh-context next pass follows\n(`outcome = \"fixes\"`) or the pass budget is exhausted (`outcome = \"not_done\"`).",
       "Sealed": "The patch, committed and checked: the commit's id, and the\nresult of the project's check on it.",
       "Take": "Take the sealed commit, by its id.",
       "Return": "Send the sealed patch back with what to fix.",
@@ -18,7 +20,7 @@
     },
     "verdicts": [
       {
-        "protocol": "sha256:80730f5e78e73deb9fdfe19fc304a2a1955e354a90d5cc72b0ca1a2cca77c13f",
+        "protocol": "sha256:2b483a8e1db95a10376a4c209a0ebe6f9af99722912c381a6c10ae452db1b406",
         "verifier": "charter-reference/0.1",
         "budget": 3000,
         "safe": {
@@ -100,6 +102,16 @@
             "failed",
             "none"
           ]
+        },
+        "private": true
+      },
+      {
+        "name": "checkpoint",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
         },
         "private": true
       },
@@ -281,6 +293,44 @@
         "nil": []
       },
       {
+        "name": "Checkpoint",
+        "sender": "worker",
+        "receiver": "workshop",
+        "in": [
+          "attempt",
+          "brief",
+          "passId",
+          "priorCommit",
+          "priorFix",
+          "spec",
+          "taskId",
+          "title",
+          "workspace"
+        ],
+        "out": [
+          "checkpoint"
+        ],
+        "nil": [
+          "patch"
+        ]
+      },
+      {
+        "name": "Checkpointed",
+        "sender": "workshop",
+        "receiver": "lead",
+        "in": [
+          "attempt",
+          "checkpoint",
+          "passId",
+          "taskId"
+        ],
+        "out": [
+          "commit",
+          "outcome"
+        ],
+        "nil": []
+      },
+      {
         "name": "Drop",
         "sender": "reviewer",
         "receiver": "workshop",
@@ -361,7 +411,9 @@
         "out": [
           "patch"
         ],
-        "nil": []
+        "nil": [
+          "checkpoint"
+        ]
       },
       {
         "name": "Ready",

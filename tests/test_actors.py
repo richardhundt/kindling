@@ -117,21 +117,17 @@ async def test_spec_then_implement_isolates_context_and_filters_tools() -> None:
         # Call 4 (Stage 2 implement): finish with summary.
         if call_idx == 4:
             return ModelResponse(parts=[TextPart(content="Edited alpha.py and verified tests.")])
-        # Call 5 (decide): emit Patch transaction.
-        return ModelResponse(
-            parts=[
-                TextPart(
-                    content=json.dumps(
-                        {
-                            "protocol": protocol.content_hash,
-                            "message": "Patch",
-                            "keys": {"passId": "T-1.p1"},
-                            "out": {"patch": "Updated alpha.py per Stage 1 spec."},
-                        }
-                    )
-                )
-            ]
-        )
+        # Call 5 (decide): emit Patch transaction (wrapped in union if multiple templates exist).
+        data = {
+            "protocol": protocol.content_hash,
+            "message": "Patch",
+            "keys": {"passId": "T-1.p1"},
+            "out": {"patch": "Updated alpha.py per Stage 1 spec."},
+        }
+        held = info.model_request_parameters.output_object
+        several = held is not None and "result" in held.json_schema.get("properties", {})
+        payload = {"result": {"kind": "Patch", "data": data}} if several else data
+        return ModelResponse(parts=[TextPart(content=json.dumps(payload))])
 
     actor = SpecThenImplementActor(
         protocol,

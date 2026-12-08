@@ -404,11 +404,12 @@ async def run_eval_with_actor(
             with KnowledgeService.create(kb_dir, ontology) as service:
                 asyncio.get_running_loop()  # ensure loop active
                 await service.administration.load(work_proto_json)
-                for scope in ("Project:read", "Project:write", "Component:read", "Task:read", "Task:write", "knowledge.marks:read", "knowledge.marks:write"):
+                for scope in ("Project:read", "Project:write", "Component:read", "Task:read", "Task:write", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "PassNote:write", "Convention:read", "Convention:write", "knowledge.marks:read", "knowledge.marks:write"):
                     await service.administration.grant("bridge", scope)
-                for scope in ("Project:read", "Component:read", "Task:read"):
+                for scope in ("Project:read", "Component:read", "Task:read", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "PassNote:write", "Convention:read"):
                     await service.administration.grant("Work/specifier", scope)
                     await service.administration.grant("Work/worker", scope)
+                for scope in ("Project:read", "Component:read", "Task:read", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "Convention:read", "Convention:write"):
                     await service.administration.grant("Work/reviewer", scope)
                 await service.knowledge.put("Project", {"project_id": task.id, "name": task.id, "branch": "eval"})
                 await service.knowledge.put(
@@ -510,7 +511,7 @@ async def run_eval_with_actor(
                                     if seen_pid.startswith(f"{task.id}.p"):
                                         mname = msg.get("message")
                                         out = msg.get("out") or {}
-                                        if mname in ("Merged", "Dropped", "MergeFailed", "Unavailable") or (mname == "Returned" and out.get("outcome") in ("exhausted", "not_done")):
+                                        if mname in ("Merged", "Dropped", "MergeFailed", "Unavailable") or (mname in ("Returned", "Checkpointed") and out.get("outcome") in ("exhausted", "not_done")):
                                             finished = True
                                             break
                                 elif val.get("form") == "host.turn/1" and val.get("kind") == "parked":

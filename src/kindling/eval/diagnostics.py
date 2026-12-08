@@ -473,7 +473,7 @@ def analyze_stores(log: SqliteLog, trajectories: SqliteTrajectories | None = Non
                         commit=str(pinfo.get("commit", "")),
                     )
                 )
-            elif msg_name == "Returned":
+            elif msg_name in ("Returned", "Checkpointed"):
                 if values.get("outcome") in ("exhausted", "not_done"):
                     rep.outcome = "exhausted"
             elif msg_name == "Unavailable":

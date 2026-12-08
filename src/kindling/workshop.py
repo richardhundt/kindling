@@ -14,11 +14,12 @@
 Each enactment of ``Work`` represents one pass (``passId = <taskId>.p<attempt>``).
 ``Workshop`` handles every git and check operation as a protocol turn:
 
-    after Assign    Create or reuse worktree on kindling/<task>  -> Ready (or Unavailable)
-    after Patch     Commit worktree changes and run project check -> Sealed (commit + check result)
-    after Take      Merge commit into target branch, remove tree  -> Merged (or MergeFailed)
-    after Return    Keep tree if attempt < passes, else remove    -> Returned (opens attempt+1 if fixes)
-    after Drop      Remove worktree (branch stays)                -> Dropped (outcome="not_done")
+    after Assign      Create or reuse worktree on kindling/<task>  -> Ready (or Unavailable)
+    after Patch       Commit worktree changes and run project check -> Sealed (commit + check result)
+    after Checkpoint  Commit partial progress, keep/end tree        -> Checkpointed (opens attempt+1 if fixes)
+    after Take        Merge commit into target branch, remove tree  -> Merged (or MergeFailed)
+    after Return      Keep tree if attempt < passes, else remove    -> Returned (opens attempt+1 if fixes)
+    after Drop        Remove worktree (branch stays)                -> Dropped (outcome="not_done")
 
 Project checks run in a detached worktree under ``checks/<task>/`` inside a
 dedicated Docker container (``kindling.sandbox``) with a wall-clock timeout.
@@ -198,6 +199,8 @@ class Bench:
             return await asyncio.to_thread(self.prepare, by["Ready"], by["Unavailable"])
         if "Sealed" in by:
             return await self.seal(by["Sealed"])
+        if "Checkpointed" in by:
+            return await asyncio.to_thread(self.checkpointed, by["Checkpointed"])
         if "Merged" in by:
             return await asyncio.to_thread(self.merge, by["Merged"], by["MergeFailed"])
         if "Returned" in by:
@@ -242,6 +245,22 @@ class Bench:
             return Engine.fill(failed, {"reason": str(error), "outcome": "not_done"})
         self.ended(workspace)
         return Engine.fill(merged, {"merge": merge, "outcome": "done"})
+
+    def checkpointed(self, checkpointed: Template) -> Any:
+        """Handle ``Checkpoint``: commit partial progress, keep the worktree and
+        return ``outcome='fixes'`` while ``attempt < passes``; otherwise remove
+        it with ``outcome='not_done'``."""
+        task: str = checkpointed["in"]["taskId"]
+        attempt: int = checkpointed["in"]["attempt"]
+        workspace = self.kept(task)
+        if not workspace.ended:
+            commit = self.committed(workspace, attempt, label="Checkpoint")
+        else:
+            commit = Git(Path(workspace.repository)).head(workspace.branch)
+        if attempt < self.passes:
+            return Engine.fill(checkpointed, {"commit": commit, "outcome": "fixes"})
+        self.ended(workspace)
+        return Engine.fill(checkpointed, {"commit": commit, "outcome": "not_done"})
 
     def returned(self, returned: Template) -> Any:
         """Handle ``Return``: keep the worktree and return ``outcome='fixes'``
@@ -322,11 +341,11 @@ class Bench:
 
     # -- git operations ---------------------------------------------------------------
 
-    def committed(self, workspace: Workspace, attempt: int) -> str:
+    def committed(self, workspace: Workspace, attempt: int, *, label: str = "Patch") -> str:
         """Commit any pending changes in *workspace* and return the branch ``HEAD`` SHA."""
         tree = Git(Path(workspace.tree))
-        if tree.commit(f"Patch {attempt} of {workspace.task}"):
-            log.info("committed Patch %d of %s", attempt, workspace.task)
+        if tree.commit(f"{label} {attempt} of {workspace.task}"):
+            log.info("committed %s %d of %s", label, attempt, workspace.task)
         return tree.head()
 
     def made(self, task: str, project: str) -> Workspace:
@@ -539,8 +558,8 @@ class Workshop(RoleActor[WorkshopConfig]):
 
     def continued(self, runtime: Runtime, protocol: Protocol, role: str, finished: DispatchFinished) -> None:
         """After ``Work/workshop`` completes a dispatch, if it accepted
-        ``Returned(outcome="fixes")`` with ``attempt < passes``, submit
-        ``Assign`` for the next pass."""
+        ``Returned(outcome="fixes")`` or ``Checkpointed(outcome="fixes")`` with
+        ``attempt < passes``, submit ``Assign`` for the next pass."""
         result = finished.result
         if result["protocol"] != protocol.content_hash or result["role"] != role:
             return
@@ -551,8 +570,8 @@ class Workshop(RoleActor[WorkshopConfig]):
 
     def resume_passes(self, runtime: Runtime, directory: Directory) -> None:
         """On startup (``ctx.ready``), scan open workspaces and open the
-        successor pass for any returned pass whose next pass was not yet
-        submitted before a crash."""
+        successor pass for any returned or checkpointed pass whose next pass
+        was not yet submitted before a crash."""
         workshop = runtime.acting(self.config.role)
         for workspace in directory.open_workspaces():
             attempt = 1
@@ -565,12 +584,13 @@ class Workshop(RoleActor[WorkshopConfig]):
 
     def maybe_open_next(self, runtime: Runtime, keys: dict[str, Any]) -> bool:
         """Open pass ``attempt + 1`` when *keys* holds ``Returned(outcome="fixes")``
-        with ``attempt < passes`` and the successor pass does not exist yet."""
+        or ``Checkpointed(outcome="fixes")`` with ``attempt < passes`` and the
+        successor pass does not exist yet."""
         record = runtime.acting(self.config.role).record(keys)
         if record is None:
             return False
         sent_messages = {message for cell in record["cells"] for message in cell["messages"]}
-        if "Returned" not in sent_messages:
+        if "Returned" not in sent_messages and "Checkpointed" not in sent_messages:
             return False
         vals: dict[str, Any] = {name: value for cell in record["cells"] for name, value in cell["values"].items()}
         if vals.get("outcome") != "fixes":
@@ -587,6 +607,7 @@ class Workshop(RoleActor[WorkshopConfig]):
         if opening is None:
             return False
         [template] = [template for template in opening["templates"] if template["message"] == "Assign"]
+        prior_fix = vals["fix"] if "Returned" in sent_messages else vals["checkpoint"]
         tx = Engine.fill(
             template,
             {
@@ -598,7 +619,7 @@ class Workshop(RoleActor[WorkshopConfig]):
                 "assignedBy": vals["assignedBy"],
                 "attempt": attempt + 1,
                 "priorCommit": vals["commit"],
-                "priorFix": vals["fix"],
+                "priorFix": prior_fix,
             },
         )
         submitted = lead.submit(tx, by="workshop")

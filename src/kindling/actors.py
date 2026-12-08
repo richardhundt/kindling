@@ -36,7 +36,9 @@ from tinderbox.actors.agent import ClosedToolset
 from tinderbox.actors.observing import AgUi, Observe
 from tinderbox.host import Actor
 from tinderbox.runtime import AgentConfig, AgentRole, Runtime, Toolsets
+from tinderbox.service import KnowledgeService
 
+from kindling.hydration import KbHydrationCapability
 from kindling.skills import SkillCatalog
 
 _MUTATING_OR_EXEC_SUFFIXES = ("edit_file", "write_file", "run")
@@ -201,14 +203,15 @@ class SpecThenImplementActor(AgentActor):
 
 
 class SkillAwareAgentRole(AgentRole):
-    """``AgentRole`` subclass that appends the role's ``SkillCatalog`` index to its brief.
+    """``AgentRole`` subclass that appends the role's ``SkillCatalog`` index to its brief
+    and attaches ``KbHydrationCapability`` so symbolic KB context is pushed at turn start.
 
     Used by in-band protocol roles such as ``Work/specifier`` and ``Work/worker``
     so each role knows which procedural skills it can load via ``skills_read``
-    while keeping system prompts compact.
+    while keeping system prompts compact and eliminating redundant KB probing.
     """
 
-    needs = (Runtime, Toolsets, SkillCatalog)
+    needs = (Runtime, Toolsets, SkillCatalog, KnowledgeService)
 
     def _effective_brief(self, catalog: SkillCatalog) -> str:
         skills = catalog.for_role(self.config.role)
@@ -222,10 +225,12 @@ class SkillAwareAgentRole(AgentRole):
         config = self.config
         toolsets = ctx.get(Toolsets)
         catalog = ctx.get(SkillCatalog)
+        knowledge = ctx.get(KnowledgeService)
         prompts = self.prompts(ctx.root)
         effective_settings = dict(config.settings)
         if config.limits.max_tokens is not None and "max_tokens" not in effective_settings:
             effective_settings["max_tokens"] = config.limits.max_tokens
+        caps = [*self.capabilities(ctx), KbHydrationCapability(knowledge)]
         return self.kind(
             protocol,
             self.model(),
@@ -237,7 +242,7 @@ class SkillAwareAgentRole(AgentRole):
             attempts=config.attempts,
             settings=cast(ModelSettings, effective_settings) if effective_settings else None,
             observe=ctx.get(Runtime).emit_agent_event,
-            capabilities=self.capabilities(ctx),
+            capabilities=caps,
             harness=lambda: self.harness_metadata(toolsets, prompts),
         )
 
