@@ -38,8 +38,10 @@ from tinderbox.host import Actor
 from tinderbox.runtime import AgentConfig, AgentRole, Runtime, Toolsets
 from tinderbox.service import KnowledgeService
 
+from kindling.capabilities import PassBudgetCapability
 from kindling.hydration import KbHydrationCapability
 from kindling.skills import SkillCatalog
+from kindling.workshop import WorkshopInfo
 
 _MUTATING_OR_EXEC_SUFFIXES = ("edit_file", "write_file", "run")
 
@@ -211,7 +213,7 @@ class SkillAwareAgentRole(AgentRole):
     while keeping system prompts compact and eliminating redundant KB probing.
     """
 
-    needs = (Runtime, Toolsets, SkillCatalog, KnowledgeService)
+    needs = (Runtime, Toolsets, SkillCatalog, KnowledgeService, WorkshopInfo)
 
     def _effective_brief(self, catalog: SkillCatalog) -> str:
         skills = catalog.for_role(self.config.role)
@@ -226,11 +228,12 @@ class SkillAwareAgentRole(AgentRole):
         toolsets = ctx.get(Toolsets)
         catalog = ctx.get(SkillCatalog)
         knowledge = ctx.get(KnowledgeService)
+        workshop = ctx.get(WorkshopInfo)
         prompts = self.prompts(ctx.root)
         effective_settings = dict(config.settings)
         if config.limits.max_tokens is not None and "max_tokens" not in effective_settings:
             effective_settings["max_tokens"] = config.limits.max_tokens
-        caps = [*self.capabilities(ctx), KbHydrationCapability(knowledge)]
+        caps = [*self.capabilities(ctx), KbHydrationCapability(knowledge), PassBudgetCapability(workshop.passes)]
         return self.kind(
             protocol,
             self.model(),

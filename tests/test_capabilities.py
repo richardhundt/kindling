@@ -11,7 +11,7 @@ from pydantic_ai.models import ModelRequestContext, ModelRequestParameters
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.usage import RunUsage, UsageLimits
 
-from kindling.capabilities import TurnBudget, turn_budget
+from kindling.capabilities import PassBudgetCapability, TurnBudget, turn_budget
 
 
 def _ctx(requests: int, limit: int | None = 20, run_id: str = "run-1") -> Any:
@@ -177,3 +177,37 @@ async def test_turn_budget_verification_reserve_withholds_read_tools_until_run()
         "shell_edit_file",
         "shell_run",
     }
+
+
+@pytest.mark.asyncio
+async def test_pass_budget_capability_warns_worker_on_final_pass_work_and_decide() -> None:
+    cap = PassBudgetCapability(max_passes=3)
+
+    def _turn_ctx(attempt: int, templates: list[str], requests: int = 0) -> Any:
+        turn = {
+            "record": {"cells": [{"values": {"attempt": attempt}}]},
+            "templates": [{"message": m} for m in templates],
+        }
+        return SimpleNamespace(
+            run_id="r-pass",
+            usage=RunUsage(requests=requests),
+            deps=SimpleNamespace(turn=turn),
+        )
+
+    # Non-final pass work: informs remaining passes; decide untouched.
+    p1_work = await cap.before_model_request(_turn_ctx(1, ["Patch", "Checkpoint"]), _req_ctx())
+    assert any("Pass 1 of 3: 2 fresh-context follow-up pass(es) remain" in t for t in _user_texts(p1_work))
+    p1_decide = await cap.before_model_request(_turn_ctx(1, ["Patch", "Checkpoint"]), _req_ctx(structured=True))
+    assert _user_texts(p1_decide) == ["Work now"]
+
+    # Final pass work & decide: explicit Patch-not-Checkpoint directive.
+    p3_work = await cap.before_model_request(_turn_ctx(3, ["Patch", "Checkpoint"]), _req_ctx())
+    assert any("FINAL PASS (3 of 3)" in t and "do NOT send `Checkpoint`" in t for t in _user_texts(p3_work))
+    p3_decide = await cap.before_model_request(_turn_ctx(3, ["Patch", "Checkpoint"]), _req_ctx(structured=True))
+    assert any("FINAL PASS (3 of 3)" in t and "MUST choose `Patch`" in t for t in _user_texts(p3_decide))
+
+    # Specifier turn (no Checkpoint template): concise pass label only.
+    spec_work = await cap.before_model_request(_turn_ctx(3, ["Specified"]), _req_ctx(editable=False))
+    assert any("[Pass 3 of 3.]" in t for t in _user_texts(spec_work))
+    spec_decide = await cap.before_model_request(_turn_ctx(3, ["Specified"]), _req_ctx(structured=True, editable=False))
+    assert _user_texts(spec_decide) == ["Work now"]

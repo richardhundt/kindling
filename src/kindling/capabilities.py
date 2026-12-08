@@ -227,3 +227,83 @@ class TurnBudget(AbstractCapability[Any]):
 def turn_budget() -> TurnBudget:
     """Zero-arg factory for ``AgentConfig.capabilities`` (`kindling.capabilities:turn_budget`)."""
     return TurnBudget()
+
+
+def _attempt_from_turn(turn: dict[str, Any]) -> int | None:
+    record = turn.get("record") or {}
+    for cell in record.get("cells") or []:
+        values = cell.get("values") or {}
+        attempt = values.get("attempt")
+        if isinstance(attempt, int) and not isinstance(attempt, bool):
+            return attempt
+    return None
+
+
+def _has_template(turn: dict[str, Any], message_name: str) -> bool:
+    return any(isinstance(t, dict) and t.get("message") == message_name for t in (turn.get("templates") or ()))
+
+
+class PassBudgetCapability(AbstractCapability[Any]):
+    """Tell ``Work`` agents which pass they are on (``attempt`` of ``max_passes``).
+
+    On the final pass (``attempt >= max_passes``) for a role that offers
+    ``Checkpoint`` (``Work/worker``), injects an explicit directive during both
+    ``work`` and ``decide`` so the worker submits ``Patch`` instead of ending
+    the task as ``not_done`` via ``Checkpoint``.
+    """
+
+    def __init__(self, max_passes: int) -> None:
+        self.max_passes = max(1, max_passes)
+
+    async def before_model_request(
+        self,
+        ctx: RunContext[Any],
+        request_context: ModelRequestContext,
+    ) -> ModelRequestContext:
+        if ctx.usage.requests != 0 or not request_context.messages:
+            return request_context
+        deps = getattr(ctx, "deps", None)
+        turn = getattr(deps, "turn", None)
+        if not isinstance(turn, dict):
+            return request_context
+        attempt = _attempt_from_turn(turn)
+        if attempt is None:
+            return request_context
+
+        is_decide = request_context.model_request_parameters.output_object is not None
+        has_checkpoint = _has_template(turn, "Checkpoint")
+        is_final = attempt >= self.max_passes
+
+        notice: str | None = None
+        if is_decide:
+            if has_checkpoint and is_final:
+                notice = (
+                    f"[FINAL PASS ({attempt} of {self.max_passes}): NO follow-up pass will open after this turn. "
+                    "You MUST choose `Patch` so your committed changes are checked and reviewed — "
+                    "choosing `Checkpoint` on the final pass ends the task as `not_done` without merging!]"
+                )
+        else:
+            if has_checkpoint:
+                if is_final:
+                    notice = (
+                        f"[FINAL PASS ({attempt} of {self.max_passes}): NO follow-up pass exists after this turn. "
+                        "Finish and verify your edits, and submit `Patch` when deciding — do NOT send `Checkpoint`.]"
+                    )
+                else:
+                    left = self.max_passes - attempt
+                    notice = (
+                        f"[Pass {attempt} of {self.max_passes}: {left} fresh-context follow-up pass(es) remain "
+                        "if you need to `Checkpoint` partial progress and continue in a clean context.]"
+                    )
+            else:
+                notice = f"[Pass {attempt} of {self.max_passes}.]"
+
+        if not notice:
+            return request_context
+        messages = list(request_context.messages)
+        last = messages[-1]
+        if isinstance(last, ModelRequest):
+            messages[-1] = replace(last, parts=[*last.parts, UserPromptPart(content=notice)])
+        else:
+            messages.append(ModelRequest(parts=[UserPromptPart(content=notice)]))
+        return replace(request_context, messages=messages)

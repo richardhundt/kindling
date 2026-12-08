@@ -140,7 +140,7 @@
       Checkpoint: Save partial progress and request a fresh-context follow-up pass when meaningful work or failing tests still remain (do NOT send Patch if the task is incomplete).
       checkpoint: Structured handoff for the next pass — what is completed and committed, what remains to finish, and any dead ends or hypotheses already ruled out.
     # Limits: request_limit, tool_calls_limit, context_window, max_tokens.
-    limits: {request_limit: 50}
+    limits: {request_limit: 30}
     attempts: 3
     capabilities: [kindling.capabilities:turn_budget, kindling.verifiers:skill_verifiers]
     # Per-request model settings: temperature (1.0 recommended for reasoning models),

@@ -111,6 +111,7 @@ class WorkshopInfo:
     default_image: str | None = None
     limit: float = 120.0
     contained: bool = False
+    passes: int = 3
 
 
 class WorkshopConfig(RoleConfig):
@@ -490,6 +491,7 @@ class Workshop(RoleActor[WorkshopConfig]):
                 default_image=self.config.image,
                 limit=self.config.limit,
                 contained=self.contained,
+                passes=self.config.passes,
             ),
         )
         ctx.on(Dispatching, lambda dispatching, next: self.held(bench, dispatching, next))
