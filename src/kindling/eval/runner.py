@@ -522,7 +522,9 @@ async def run_eval_with_actor(
                 seen_attempt = 1
                 pass_deadline = t0 + timeout_per_task
                 print(f"[eval] starting {task.id} ({task.repo}@{task.base_commit[:7]})...", flush=True)
-                lead.submit(tx, by="eval")
+                submitted = lead.submit(tx, by="eval")
+                if submitted["outcome"]["outcome"] != "accepted":
+                    raise RuntimeError(f"eval Assign refused for {task.id}: {submitted['outcome']}")
 
                 while True:
                     entries_so_far = log.read(0, 10000)
@@ -803,7 +805,9 @@ async def run_eval_with_slice(
                 seen_events = 0
                 slice_count = 1
                 print(f"[eval:slice] starting {task.id} (depth={max_depth}, force_root={force_root_decompose}, {task.repo}@{task.base_commit[:7]})...", flush=True)
-                lead.submit(tx, by="eval")
+                submitted = lead.submit(tx, by="eval")
+                if submitted["outcome"]["outcome"] != "accepted":
+                    raise RuntimeError(f"eval AssignSlice refused for {task.id}: {submitted['outcome']}")
 
                 while True:
                     entries_so_far = log.read(0, 20000)

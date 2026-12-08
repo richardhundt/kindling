@@ -883,10 +883,10 @@ class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
             summary = str(vals.get("implSummary") or vals.get("sealSummary") or "")
             error = str(vals.get("failReason") or vals.get("decomposeError") or vals.get("unavailableReason") or "")
 
-            # Case A: surgical repair leaf completed -> fuse and open next reduce round.
+            # Case A: surgical repair leaf completed -> fuse, unblock dependent children if any, else open next reduce round.
             if state.pending_repair_id and child_logical == state.pending_repair_id:
                 merge_err: str | None = None
-                if outcome == "sealed" and commit:
+                if commit:
                     new_head, merge_err = await asyncio.to_thread(
                         self._bench.fuse_child_commit, parent_logical, commit, child_logical
                     )
@@ -904,53 +904,76 @@ class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
                     }
                 )
                 state.pending_repair_id = None
-                # Re-run parent check after repair fusion.
-                parent_ws = self._bench.directory.get(slice_workspace_id(parent_logical))
-                if parent_ws is not None and not parent_ws.ended:
+
+                # If the repair leaf succeeded cleanly and dependent DAG children were
+                # previously blocked by a failed prerequisite, unblock them and resume the DAG!
+                resumed_dag = False
+                if outcome == "sealed" and not merge_err:
+                    blocked = [c for c in state.children if c.status == "failed" and c.error == "blocked by failed dependency"]
+                    if blocked:
+                        for c in state.children:
+                            if c.status == "failed" and c.error != "blocked by failed dependency":
+                                c.status = "sealed"
+                                c.commit = commit or c.commit
+                                c.check = check
+                                c.summary = (c.summary + f" [repaired by {child_logical}: {summary}]").strip()
+                                c.error = ""
+                        for c in blocked:
+                            c.status = "pending"
+                            c.error = ""
+                        state.status = "decomposed"
+                        self._bench.store.put(state)
+                        resumed_dag = True
+
+                if not resumed_dag:
+                    parent_ws = self._bench.directory.get(slice_workspace_id(parent_logical))
                     if merge_err:
                         state.combined_check = "failed"
-                    else:
+                    elif parent_ws is not None and not parent_ws.ended and state.check_cmd:
                         state.combined_check = await self._bench._run_check(
-                            parent_ws, state.combined_commit, state.check_cmd or None
+                            parent_ws, state.combined_commit, state.check_cmd
                         )
-                state.active_round += 1
-                state.status = "reducing"
-                self._bench.store.put(state)
-                self._submit_assign(
-                    runtime,
-                    slice_id=reduce_slice_id(parent_logical, state.active_round),
-                    task_id=state.task_id,
-                    project_id=state.project_id,
-                    parent_id=state.parent_id,
-                    depth=state.depth,
-                    round_num=state.active_round,
-                    base_commit=state.base_commit,
-                    goal=state.goal,
-                    target_files=state.target_files,
-                    check_cmd=state.check_cmd,
-                    contract=state.contract,
-                    prior_context=json.dumps(state.repair_history[-1]),
-                )
-                return
+                    else:
+                        state.combined_check = check if check != "none" else ("passed" if outcome == "sealed" else "failed")
+                    state.active_round += 1
+                    state.status = "reducing"
+                    self._bench.store.put(state)
+                    self._submit_assign(
+                        runtime,
+                        slice_id=reduce_slice_id(parent_logical, state.active_round),
+                        task_id=state.task_id,
+                        project_id=state.project_id,
+                        parent_id=state.parent_id,
+                        depth=state.depth,
+                        round_num=state.active_round,
+                        base_commit=state.base_commit,
+                        goal=state.goal,
+                        target_files=list(state.target_files),
+                        check_cmd=state.check_cmd,
+                        contract=state.contract,
+                        prior_context=json.dumps(state.repair_history[-1]),
+                    )
+                    return
 
-            # Case B: regular DAG child completed -> record result, fuse commit, advance DAG.
-            target = next((c for c in state.children if c.full_slice_id == child_logical), None)
-            if target is None:
-                return
-            target.status = "sealed" if outcome == "sealed" else "failed"
-            target.commit = commit
-            target.check = check
-            target.summary = summary
-            target.error = error
-            if target.status == "sealed" and commit and child_logical not in state.merged_children:
-                new_head, merge_err = await asyncio.to_thread(
-                    self._bench.fuse_child_commit, parent_logical, commit, child_logical
-                )
-                state.combined_commit = new_head
-                state.merged_children.append(child_logical)
-                if merge_err:
-                    state.merge_errors.append(merge_err)
-            self._bench.store.put(state)
+            # Case B: regular DAG child completed -> record result, fuse commit (even partial work on failed check so reducer/repair sees it), advance DAG.
+            if not (state.pending_repair_id is None and any(r.get("repairId") == child_logical for r in state.repair_history)):
+                target = next((c for c in state.children if c.full_slice_id == child_logical), None)
+                if target is None:
+                    return
+                target.status = "sealed" if outcome == "sealed" else "failed"
+                target.commit = commit
+                target.check = check
+                target.summary = summary
+                target.error = error
+                if commit and child_logical not in state.merged_children:
+                    new_head, merge_err = await asyncio.to_thread(
+                        self._bench.fuse_child_commit, parent_logical, commit, child_logical
+                    )
+                    state.combined_commit = new_head
+                    state.merged_children.append(child_logical)
+                    if merge_err:
+                        state.merge_errors.append(merge_err)
+                self._bench.store.put(state)
 
         await self._advance_tree(runtime, parent_logical)
 
@@ -1004,23 +1027,24 @@ class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
                         else None
                     )
                     state.combined_check = await self._bench._run_check(parent_ws, state.combined_commit, check_cmd)
-                state.active_round = 1
+                next_round = state.active_round + 1
+                state.active_round = next_round
                 state.status = "reducing"
                 self._bench.store.put(state)
                 self._submit_assign(
                     runtime,
-                    slice_id=reduce_slice_id(parent_logical, 1),
+                    slice_id=reduce_slice_id(parent_logical, next_round),
                     task_id=state.task_id,
                     project_id=state.project_id,
                     parent_id=state.parent_id,
                     depth=state.depth,
-                    round_num=1,
+                    round_num=next_round,
                     base_commit=state.base_commit,
                     goal=state.goal,
-                    target_files=state.target_files,
+                    target_files=list(state.target_files),
                     check_cmd=state.check_cmd,
                     contract=state.contract,
-                    prior_context="",
+                    prior_context=json.dumps(state.repair_history[-1]) if state.repair_history else "",
                 )
 
     def _submit_assign(

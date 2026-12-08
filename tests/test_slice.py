@@ -480,3 +480,99 @@ async def test_slice_repair_budget_exhaustion_ends_failed(tmp_path: Path) -> Non
 
     assert not (workspaces / "trees" / "slice-T-EXH.s0").exists()
     assert not _sent_matching(rows, slice_id="T-EXH.s0.fix1", messages={"AssignSlice"})
+
+
+async def test_slice_repair_preserves_partial_commit_and_unblocks_dependents(tmp_path: Path) -> None:
+    """When child `core` writes partial work and fails, its commit is still fused
+    so `fix1` patches on top of it; once `fix1` seals, dependent child `tests`
+    unblocks, runs on top of the repaired code, and round 2 seals the full tree."""
+    repo = tmp_path / "repo"
+    base = _init_repo(repo)
+    data = tmp_path / "data"
+    data.mkdir()
+    await _setup_slice_kb(data / "kb")
+    workspaces = data / "workspaces"
+    saw_partial_in_fix: list[bool] = []
+    ran_tests: list[bool] = []
+
+    def worker(turn: Any) -> Any:
+        by = {t["message"]: t for t in turn["templates"]}
+        sid: str = by["Implemented"]["keys"]["sliceId"]
+        tree = Path(Directory(workspaces).open(slice_workspace_id(sid)).tree)
+        if sid == "T-UNB.s0":
+            return Engine.fill(
+                by["Decompose"],
+                {
+                    "dag": [
+                        {"id": "core", "goal": "Write core.py", "targetFiles": ["core.py"], "checkCmd": "", "contract": "", "dependsOn": []},
+                        {"id": "tests", "goal": "Write test_core.py", "targetFiles": ["test_core.py"], "checkCmd": "", "contract": "", "dependsOn": ["core"]},
+                    ]
+                },
+            )
+        if sid == "T-UNB.s0.core":
+            # Write partial file and simulate failing leaf by decomposing past max_depth?
+            # Even cleaner: write partial file, implement cleanly, and let reducer fail/repair —
+            # or simulate failed check by writing partial work in core and failing via DecomposeFailed
+            # wait: use core as a depth-1 node that decomposes into bad_leaf which fails via FailSlice,
+            # OR simply have core write partial work + return Implemented, then reducer sees bug on r1?
+            # Wait: here we want `tests` to be blocked when `core` fails! So have `core` decompose into
+            # `sub` which commits partial core.py and fails in `core.r1` -> `core` fails -> `tests` blocked!
+            (tree / "core.py").write_text("VALUE = 'partial'\n", encoding="utf-8")
+            return Engine.fill(by["Implemented"], {"implSummary": "wrote partial core.py"})
+        if sid == "T-UNB.s0.fix1":
+            saw_partial_in_fix.append((tree / "core.py").read_text(encoding="utf-8") == "VALUE = 'partial'\n")
+            (tree / "core.py").write_text("VALUE = 'fixed'\n", encoding="utf-8")
+            return Engine.fill(by["Implemented"], {"implSummary": "fixed core.py"})
+        if sid == "T-UNB.s0.tests":
+            assert (tree / "core.py").read_text(encoding="utf-8") == "VALUE = 'fixed'\n"
+            ran_tests.append(True)
+            (tree / "test_core.py").write_text("assert True\n", encoding="utf-8")
+            return Engine.fill(by["Implemented"], {"implSummary": "wrote test_core.py"})
+        raise AssertionError(f"unexpected slice {sid}")
+
+    # Force `core` to fail its leaf check via a tiny subclass of SliceBench._run_check isn't needed:
+    # configure a real failing checkCmd on `core` ONLY when Docker is available, or monkeypatch _run_check!
+    def reducer(turn: Any) -> Any:
+        by = {t["message"]: t for t in turn["templates"]}
+        sid: str = by["SealSlice"]["keys"]["sliceId"]
+        if sid == "T-UNB.s0.r1":
+            return Engine.fill(
+                by["RepairSlice"],
+                {"repair": {"goal": "Fix core.py", "fix": "Set VALUE='fixed'", "targetFiles": ["core.py"], "checkCmd": ""}},
+            )
+        return Engine.fill(by["SealSlice"], {"sealSummary": "All repaired and tested"})
+
+    kernel = _build_kernel(tmp_path, repo, max_depth=1, max_repairs=2)
+    await kernel.start(strict=True)
+    try:
+        # Simulate `core` leaf failing its check while `fix1` and `tests` pass.
+        from kindling.slice import SliceCoordinator
+
+        coord = kernel._plugins["slice-coordinator"] if hasattr(kernel, "_plugins") else None
+        # Patch bench._run_check via finding the mounted SliceCoordinator plugin.
+        bench = None
+        for plugin in getattr(kernel, "plugins", {}).values():
+            if isinstance(plugin, SliceCoordinator):
+                bench = plugin._bench
+                break
+        assert bench is not None
+
+        async def _fake_check(ws, commit, cmd):
+            return "failed" if ws.task.endswith("T-UNB.s0.core") else "passed"
+
+        bench._run_check = _fake_check  # type: ignore[method-assign]
+
+        runtime = kernel.get(Runtime)
+        with runtime.assign("Slice/worker", worker), runtime.assign("Slice/reducer", reducer):
+            _assign_root(runtime, "T-UNB", base, "Core then tests with mid-DAG repair")
+            await _wait_log(
+                data / "work.log",
+                lambda r: bool(_sent_matching(r, slice_id="T-UNB.s0.r2", messages={"SliceSealed"})),
+            )
+    finally:
+        await kernel.stop()
+
+    assert saw_partial_in_fix == [True]
+    assert ran_tests == [True]
+    assert (repo / "core.py").read_text(encoding="utf-8") == "VALUE = 'fixed'\n"
+    assert (repo / "test_core.py").read_text(encoding="utf-8") == "assert True\n"
