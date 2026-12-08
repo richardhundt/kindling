@@ -55,7 +55,11 @@ def test_parse_and_validate_dag_checks_cycles_bounds_and_ids() -> None:
     with pytest.raises(DagValidationError, match="max_depth"):
         parse_and_validate_dag(good, depth=2, max_depth=2, existing_slices=1, max_slices=8)
 
-    # Slice budget exceeded.
+    # Per-node max_children exceeded.
+    with pytest.raises(DagValidationError, match="max_children"):
+        parse_and_validate_dag(good, depth=0, max_depth=2, existing_slices=1, max_slices=20, max_children=1)
+
+    # Slice circuit-breaker exceeded.
     with pytest.raises(DagValidationError, match="max_slices"):
         parse_and_validate_dag(good, depth=0, max_depth=2, existing_slices=7, max_slices=8)
 
@@ -108,15 +112,15 @@ async def test_slice_depth_capability_guides_worker_and_reducer() -> None:
             if isinstance(p, UserPromptPart) and isinstance(p.content, str)
         ]
 
-    def _ctx(depth: int, round_num: int, templates: list[str]) -> Any:
+    def _ctx(depth: int, round_num: int, templates: list[str], task_id: str = "T-1") -> Any:
         turn = {
-            "record": {"cells": [{"values": {"depth": depth, "round": round_num}}]},
+            "record": {"cells": [{"values": {"depth": depth, "round": round_num, "taskId": task_id}}]},
             "templates": [{"message": m} for m in templates],
         }
         return SimpleNamespace(usage=RunUsage(requests=0), deps=SimpleNamespace(turn=turn))
 
     # Up-front DAG mode (max_depth=1, force_root_decompose=True): read-only tools only at root!
-    upfront = SliceDepthCapability(SliceInfo(max_depth=1, max_slices=8, max_repairs=2, force_root_decompose=True))
+    upfront = SliceDepthCapability(SliceInfo(max_depth=1, max_children=4, max_slices=20, max_repairs=2, force_root_decompose=True))
     root_work = await upfront.before_model_request(_ctx(0, 0, ["Implemented", "Decompose"]), _req())
     assert any("ROOT DECOMPOSER" in t for t in _texts(root_work))
     assert {td.name for td in root_work.model_request_parameters.function_tools} == {"shell_read_file", "shell_grep_files"}
@@ -124,9 +128,21 @@ async def test_slice_depth_capability_guides_worker_and_reducer() -> None:
     assert any("LEAF SLICE" in t and "do NOT choose `Decompose`" in t for t in _texts(leaf_decide))
 
     # Dynamic recursive mode (max_depth=2, force_root_decompose=False).
-    dyn = SliceDepthCapability(SliceInfo(max_depth=2, max_slices=12, max_repairs=1, force_root_decompose=False))
-    mid_work = await dyn.before_model_request(_ctx(1, 0, ["Implemented", "Decompose"]), _req())
+    dyn = SliceDepthCapability(
+        SliceInfo(
+            max_depth=2,
+            max_children=5,
+            max_slices=10,
+            max_repairs=1,
+            force_root_decompose=False,
+            count_for_task=lambda tid: 9 if tid == "T-FULL" else 3,
+        )
+    )
+    mid_work = await dyn.before_model_request(_ctx(1, 0, ["Implemented", "Decompose"], task_id="T-OK"), _req())
     assert any("RECURSIVE SLICE (depth 1 of 2)" in t for t in _texts(mid_work))
+    # Circuit breaker tripped (9/10 allocated -> remaining=1 < 2): gracefully degrades to LEAF SLICE!
+    cb_work = await dyn.before_model_request(_ctx(1, 0, ["Implemented", "Decompose"], task_id="T-FULL"), _req())
+    assert any("LEAF SLICE" in t and "circuit-breaker reached (9/10" in t for t in _texts(cb_work))
     # Reducer past max_repairs gets final-round directive.
     red_final = await dyn.before_model_request(_ctx(0, 2, ["SealSlice", "RepairSlice", "FailSlice"]), _req(structured=True))
     assert any("FINAL REDUCE ROUND" in t for t in _texts(red_final))
@@ -584,3 +600,43 @@ async def test_slice_repair_preserves_partial_commit_and_unblocks_dependents(tmp
     assert ran_tests == [True]
     assert (repo / "core.py").read_text(encoding="utf-8") == "VALUE = 'fixed'\n"
     assert (repo / "test_core.py").read_text(encoding="utf-8") == "assert True\n"
+
+
+@pytest.mark.asyncio
+async def test_slice_persisted_check_readable_by_review_check(tmp_path: Path) -> None:
+    """``SliceBench._keep_check`` and ``copy_check`` persist ``Checked`` JSON in
+    the exact location ``Review.check`` reads for ``Slice/reducer``."""
+    from fastmcp import Client
+    from kindling.review import server as review_server
+    from kindling.slice import SliceBench, SliceStore
+    from kindling.workshop import Checked, Repository, WorkshopInfo
+
+    repo = tmp_path / "repo"
+    base = _init_repo(repo)
+    directory = Directory(tmp_path / "workspaces")
+    info = WorkshopInfo(
+        directory=directory.root,
+        docker="docker",
+        repositories={"demo": Repository(path=str(repo), branch="main")},
+        root=tmp_path,
+    )
+    bench = SliceBench(directory, SliceStore(directory.root), info)
+    child_ws = bench.make_workspace("T-CHK.s0.core", "demo", base)
+    parent_ws = bench.make_workspace("T-CHK.s0", "demo", base)
+    (Path(child_ws.tree) / "a.py").write_text("x = 1\n", encoding="utf-8")
+    child_sha = bench._commit_tree(child_ws, "child commit")
+    bench._keep_check(
+        child_ws.task,
+        Checked(task=child_ws.task, commit=child_sha, check="pytest -q", result="failed", status=1, output="exit status 1\nAssertionError: boom"),
+    )
+    fused_sha, err = bench.fuse_child_commit("T-CHK.s0", child_sha, "T-CHK.s0.core")
+    assert err is None
+    bench.copy_check(child_ws.task, child_sha, parent_ws.task, fused_sha)
+
+    meta = {"tinderbox": {"protocol": "Slice", "role": "reducer", "keys": {"sliceId": "T-CHK.s0.r1"}}}
+    async with Client(review_server(directory)) as client:
+        res = await client.call_tool("check", {"commit": fused_sha}, meta=meta)
+    text = "".join(getattr(b, "text", "") for b in res.content)
+    assert "command: pytest -q" in text
+    assert "result: failed" in text
+    assert "AssertionError: boom" in text

@@ -10,11 +10,12 @@ A turn has two steps. First you work using your workspace tools (staying strictl
   - `id`: short local slug (letters/digits/`-`/`_`, e.g. `core`, `tests`, `docs`)
   - `goal`: concise, self-contained sub-goal
   - `targetFiles`: list of file paths this child owns (keep parallel siblings disjoint!)
-  - `checkCmd`: targeted fast command to verify this child (e.g. `pytest -q tests/test_foo.py`, or `""`)
+  - `checkCmd`: ALWAYS set a fast, targeted verification command (e.g. `pytest -q tests/test_foo.py` or `python -m py_compile ...`) so failures are caught locally inside the child slice!
   - `contract`: exact pinned function/class/field signatures and invariants so siblings stay compatible
   - `dependsOn`: list of sibling `id`s that must seal before this child runs (e.g. `["core"]` for `tests`)
 
 Workspace discipline:
 - Respect any pre-hydrated symbolic context, `contract`, and `priorContext`.
+- Batch independent `shell_read_file`, `shell_grep_files`, and `shell_edit_file` calls in parallel whenever possible to stay fast and budget-efficient.
 - If decomposing, do NOT edit files — inspect read-only (`shell_grep_files`, `shell_read_file`), pin exact signatures in `contract`, and emit a tight, acyclic DAG (typically 2–4 children).
 - If implementing a leaf, read only the exact line ranges you need, apply edits with `shell_edit_file` / `shell_write_file`, verify with `shell_run`, and inspect `shell_changes`.

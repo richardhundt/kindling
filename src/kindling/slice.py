@@ -26,6 +26,7 @@ import json
 import logging
 import re
 from collections import deque
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -44,8 +45,8 @@ from tinderbox.host import Actor, Turn
 from tinderbox.runtime import DispatchFinished, Dispatching, RoleActor, RoleConfig, Runtime
 
 from kindling.capabilities import _narrow_tools
-from kindling.sandbox import Place
-from kindling.workshop import WorkshopInfo
+from kindling.sandbox import HEAD_CAP, Place
+from kindling.workshop import Checked, WorkshopInfo
 from kindling.workspace import (
     Directory,
     Git,
@@ -132,10 +133,11 @@ def parse_and_validate_dag(
     max_depth: int,
     existing_slices: int,
     max_slices: int,
+    max_children: int = 5,
 ) -> list[ChildSliceSpec]:
     """Parse and validate a ``Decompose`` DAG payload (native Charter ``ChildSlice[]``
-    list or JSON string) against depth, slice budget, naming, reference, and
-    acyclicity constraints."""
+    list or JSON string) against depth, per-node fan-out (``max_children``),
+    circuit-breaker (``max_slices``), naming, reference, and acyclicity constraints."""
     if depth >= max_depth:
         raise DagValidationError(f"cannot decompose at depth {depth}: max_depth is {max_depth}")
     if isinstance(raw, str):
@@ -155,9 +157,13 @@ def parse_and_validate_dag(
 
     if not items:
         raise DagValidationError("DAG must contain at least one child slice")
+    if len(items) > max_children:
+        raise DagValidationError(
+            f"DAG requests {len(items)} child slice(s), exceeding per-node max_children={max_children}"
+        )
     if existing_slices + len(items) > max_slices:
         raise DagValidationError(
-            f"DAG requests {len(items)} child slice(s), exceeding max_slices={max_slices} "
+            f"DAG requests {len(items)} child slice(s), exceeding circuit-breaker max_slices={max_slices} "
             f"(already allocated {existing_slices})"
         )
 
@@ -318,9 +324,11 @@ class SliceInfo:
     """Typed Firebox service provided by ``SliceCoordinator`` for capabilities and tools."""
 
     max_depth: int
+    max_children: int
     max_slices: int
     max_repairs: int
     force_root_decompose: bool
+    count_for_task: Callable[[str], int] | None = None
 
 
 class SliceCoordinatorConfig(RoleConfig):
@@ -330,8 +338,10 @@ class SliceCoordinatorConfig(RoleConfig):
     reducer: str = "Slice/reducer"
     max_depth: int = Field(default=2, ge=0)
     """Maximum recursion depth (0 = flat leaves only, 1 = up-front DAG, 2+ = recursive)."""
-    max_slices: int = Field(default=12, ge=1)
-    """Maximum total slices allowed across a single task's decomposition tree."""
+    max_children: int = Field(default=5, ge=1)
+    """Maximum child slices per single ``Decompose`` fan-out (primary compositional bound)."""
+    max_slices: int = Field(default=20, ge=1)
+    """Task-wide safety circuit breaker capping total slices (degrades gracefully to leaf execution)."""
     max_repairs: int = Field(default=2, ge=0)
     """Maximum ``RepairSlice`` rounds per decomposed node before ending as failed."""
     force_root_decompose: bool = False
@@ -353,7 +363,8 @@ class SliceBench:
         info: WorkshopInfo,
         *,
         max_depth: int = 2,
-        max_slices: int = 12,
+        max_children: int = 5,
+        max_slices: int = 20,
         max_repairs: int = 2,
         merge_root_to_target: bool = False,
     ) -> None:
@@ -361,6 +372,7 @@ class SliceBench:
         self.store = store
         self.info = info
         self.max_depth = max_depth
+        self.max_children = max_children
         self.max_slices = max_slices
         self.max_repairs = max_repairs
         self.merge_root_to_target = merge_root_to_target
@@ -489,6 +501,7 @@ class SliceBench:
                 max_depth=self.max_depth,
                 existing_slices=self.store.count_for_task(task_id),
                 max_slices=self.max_slices,
+                max_children=self.max_children,
             )
         except DagValidationError as err:
             log.info("rejected DAG for %s: %s", sid, err)
@@ -664,6 +677,22 @@ class SliceBench:
             return repo_cfg.check if repo_cfg is not None else None
         return None
 
+    def _keep_check(self, task_key: str, done: Checked) -> None:
+        file = self.directory.checks(task_key) / f"{done.commit}.json"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = file.with_suffix(".json.new")
+        tmp.write_text(json.dumps(done.model_dump(), indent=2), encoding="utf-8")
+        tmp.replace(file)
+
+    def copy_check(self, from_task_key: str, from_commit: str, to_task_key: str, to_commit: str) -> None:
+        """Mirror a child/repair leaf's persisted ``Checked`` record onto the parent slice's
+        fused commit so ``review_check(combinedCommit)`` always shows the latest check output."""
+        src = self.directory.checks(from_task_key) / f"{from_commit}.json"
+        if not src.exists():
+            return
+        done = Checked.model_validate_json(src.read_text(encoding="utf-8"))
+        self._keep_check(to_task_key, done.model_copy(update={"task": to_task_key, "commit": to_commit}))
+
     async def _run_check(self, workspace: Workspace, commit: str, check_cmd: str | None) -> str:
         if not check_cmd:
             return "none"
@@ -678,8 +707,18 @@ class SliceBench:
         await self.info.slots.acquire()
         try:
             await self.info.containers.start(cname, image, place)
-            ran = await self.info.containers.run(cname, check_cmd, place.workspace, self.info.limit)
-            return "passed" if ran.status == 0 else "failed"
+            ran = await self.info.containers.run(cname, check_cmd, place.workspace, self.info.limit, head_bytes=HEAD_CAP)
+            result = "passed" if ran.status == 0 else "failed"
+            done = Checked(
+                task=workspace.task,
+                commit=commit,
+                check=check_cmd,
+                result=result,
+                status=ran.status,
+                output=ran.said(),
+            )
+            await asyncio.to_thread(self._keep_check, workspace.task, done)
+            return result
         finally:
             await self.info.containers.remove(cname)
             self.info.slots.release()
@@ -731,6 +770,7 @@ class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
             store,
             info,
             max_depth=self.config.max_depth,
+            max_children=self.config.max_children,
             max_slices=self.config.max_slices,
             max_repairs=self.config.max_repairs,
             merge_root_to_target=self.config.merge_root_to_target,
@@ -742,9 +782,11 @@ class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
             SliceInfo,
             SliceInfo(
                 max_depth=self.config.max_depth,
+                max_children=self.config.max_children,
                 max_slices=self.config.max_slices,
                 max_repairs=self.config.max_repairs,
                 force_root_decompose=self.config.force_root_decompose,
+                count_for_task=store.count_for_task,
             ),
         )
         ctx.on(Dispatching, lambda dispatching, next: self._on_dispatching(info, directory, dispatching, next))
@@ -935,6 +977,14 @@ class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
                             parent_ws, state.combined_commit, state.check_cmd
                         )
                     else:
+                        if commit and parent_ws is not None:
+                            await asyncio.to_thread(
+                                self._bench.copy_check,
+                                slice_workspace_id(child_logical),
+                                commit,
+                                parent_ws.task,
+                                state.combined_commit,
+                            )
                         state.combined_check = check if check != "none" else ("passed" if outcome == "sealed" else "failed")
                     state.active_round += 1
                     state.status = "reducing"
@@ -1021,6 +1071,16 @@ class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
                 parent_ws = self._bench.directory.get(slice_workspace_id(parent_logical))
                 if state.merge_errors or any(c.status == "failed" for c in state.children):
                     state.combined_check = "failed"
+                    if parent_ws is not None:
+                        failed_child = next((c for c in reversed(state.children) if c.status == "failed" and c.commit), None)
+                        if failed_child is not None:
+                            await asyncio.to_thread(
+                                self._bench.copy_check,
+                                slice_workspace_id(failed_child.full_slice_id),
+                                failed_child.commit,
+                                parent_ws.task,
+                                state.combined_commit,
+                            )
                 elif parent_ws is not None and not parent_ws.ended:
                     check_cmd = state.check_cmd or (
                         self._bench.info.repositories[state.project_id].check
@@ -1028,6 +1088,16 @@ class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
                         else None
                     )
                     state.combined_check = await self._bench._run_check(parent_ws, state.combined_commit, check_cmd)
+                    if state.combined_check == "none":
+                        checked_child = next((c for c in reversed(state.children) if c.commit and c.check != "none"), None)
+                        if checked_child is not None:
+                            await asyncio.to_thread(
+                                self._bench.copy_check,
+                                slice_workspace_id(checked_child.full_slice_id),
+                                checked_child.commit,
+                                parent_ws.task,
+                                state.combined_commit,
+                            )
                 next_round = state.active_round + 1
                 state.active_round = next_round
                 state.status = "reducing"
@@ -1130,9 +1200,20 @@ class SliceDepthCapability(AbstractCapability[Any]):
         notice: str | None = None
 
         if "Decompose" in templates:
-            if depth >= self.info.max_depth:
+            task_id = str(vals.get("taskId") or "")
+            allocated = self.info.count_for_task(task_id) if (self.info.count_for_task is not None and task_id) else 1
+            remaining_slices = max(0, self.info.max_slices - allocated)
+            fanout_cap = min(self.info.max_children, remaining_slices)
+            circuit_tripped = remaining_slices < 2
+
+            if depth >= self.info.max_depth or circuit_tripped:
+                why = (
+                    f"max recursion depth ({self.info.max_depth}) reached"
+                    if depth >= self.info.max_depth
+                    else f"task slice circuit-breaker reached ({allocated}/{self.info.max_slices} slices allocated)"
+                )
                 notice = (
-                    f"[LEAF SLICE (depth {depth} of {self.info.max_depth}): max recursion depth reached. "
+                    f"[LEAF SLICE (depth {depth} of {self.info.max_depth}): {why}. "
                     "Implement and verify this slice directly and choose `Implemented` — do NOT choose `Decompose`.]"
                 )
             elif depth == 0 and self.info.force_root_decompose:
@@ -1146,13 +1227,14 @@ class SliceDepthCapability(AbstractCapability[Any]):
                         )
                 notice = (
                     f"[ROOT DECOMPOSER (depth 0 of {self.info.max_depth}): inspect the repo read-only, pin exact "
-                    "interface contracts, and choose `Decompose` with a clean DAG of leaf slices — do NOT choose `Implemented`.]"
+                    f"interface contracts, and choose `Decompose` with a clean DAG of 2–{fanout_cap} leaf slices "
+                    "(set a targeted `checkCmd` on every child!) — do NOT choose `Implemented`.]"
                 )
             elif not is_decide:
                 notice = (
-                    f"[RECURSIVE SLICE (depth {depth} of {self.info.max_depth}): if this slice fits cleanly in <=10 steps, "
+                    f"[RECURSIVE SLICE (depth {depth} of {self.info.max_depth}): if this slice fits cleanly in <=12 steps, "
                     "implement and verify it directly (`Implemented`). If it spans multiple files or concerns, choose "
-                    "`Decompose` with a small DAG of child slices (`id`, `goal`, `targetFiles`, `checkCmd`, `contract`, `dependsOn`).]"
+                    f"`Decompose` with a small DAG of up to {fanout_cap} child slices (`id`, `goal`, `targetFiles`, `checkCmd`, `contract`, `dependsOn`).]"
                 )
         elif "SealSlice" in templates:
             if round_num > self.info.max_repairs:

@@ -139,7 +139,8 @@
   config:
     role: Slice/coordinator
     max_depth: 2
-    max_slices: 12
+    max_children: 5
+    max_slices: 20
     max_repairs: 2
     force_root_decompose: false
 

@@ -74,7 +74,8 @@
   config:
     role: Slice/coordinator
     max_depth: 2
-    max_slices: 12
+    max_children: 5
+    max_slices: 20
     max_repairs: 2
     force_root_decompose: false
 
@@ -132,7 +133,7 @@
     limits: {request_limit: 14}
     attempts: 3
     capabilities: [kindling.capabilities:turn_budget]
-    settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: false}
+    settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: true}
 
 - id: worker-agent
   name: kindling.actors:SkillAwareAgentRole
@@ -156,7 +157,7 @@
     # Per-request model settings: temperature (1.0 recommended for reasoning models),
     # timeout, parallel_tool_calls, thinking (false|minimal|low|medium|high|xhigh),
     # openai_reasoning_effort, or server-specific extra_body.
-    settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: false}
+    settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: true}
 
 - id: planner-agent
   name: agent
@@ -177,7 +178,7 @@
       summary: What you proposed, in a sentence.
     limits: {request_limit: 12}
     attempts: 3
-    settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: false}
+    settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: true}
 
 - id: reviewer-agent
   name: agent
@@ -199,7 +200,7 @@
       dropReason: Why the task cannot be completed as specified.
     limits: {request_limit: 12}
     attempts: 3
-    settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: false}
+    settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: true}
 
 - id: classifier-decision
   name: decision
@@ -234,7 +235,7 @@
       resolutionSummary: Concise summary of which files were resolved, how both sides were preserved, and what tests passed.
     limits: {request_limit: 12}
     attempts: 3
-    settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: false}
+    settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: true}
 
 - id: integrate-reviewer-agent
   name: agent
@@ -253,9 +254,9 @@
       RejectResolution: Reject the resolution if conflict markers remain, tests failed or were weakened, or changes were dropped.
       takenCommit: The exact resolvedCommit SHA from SealedResolution that you inspected and approve.
       dropReason: Concrete explanation of why the resolution was rejected.
-    limits: {request_limit: 10}
+    limits: {request_limit: 14}
     attempts: 3
-    settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: false}
+    settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: true}
 
 - id: slice-worker-agent
   name: kindling.actors:SliceAwareAgentRole
@@ -271,10 +272,10 @@
       implSummary: Concise summary of files edited, behavior implemented, and tests verified.
       Decompose: Fan out a bounded, acyclic DAG of child slices (do not edit files directly when decomposing).
       dag: Typed list of child slices `{id, goal, targetFiles, checkCmd, contract, dependsOn}`.
-    limits: {request_limit: 16}
+    limits: {request_limit: 24}
     attempts: 3
     capabilities: [kindling.capabilities:turn_budget]
-    settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: false}
+    settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: true}
 
 - id: slice-reducer-agent
   name: kindling.actors:SliceAwareAgentRole
@@ -292,9 +293,9 @@
       repair: Typed repair spec `{goal, fix, targetFiles, checkCmd}` describing the exact surgical fix.
       FailSlice: Declare the slice infeasible or blocked.
       failReason: Concrete explanation of why the slice cannot be completed.
-    limits: {request_limit: 10}
+    limits: {request_limit: 14}
     attempts: 3
-    settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: false}
+    settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: true}
 
 # -- Knowledge base & log-to-KB fact bridge ---------------------------------------
 
