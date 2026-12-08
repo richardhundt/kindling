@@ -519,37 +519,47 @@ async def run_eval_with_actor(
                     },
                 )
                 t0 = time.monotonic()
+                seen_attempt = 1
+                pass_deadline = t0 + timeout_per_task
                 print(f"[eval] starting {task.id} ({task.repo}@{task.base_commit[:7]})...", flush=True)
                 lead.submit(tx, by="eval")
 
-                try:
-                    async with asyncio.timeout(timeout_per_task):
-                        while True:
-                            entries_so_far = log.read(0, 10000)
-                            finished = False
-                            for kept in entries_so_far:
-                                val = kept.value
-                                if val.get("form") == "host.entry/1" and val.get("kind") == "sent":
-                                    msg = val["message"]
-                                    seen_pid = (msg.get("keys") or {}).get("passId", "")
-                                    if seen_pid.startswith(f"{task.id}.p"):
-                                        mname = msg.get("message")
-                                        out = msg.get("out") or {}
-                                        if mname in ("Merged", "Dropped", "MergeFailed", "Unavailable") or (mname in ("Returned", "Checkpointed") and out.get("outcome") in ("exhausted", "not_done")):
-                                            finished = True
-                                            break
-                                elif val.get("form") == "host.turn/1" and val.get("kind") == "parked":
-                                    seen_pid = (val.get("keys") or {}).get("passId", "")
-                                    if seen_pid.startswith(f"{task.id}.p"):
-                                        finished = True
-                                        break
-                            if finished:
+                while True:
+                    entries_so_far = log.read(0, 10000)
+                    finished = False
+                    max_attempt = seen_attempt
+                    for kept in entries_so_far:
+                        val = kept.value
+                        if val.get("form") == "host.entry/1" and val.get("kind") == "sent":
+                            msg = val["message"]
+                            seen_pid = (msg.get("keys") or {}).get("passId", "")
+                            if seen_pid.startswith(f"{task.id}.p"):
+                                mname = msg.get("message")
+                                out = msg.get("out") or {}
+                                if mname == "Assign":
+                                    att = out.get("attempt")
+                                    if isinstance(att, int) and att > max_attempt:
+                                        max_attempt = att
+                                if mname in ("Merged", "Dropped", "MergeFailed", "Unavailable") or (mname in ("Returned", "Checkpointed") and out.get("outcome") in ("exhausted", "not_done")):
+                                    finished = True
+                                    break
+                        elif val.get("form") == "host.turn/1" and val.get("kind") == "parked":
+                            seen_pid = (val.get("keys") or {}).get("passId", "")
+                            if seen_pid.startswith(f"{task.id}.p"):
+                                finished = True
                                 break
-                            await asyncio.sleep(0.05)
-                    print(f"[eval] finished {task.id} in {time.monotonic() - t0:.1f}s", flush=True)
-                except TimeoutError:
-                    task_timed_out = True
-                    print(f"[eval] TIMED OUT {task.id} after {timeout_per_task:g}s (preserving partial traces)", flush=True)
+                    if max_attempt > seen_attempt:
+                        seen_attempt = max_attempt
+                        pass_deadline = time.monotonic() + timeout_per_task
+                        print(f"[eval] {task.id} advanced to pass {seen_attempt} (resetting {timeout_per_task:g}s pass timeout)", flush=True)
+                    if finished:
+                        print(f"[eval] finished {task.id} in {time.monotonic() - t0:.1f}s ({seen_attempt} pass(es))", flush=True)
+                        break
+                    if time.monotonic() >= pass_deadline:
+                        task_timed_out = True
+                        print(f"[eval] TIMED OUT {task.id} on pass {seen_attempt} after {timeout_per_task:g}s (preserving partial traces)", flush=True)
+                        break
+                    await asyncio.sleep(0.05)
             finally:
                 await kernel.stop()
 

@@ -792,7 +792,7 @@ def eval_run(
     patch: Annotated[Path | None, typer.Option("--patch", help="Optional harness patch overlay YAML.")] = None,
     with_reviewer: Annotated[bool, typer.Option("--with-reviewer", help="Run the frozen reviewer-agent alongside worker-agent.")] = False,
     passes: Annotated[int, typer.Option("--passes", help="Max passes per task.")] = 1,
-    timeout: Annotated[float, typer.Option("--timeout", help="Per-task timeout in seconds.")] = 1800.0,
+    timeout: Annotated[float, typer.Option("--timeout", help="Per-pass timeout in seconds (resets when a follow-up pass opens).")] = 1800.0,
     stream: Annotated[bool, typer.Option("--stream", help="Stream live AG-UI step and tool events to stdout.")] = False,
     out: Annotated[Path | None, typer.Option("--out", help="Output archive directory (defaults to next evals/iter-NNN).")] = None,
 ) -> None:
@@ -855,7 +855,7 @@ def eval_evolve(
     proposer_model: Annotated[str | None, typer.Option("--proposer-model", help="Override model identifier for the proposer.")] = None,
     with_reviewer: Annotated[bool, typer.Option("--with-reviewer", help="Include frozen reviewer-agent during Tier 1 eval.")] = False,
     passes: Annotated[int, typer.Option("--passes", help="Max passes per task.")] = 1,
-    timeout: Annotated[float, typer.Option("--timeout", help="Per-task timeout in seconds.")] = 1800.0,
+    timeout: Annotated[float, typer.Option("--timeout", help="Per-pass timeout in seconds (resets when a follow-up pass opens).")] = 1800.0,
     stream: Annotated[bool, typer.Option("--stream", help="Stream live AG-UI step and tool events during evaluation.")] = False,
     live_data: Annotated[Path | None, typer.Option("--live-data", help="Optional live deployment .data dir for Tier 0 diagnostics.")] = Path(".data"),
 ) -> None:
@@ -913,7 +913,7 @@ def eval_promote(
     patch: Annotated[Path | None, typer.Option("--patch", help="Optional patch overlay YAML.")] = None,
     with_reviewer: Annotated[bool, typer.Option("--with-reviewer", help="Include frozen reviewer-agent during Tier 2 held-out gate.")] = True,
     passes: Annotated[int, typer.Option("--passes", help="Max passes per task.")] = 2,
-    timeout: Annotated[float, typer.Option("--timeout", help="Per-task timeout in seconds.")] = 1800.0,
+    timeout: Annotated[float, typer.Option("--timeout", help="Per-pass timeout in seconds (resets when a follow-up pass opens).")] = 1800.0,
 ) -> None:
     """Tier 2 promotion gate: replay a candidate harness.patch against the hidden held_out split."""
     import asyncio
