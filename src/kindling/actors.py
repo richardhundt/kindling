@@ -266,7 +266,11 @@ class SliceAwareAgentRole(SkillAwareAgentRole):
         effective_settings = dict(config.settings)
         if config.limits.max_tokens is not None and "max_tokens" not in effective_settings:
             effective_settings["max_tokens"] = config.limits.max_tokens
-        caps = [*self.capabilities(ctx), KbHydrationCapability(knowledge), SliceDepthCapability(slice_info)]
+        caps = [
+            *self.capabilities(ctx),
+            KbHydrationCapability(knowledge),
+            SliceDepthCapability(slice_info, catalog=catalog, role=config.role),
+        ]
         return self.kind(
             protocol,
             self.model(),

@@ -150,6 +150,31 @@ async def test_slice_depth_capability_guides_worker_and_reducer() -> None:
     red_final = await dyn.before_model_request(_ctx(0, 2, ["SealSlice", "RepairSlice", "FailSlice"]), _req(structured=True))
     assert any("FINAL REDUCE ROUND" in t for t in _texts(red_final))
 
+    # Deterministic phase-push of skills from harness/skills!
+    from kindling.skills import SkillCatalog
+
+    catalog = SkillCatalog.load(APP / "harness" / "skills")
+    worker_cap = SliceDepthCapability(
+        SliceInfo(max_depth=1, max_children=4, max_slices=20, max_repairs=2, force_root_decompose=True),
+        catalog=catalog,
+        role="Slice/worker",
+    )
+    root_pushed = _texts(await worker_cap.before_model_request(_ctx(0, 0, ["Implemented", "Decompose"]), _req()))
+    assert any("## Active Skill: decompose-dag" in t for t in root_pushed)
+    assert not any("## Active Skill: implement-and-verify" in t for t in root_pushed)
+
+    leaf_pushed = _texts(await worker_cap.before_model_request(_ctx(1, 0, ["Implemented", "Decompose"]), _req()))
+    assert any("## Active Skill: implement-and-verify" in t for t in leaf_pushed)
+    assert not any("## Active Skill: decompose-dag" in t for t in leaf_pushed)
+
+    reducer_cap = SliceDepthCapability(
+        SliceInfo(max_depth=1, max_children=4, max_slices=20, max_repairs=2, force_root_decompose=True),
+        catalog=catalog,
+        role="Slice/reducer",
+    )
+    red_pushed = _texts(await reducer_cap.before_model_request(_ctx(0, 1, ["SealSlice", "RepairSlice", "FailSlice"]), _req()))
+    assert any("## Active Skill: reduce-and-review" in t for t in red_pushed)
+
 
 # -- End-to-end real-git integration helpers -----------------------------------------
 

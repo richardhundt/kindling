@@ -1,8 +1,9 @@
 ---
 name: implement-and-verify
 description: Apply edits surgically from an implementation spec, run targeted pytest checks, and verify the diff.
-roles: [Work/worker]
+roles: [Work/worker, Slice/worker]
 tags: [implementation, testing]
+when: [leaf]
 verifiers:
   - id: ran-tests-after-edit
     kind: tool_after_edit

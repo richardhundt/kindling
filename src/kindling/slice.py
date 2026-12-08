@@ -46,6 +46,7 @@ from tinderbox.runtime import DispatchFinished, Dispatching, RoleActor, RoleConf
 
 from kindling.capabilities import _narrow_tools
 from kindling.sandbox import HEAD_CAP, Place
+from kindling.skills import SkillCatalog
 from kindling.workshop import Checked, WorkshopInfo
 from kindling.workspace import (
     Directory,
@@ -1173,10 +1174,19 @@ def _slice_turn_values(turn: dict[str, Any]) -> dict[str, Any]:
 
 
 class SliceDepthCapability(AbstractCapability[Any]):
-    """Guide ``Slice/worker`` and ``Slice/reducer`` on recursion depth and repair bounds."""
+    """Guide ``Slice/worker`` and ``Slice/reducer`` on recursion depth, repair bounds,
+    and deterministically push phase-matched procedural skills (``SKILL.md``)."""
 
-    def __init__(self, info: SliceInfo) -> None:
+    def __init__(
+        self,
+        info: SliceInfo,
+        *,
+        catalog: SkillCatalog | None = None,
+        role: str = "",
+    ) -> None:
         self.info = info
+        self.catalog = catalog
+        self.role = role
 
     async def before_model_request(
         self,
@@ -1211,7 +1221,8 @@ class SliceDepthCapability(AbstractCapability[Any]):
         if ctx.usage.requests != 0:
             return request_context
 
-        notice: str | None = None
+        notices: list[str] = []
+        phase: str | None = None
 
         if "Decompose" in templates:
             task_id = str(vals.get("taskId") or "")
@@ -1221,49 +1232,57 @@ class SliceDepthCapability(AbstractCapability[Any]):
             circuit_tripped = remaining_slices < 2
 
             if depth >= self.info.max_depth or circuit_tripped:
+                phase = "leaf"
                 why = (
                     f"max recursion depth ({self.info.max_depth}) reached"
                     if depth >= self.info.max_depth
                     else f"task slice circuit-breaker reached ({allocated}/{self.info.max_slices} slices allocated)"
                 )
-                notice = (
+                notices.append(
                     f"[LEAF SLICE (depth {depth} of {self.info.max_depth}): {why}. "
                     "Implement and verify this slice directly and choose `Implemented` — do NOT choose `Decompose`.]"
                 )
             elif depth == 0 and self.info.force_root_decompose:
-                notice = (
+                phase = "root_decompose"
+                notices.append(
                     f"[ROOT DECOMPOSER (depth 0 of {self.info.max_depth}): inspect the repo read-only, pin exact "
-                    f"interface contracts, and choose `Decompose` with a clean DAG of 2–{fanout_cap} leaf slices "
-                    "(set a targeted `checkCmd` on every child!) — do NOT choose `Implemented`.]"
+                    f"interface contracts, and choose `Decompose` with a clean DAG of 2–{fanout_cap} child slices — do NOT choose `Implemented`.]"
                 )
             elif not is_decide:
-                notice = (
+                phase = "recursive"
+                notices.append(
                     f"[RECURSIVE SLICE (depth {depth} of {self.info.max_depth}): if this slice fits cleanly in <=12 steps, "
                     "implement and verify it directly (`Implemented`). If it spans multiple files or concerns, choose "
                     f"`Decompose` with a small DAG of up to {fanout_cap} child slices (`id`, `goal`, `targetFiles`, `checkCmd`, `contract`, `dependsOn`).]"
                 )
         elif "SealSlice" in templates:
+            phase = "reduce"
             if round_num > self.info.max_repairs:
-                notice = (
+                notices.append(
                     f"[FINAL REDUCE ROUND ({round_num} of {self.info.max_repairs} repairs): no repair rounds remain. "
                     "Choose `SealSlice` if acceptable or `FailSlice` if blocked — `RepairSlice` will fail.]"
                 )
             elif not is_decide:
                 left = max(0, self.info.max_repairs - round_num + 1)
-                notice = (
+                notices.append(
                     f"[REDUCE / LOCAL REVIEW (depth {depth}, round {round_num}, {left} repair round(s) available): "
                     "review the child summaries, combined commit diff, and check result. Choose `SealSlice` to fuse upward, "
                     "`RepairSlice` for a surgical fix leaf, or `FailSlice` if infeasible.]"
                 )
 
-        if not notice:
+        # Deterministically push phase-matched skills on work request 0 (push, don't pull!).
+        if not is_decide and phase and self.catalog is not None and self.role:
+            for skill in self.catalog.pushed_for(self.role, phases=(phase,)):
+                notices.append(f"## Active Skill: {skill.name}\n\n{skill.body}")
+
+        if not notices:
             return request_context
         messages = list(request_context.messages)
         last = messages[-1]
         if isinstance(last, ModelRequest):
-            messages[-1] = replace(last, parts=[*last.parts, UserPromptPart(content=notice)])
+            messages[-1] = replace(last, parts=[*last.parts, *(UserPromptPart(content=n) for n in notices)])
         else:
-            messages.append(ModelRequest(parts=[UserPromptPart(content=notice)]))
+            messages.append(ModelRequest(parts=[UserPromptPart(content=n) for n in notices]))
         return replace(request_context, messages=messages)
 
 

@@ -33,6 +33,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -84,6 +85,8 @@ class Skill:
     path: Path
     roles: tuple[str, ...] = ()
     tags: tuple[str, ...] = ()
+    when: tuple[str, ...] = ()
+    """Optional deterministic push triggers (e.g. ``('always',)``, ``('root_decompose',)``, ``('leaf',)``, ``('reduce',)``)."""
     verifiers: tuple[SkillVerifier, ...] = ()
 
     def visible_to(self, role: str) -> bool:
@@ -180,6 +183,14 @@ def parse_skill(path: Path) -> Skill:
     if not isinstance(raw_tags, list) or not all(isinstance(t, str) and t.strip() for t in raw_tags):
         raise InvalidSkillError(f"{path}: frontmatter 'tags' must be a list of non-empty strings")
 
+    raw_when = header.get("when", [])
+    if raw_when is None:
+        raw_when = []
+    elif isinstance(raw_when, str):
+        raw_when = [raw_when]
+    if not isinstance(raw_when, list) or not all(isinstance(w, str) and w.strip() for w in raw_when):
+        raise InvalidSkillError(f"{path}: frontmatter 'when' must be a string or list of non-empty phase names")
+
     verifiers = _parse_verifiers(path, header.get("verifiers"))
 
     return Skill(
@@ -189,6 +200,7 @@ def parse_skill(path: Path) -> Skill:
         path=path,
         roles=tuple(r.strip() for r in raw_roles),
         tags=tuple(t.strip() for t in raw_tags),
+        when=tuple(w.strip() for w in raw_when),
         verifiers=verifiers,
     )
 
@@ -222,6 +234,16 @@ class SkillCatalog:
         """Return all skills visible to ``role``, sorted by name."""
         return [skill for skill in self._by_name.values() if skill.visible_to(role)]
 
+    def pushed_for(self, role: str, *, phases: Collection[str] = ()) -> list[Skill]:
+        """Return skills visible to ``role`` that should be deterministically pushed
+        for ``phases`` (matching ``'always'`` or any phase in ``phases``)."""
+        phase_set = set(phases)
+        return [
+            skill
+            for skill in self._by_name.values()
+            if skill.visible_to(role) and skill.when and ("always" in skill.when or bool(phase_set.intersection(skill.when)))
+        ]
+
     def get(self, name: str, *, role: str | None = None) -> Skill | None:
         """Return skill ``name`` if present (and visible to ``role`` when specified)."""
         skill = self._by_name.get(name)
@@ -240,6 +262,7 @@ class SkillCatalog:
                 "description": s.description,
                 "roles": list(s.roles),
                 "tags": list(s.tags),
+                "when": list(s.when),
                 "body": s.body,
                 "verifiers": [
                     {
