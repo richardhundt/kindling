@@ -14,6 +14,7 @@ from charter.engine import Engine
 from firebox import Entry, Kernel, plugins
 from pydantic_ai.messages import ModelRequest, UserPromptPart
 from pydantic_ai.models import ModelRequestContext, ModelRequestParameters
+from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.usage import RunUsage
 from tinderbox.knowledge import Ontology
 from tinderbox.log import SqliteLog
@@ -87,7 +88,13 @@ async def test_slice_depth_capability_guides_worker_and_reducer() -> None:
             messages=[ModelRequest(parts=[UserPromptPart(content="Work now")])],
             model_settings=None,
             model_request_parameters=ModelRequestParameters(
-                function_tools=[],
+                function_tools=[
+                    ToolDefinition(name="shell_read_file"),
+                    ToolDefinition(name="shell_grep_files"),
+                    ToolDefinition(name="shell_edit_file"),
+                    ToolDefinition(name="shell_write_file"),
+                    ToolDefinition(name="shell_run"),
+                ],
                 output_object=SimpleNamespace() if structured else None,
             ),
         )
@@ -108,10 +115,11 @@ async def test_slice_depth_capability_guides_worker_and_reducer() -> None:
         }
         return SimpleNamespace(usage=RunUsage(requests=0), deps=SimpleNamespace(turn=turn))
 
-    # Up-front DAG mode (max_depth=1, force_root_decompose=True).
+    # Up-front DAG mode (max_depth=1, force_root_decompose=True): read-only tools only at root!
     upfront = SliceDepthCapability(SliceInfo(max_depth=1, max_slices=8, max_repairs=2, force_root_decompose=True))
     root_work = await upfront.before_model_request(_ctx(0, 0, ["Implemented", "Decompose"]), _req())
     assert any("ROOT DECOMPOSER" in t for t in _texts(root_work))
+    assert {td.name for td in root_work.model_request_parameters.function_tools} == {"shell_read_file", "shell_grep_files"}
     leaf_decide = await upfront.before_model_request(_ctx(1, 0, ["Implemented", "Decompose"]), _req(structured=True))
     assert any("LEAF SLICE" in t and "do NOT choose `Decompose`" in t for t in _texts(leaf_decide))
 

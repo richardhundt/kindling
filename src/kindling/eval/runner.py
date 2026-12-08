@@ -666,7 +666,7 @@ async def run_eval_with_slice(
 ) -> EvalRunResult:
     """Execute ``tasks`` via the recursive ``Slice`` protocol (A/B testable across
     ``max_depth=0``, up-front DAG ``max_depth=1``, and dynamic recursive ``max_depth>=2``)."""
-    from kindling.slice import root_slice_id
+    from kindling.slice import base_slice_id, root_slice_id
 
     out_dir.mkdir(parents=True, exist_ok=True)
     traces_dir = out_dir / "traces"
@@ -826,7 +826,7 @@ async def run_eval_with_slice(
                                         slice_count += 1
                                     if stream and mname in ("AssignSlice", "Decomposed", "DecomposeFailed", "SliceDone", "ReadyToReduce", "SliceSealed", "SliceRepaired", "SliceFailed"):
                                         print(f"  [slice] {sid} -> {mname} ({out.get('outcome') or out.get('check') or out.get('combinedCheck') or ''})", flush=True)
-                                    is_root_key = sid == root_id or sid.startswith(f"{root_id}.r")
+                                    is_root_key = base_slice_id(sid) == root_id
                                     if is_root_key and (
                                         mname in ("SliceDone", "SliceSealed", "SliceFailed", "DecomposeFailed", "Unavailable")
                                         or (mname == "SliceRepaired" and out.get("outcome") == "failed")

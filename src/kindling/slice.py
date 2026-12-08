@@ -43,6 +43,7 @@ from pydantic_ai.models import ModelRequestContext
 from tinderbox.host import Actor, Turn
 from tinderbox.runtime import DispatchFinished, Dispatching, RoleActor, RoleConfig, Runtime
 
+from kindling.capabilities import _narrow_tools
 from kindling.sandbox import Place
 from kindling.workshop import WorkshopInfo
 from kindling.workspace import (
@@ -1135,9 +1136,17 @@ class SliceDepthCapability(AbstractCapability[Any]):
                     "Implement and verify this slice directly and choose `Implemented` — do NOT choose `Decompose`.]"
                 )
             elif depth == 0 and self.info.force_root_decompose:
+                if not is_decide:
+                    tools = list(request_context.model_request_parameters.function_tools)
+                    ro = [td for td in tools if not td.name.endswith(("edit_file", "write_file", "run"))]
+                    if ro and len(ro) < len(tools):
+                        request_context = replace(
+                            request_context,
+                            model_request_parameters=_narrow_tools(request_context.model_request_parameters, ro),
+                        )
                 notice = (
                     f"[ROOT DECOMPOSER (depth 0 of {self.info.max_depth}): inspect the repo read-only, pin exact "
-                    "interface contracts, and choose `Decompose` with a clean DAG of leaf slices — do NOT edit files directly.]"
+                    "interface contracts, and choose `Decompose` with a clean DAG of leaf slices — do NOT choose `Implemented`.]"
                 )
             elif not is_decide:
                 notice = (
