@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from fastmcp import Client
 
-from kindling.sandbox import Containers
+from kindling.sandbox import Containers, HeadTail
 from kindling.shell import GREP_MATCHES, READ_CHARS, READ_LINES, server
 from kindling.workspace import Directory, Git, Workspace
 
@@ -205,3 +205,20 @@ async def test_read_only_server_exposes_only_read_tools(tmp_path: Path) -> None:
     mcp = server(workspaces, Containers("test", "docker"), read_only=True)
     async with Client(mcp) as client:
         assert {tool.name for tool in await client.list_tools()} == {"list_files", "grep_files", "read_file"}
+
+
+def test_head_tail_buffer_preserves_short_and_splits_long_output() -> None:
+    short = HeadTail(head_cap=10, tail_cap=10, full_cap=100)
+    short.feed(b"hello world")
+    assert short.cut == 0
+    assert short.render("/tmp/run-1.log") == "hello world"
+
+    long_buf = HeadTail(head_cap=12, tail_cap=12, full_cap=1000)
+    payload = b"HEAD_START__" + (b"x" * 100) + b"__TAIL_END!!"
+    long_buf.feed(payload)
+    assert long_buf.cut == 100
+    assert bytes(long_buf.full) == payload
+    rendered = long_buf.render("/tmp/kindling-run-1.log")
+    assert rendered.startswith("HEAD_START__")
+    assert rendered.endswith("__TAIL_END!!")
+    assert "100 bytes omitted; full output saved to /tmp/kindling-run-1.log" in rendered

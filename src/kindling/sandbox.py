@@ -53,7 +53,11 @@ LOCALE = "C.UTF-8"
 SCRATCH = "128m"
 """Size cap for the in-memory ``/tmp`` mount (counted against the memory limit)."""
 CAP = 16_000
-"""Maximum trailing output bytes retained per command."""
+"""Maximum output bytes retained inline per command."""
+HEAD_CAP = 6_000
+"""Default leading bytes retained when head+tail truncation is enabled."""
+LOG_CAP = 4_000_000
+"""Maximum bytes persisted to a container ``/tmp/kindling-run-*.log`` file."""
 DRAIN = 5.0
 """Grace seconds to drain command stdout/stderr after timeout termination."""
 CALL = 60.0
@@ -69,6 +73,33 @@ WRAPPER = f'echo {STARTED} >&2; exec /bin/sh -c "$1" 2>&1'
 Writes ``STARTED`` to stderr to confirm the container had a free PID slot, then
 ``exec``s the target command with stderr redirected to stdout so the command
 cannot spoof ``STARTED`` or alter the exit code reported by ``docker exec``.
+"""
+ASYNC_WRAPPER = (
+    f'echo {STARTED} >&2; '
+    'log="$2"; rc="$2.exit"; wait_ms="$3"; '
+    'rm -f "$log" "$rc"; '
+    '( /bin/sh -c "$1"; echo $? > "$rc" ) >"$log" 2>&1 </dev/null & '
+    'pid=$!; echo "PID=$pid"; '
+    'elapsed=0; '
+    'while [ "$elapsed" -lt "$wait_ms" ]; do '
+    '  if [ -f "$rc" ] || ! kill -0 "$pid" 2>/dev/null; then break; fi; '
+    '  sleep 0.1 2>/dev/null || sleep 1; '
+    '  elapsed=$((elapsed + 100)); '
+    'done; '
+    'if [ -f "$rc" ]; then '
+    '  read -r code < "$rc" || code=1; echo "DONE=$code"; '
+    'elif ! kill -0 "$pid" 2>/dev/null; then '
+    '  echo "DONE=137"; '
+    'else '
+    '  echo "RUNNING"; '
+    'fi'
+)
+"""POSIX ``/bin/sh`` wrapper for detachable commands (``async_after_ms``).
+
+Launches the command redirected to ``$log`` (and exit code written to
+``$log.exit``), waits up to ``$wait_ms`` milliseconds in 100 ms steps, and
+reports ``PID=<pid>`` plus either ``DONE=<code>`` or ``RUNNING`` without
+killing still-running background work.
 """
 KILLED = 'while read -r key value; do if [ "$key" = oom_kill ]; then echo "$value"; fi; done < /sys/fs/cgroup/memory.events'
 """Shell-builtin snippet that reads the container's cgroup ``oom_kill`` counter."""
@@ -151,25 +182,40 @@ class Ran:
 
     command: str
     status: int | None
-    """Process exit code, or ``None`` if killed at the time limit."""
+    """Process exit code, or ``None`` if killed at the time limit or detached."""
     output: str
-    """Combined stdout and stderr, truncated to the trailing ``CAP`` bytes."""
+    """Combined stdout and stderr (inline slice, capped to ``CAP`` bytes)."""
     cut: int
-    """Number of leading output bytes dropped by truncation."""
+    """Number of output bytes omitted from the inline slice."""
     limit: float
     memory: bool = False
     """True if cgroup ``oom_kill`` increased while the command ran."""
     again: bool = False
     """True if the container was cleared of background processes and the command retried."""
+    log_path: str | None = None
+    """In-container ``/tmp/...`` path where full output was persisted (if saved)."""
+    pid: int | None = None
+    """In-container PID when the command detached to background."""
+    detached: bool = False
+    """True when the command is still running in the background after ``async_after_ms``."""
+    head_tail: bool = False
+    """True when ``output`` retains both head and tail slices around omitted middle bytes."""
 
     @property
     def ended(self) -> bool:
         """Return whether the command was terminated at its time limit."""
-        return self.status is None
+        return self.status is None and not self.detached
 
     def said(self) -> str:
         """Format the command result for LLM tools and check-result views."""
-        if self.ended:
+        if self.detached:
+            head = (
+                f"backgrounded: command is still running after {self.limit:g}s and moved to background\n"
+                f"pid: {self.pid}\n"
+                f"log: {self.log_path}\n"
+                f"(inspect with `tail -n 100 {self.log_path}`, check completion via `cat {self.log_path}.exit 2>/dev/null`, or stop with `kill {self.pid}`)"
+            )
+        elif self.ended:
             head = f"ended: the command did not finish within {self.limit:g} seconds, and it was ended with every process in its container"
         else:
             head = f"exit status {self.status}"
@@ -178,7 +224,11 @@ class Ran:
         if self.again:
             head = "the command could not start, because the container had no process left: every process that earlier commands left running was ended first\n" + head
         if self.cut:
-            head += f"\n(the first {self.cut} bytes of the output are not shown)"
+            if self.head_tail:
+                loc = f"; full output saved to {self.log_path}" if self.log_path else ""
+                head += f"\n({self.cut} middle bytes of output are omitted{loc})"
+            else:
+                head += f"\n(the first {self.cut} bytes of the output are not shown)"
         return f"{head}\n{self.output}"
 
 
@@ -196,6 +246,55 @@ class Tail:
             self.kept += chunk
             if len(self.kept) > self.cap:
                 del self.kept[: len(self.kept) - self.cap]
+
+
+class HeadTail:
+    """Stream buffer retaining both the leading *head_cap* and trailing *tail_cap* bytes,
+    plus an optional capped full copy for saving to an in-container log file."""
+
+    def __init__(self, head_cap: int, tail_cap: int, *, full_cap: int = 0) -> None:
+        self.head_cap = max(0, head_cap)
+        self.tail_cap = max(1, tail_cap)
+        self.full_cap = max(0, full_cap)
+        self.head = bytearray()
+        self.tail = bytearray()
+        self.full = bytearray()
+        self.total = 0
+
+    def feed(self, chunk: bytes) -> None:
+        if not chunk:
+            return
+        self.total += len(chunk)
+        if self.full_cap and len(self.full) < self.full_cap:
+            take = self.full_cap - len(self.full)
+            self.full += chunk[:take]
+        if len(self.head) < self.head_cap:
+            need = self.head_cap - len(self.head)
+            self.head += chunk[:need]
+            overflow = chunk[need:]
+        else:
+            overflow = chunk
+        if overflow:
+            self.tail += overflow
+            if len(self.tail) > self.tail_cap:
+                del self.tail[: len(self.tail) - self.tail_cap]
+
+    async def read(self, stream: asyncio.StreamReader) -> None:
+        while chunk := await stream.read(65536):
+            self.feed(chunk)
+
+    @property
+    def cut(self) -> int:
+        return max(0, self.total - len(self.head) - len(self.tail))
+
+    def render(self, log_path: str | None = None) -> str:
+        if self.cut == 0:
+            return (bytes(self.head) + bytes(self.tail)).decode("utf-8", errors="replace")
+        head_s = bytes(self.head).decode("utf-8", errors="replace")
+        tail_s = bytes(self.tail).decode("utf-8", errors="replace")
+        loc = f"; full output saved to {log_path}" if log_path else ""
+        marker = f"\n... [{self.cut} bytes omitted{loc}] ...\n"
+        return head_s + marker + tail_s
 
 
 @dataclass(frozen=True)
@@ -348,28 +447,198 @@ class Containers:
         """Send ``SIGUSR1`` to container *name* to kill all processes except PID 1."""
         await self.call("kill", "--signal", END, name)
 
-    async def run(self, name: str, command: str, cwd: Path, limit: float) -> Ran:
+    async def run(
+        self,
+        name: str,
+        command: str,
+        cwd: Path,
+        limit: float,
+        *,
+        head_bytes: int = 0,
+        log_path: str | None = None,
+    ) -> Ran:
         """Execute *command* via ``/bin/sh -c`` in container *name* under *cwd*
         with a *limit*-second timeout.
 
         On timeout, kills all non-PID-1 processes in the container. If the
         container is running but out of PIDs, kills lingering background
         processes and retries once (setting ``Ran.again = True``).
+
+        When *head_bytes* > 0, retains both leading and trailing output slices;
+        when *log_path* is also provided and output exceeds ``self.cap``, writes
+        the full (capped to ``LOG_CAP``) output into *log_path* inside the
+        container so follow-up commands can inspect the omitted middle.
         """
         try:
-            return await self.once(name, command, cwd, limit)
+            return await self.once(name, command, cwd, limit, head_bytes=head_bytes, log_path=log_path)
         except NotStarted:
             if not await self.running(name):
                 raise
             await self.end(name)
-            ran = await self.once(name, command, cwd, limit)
+            ran = await self.once(name, command, cwd, limit, head_bytes=head_bytes, log_path=log_path)
+            return replace(ran, again=True)
+
+    async def run_async(
+        self,
+        name: str,
+        command: str,
+        cwd: Path,
+        wait_seconds: float,
+        log_path: str,
+        *,
+        head_bytes: int = HEAD_CAP,
+    ) -> Ran:
+        """Execute *command* inside container *name* and detach it to background
+        if still running after *wait_seconds*.
+
+        Output is always streamed directly to *log_path* inside the container
+        (with exit code written to ``<log_path>.exit`` on completion). If the
+        command finishes within *wait_seconds*, returns its exit status and
+        inline head+tail output; otherwise returns ``Ran(detached=True, pid=...,
+        log_path=...)`` with partial output collected so far while the process
+        continues running in the container.
+        """
+        try:
+            return await self._once_async(name, command, cwd, wait_seconds, log_path, head_bytes=head_bytes)
+        except NotStarted:
+            if not await self.running(name):
+                raise
+            await self.end(name)
+            ran = await self._once_async(name, command, cwd, wait_seconds, log_path, head_bytes=head_bytes)
             return replace(ran, again=True)
 
     async def running(self, name: str) -> bool:
         called = await self.call("inspect", "--format", "{{.State.Running}}", name)
         return called.status == 0 and called.out.strip() == "true"
 
-    async def once(self, name: str, command: str, cwd: Path, limit: float) -> Ran:
+    async def _write_container_file(self, name: str, path: str, data: bytes) -> bool:
+        """Best-effort write of *data* to *path* (under ``/tmp``) inside container *name*."""
+        program = self.found()
+        if program is None:
+            return False
+        process = await asyncio.create_subprocess_exec(
+            program, "exec", "-i", name, SHELL, "-c", 'cat > "$1"', "kindling", path,
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+        )  # fmt: skip
+        try:
+            async with asyncio.timeout(DRAIN):
+                await process.communicate(input=data)
+            return process.returncode == 0
+        except TimeoutError:
+            process.kill()
+            await process.wait()
+            return False
+
+    async def _read_container_log(self, name: str, log_path: str, head_bytes: int) -> tuple[str, int]:
+        """Read head+tail slice of *log_path* inside container *name*, returning ``(rendered, cut_bytes)``."""
+        tail_bytes = max(1, self.cap - head_bytes)
+        size_call = await self.call("exec", name, SHELL, "-c", 'wc -c < "$1" 2>/dev/null || echo 0', "kindling", log_path, limit=DRAIN)
+        try:
+            total = int(size_call.out.strip())
+        except ValueError:
+            total = 0
+        if total == 0:
+            return "", 0
+        if total <= self.cap:
+            got = await self.call("exec", name, SHELL, "-c", 'cat "$1" 2>/dev/null', "kindling", log_path, limit=DRAIN)
+            return got.out, 0
+        head_call = await self.call("exec", name, SHELL, "-c", 'head -c "$2" "$1" 2>/dev/null', "kindling", log_path, str(head_bytes), limit=DRAIN)
+        tail_call = await self.call("exec", name, SHELL, "-c", 'tail -c "$2" "$1" 2>/dev/null', "kindling", log_path, str(tail_bytes), limit=DRAIN)
+        cut = max(0, total - head_bytes - tail_bytes)
+        marker = f"\n... [{cut} bytes omitted; full output saved to {log_path}] ...\n"
+        return head_call.out + marker + tail_call.out, cut
+
+    async def _once_async(
+        self,
+        name: str,
+        command: str,
+        cwd: Path,
+        wait_seconds: float,
+        log_path: str,
+        *,
+        head_bytes: int = HEAD_CAP,
+    ) -> Ran:
+        program = self.found()
+        if program is None:
+            raise NoSandbox(f"the program {self.program!r} is not there")
+        before = await self.killed(name)
+        wait_ms = max(100, int(round(wait_seconds * 1000)))
+        process = await asyncio.create_subprocess_exec(
+            program, "exec", "--workdir", str(cwd), name, SHELL, "-c", ASYNC_WRAPPER, "kindling", command, log_path, str(wait_ms),
+            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )  # fmt: skip
+        communicating = asyncio.ensure_future(process.communicate())
+        try:
+            async with asyncio.timeout(wait_seconds + DRAIN + 2.0):
+                out_b, err_b = await asyncio.shield(communicating)
+        except TimeoutError:
+            process.kill()
+            out_b, err_b = await communicating
+        except asyncio.CancelledError:
+            process.kill()
+            await asyncio.wait({communicating}, timeout=DRAIN)
+            raise
+        out = out_b.decode("utf-8", errors="replace")
+        err = err_b.decode("utf-8", errors="replace")
+        if err.split("\n", 1)[0] != STARTED:
+            raise NotStarted(f"the command was not started in the container {name}: {(err + out).strip() or f'docker exec ended with {process.returncode}'}")
+
+        pid: int | None = None
+        done_code: int | None = None
+        detached = False
+        for line in out.splitlines():
+            if line.startswith("PID="):
+                try:
+                    pid = int(line.split("=", 1)[1].strip())
+                except ValueError:
+                    pass
+            elif line.startswith("DONE="):
+                try:
+                    done_code = int(line.split("=", 1)[1].strip())
+                except ValueError:
+                    done_code = 1
+            elif line.strip() == "RUNNING":
+                detached = True
+
+        output, cut = await self._read_container_log(name, log_path, head_bytes)
+        after = await self.killed(name)
+        memory = before is not None and after is not None and after > before
+        if detached:
+            return Ran(
+                command=command,
+                status=None,
+                output=output,
+                cut=cut,
+                limit=wait_seconds,
+                memory=memory,
+                log_path=log_path,
+                pid=pid,
+                detached=True,
+                head_tail=True,
+            )
+        return Ran(
+            command=command,
+            status=done_code if done_code is not None else 0,
+            output=output,
+            cut=cut,
+            limit=wait_seconds,
+            memory=memory,
+            log_path=log_path if cut > 0 else None,
+            pid=pid,
+            detached=False,
+            head_tail=True,
+        )
+
+    async def once(
+        self,
+        name: str,
+        command: str,
+        cwd: Path,
+        limit: float,
+        *,
+        head_bytes: int = 0,
+        log_path: str | None = None,
+    ) -> Ran:
         program = self.found()
         if program is None:
             raise NoSandbox(f"the program {self.program!r} is not there")
@@ -379,8 +648,17 @@ class Containers:
             stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         )  # fmt: skip
         assert process.stdout is not None and process.stderr is not None
-        tail, errors = Tail(self.cap), Tail(self.cap)
-        reading = asyncio.gather(tail.read(process.stdout), errors.read(process.stderr))
+        use_head_tail = head_bytes > 0
+        if use_head_tail:
+            buf: Tail | HeadTail = HeadTail(
+                min(head_bytes, self.cap - 1),
+                max(1, self.cap - min(head_bytes, self.cap - 1)),
+                full_cap=LOG_CAP if log_path else 0,
+            )
+        else:
+            buf = Tail(self.cap)
+        errors = Tail(self.cap)
+        reading = asyncio.gather(buf.read(process.stdout), errors.read(process.stderr))
         ended = False
         try:
             async with asyncio.timeout(limit):
@@ -401,17 +679,26 @@ class Containers:
         finished, _ = await asyncio.wait({reading}, timeout=DRAIN)
         if not finished:
             reading.cancel()
-        output = bytes(tail.kept).decode("utf-8", errors="replace")
         said = bytes(errors.kept).decode("utf-8", errors="replace")
+        saved_log: str | None = None
+        if isinstance(buf, HeadTail):
+            cut = buf.cut
+            if cut > 0 and log_path and buf.full:
+                if await self._write_container_file(name, log_path, bytes(buf.full)):
+                    saved_log = log_path
+            output = buf.render(saved_log)
+        else:
+            output = bytes(buf.kept).decode("utf-8", errors="replace")
+            cut = buf.total - len(buf.kept)
         if ended:
-            return Ran(command=command, status=None, output=output, cut=tail.total - len(tail.kept), limit=limit)
+            return Ran(command=command, status=None, output=output, cut=cut, limit=limit, log_path=saved_log, head_tail=use_head_tail)
         if said.split("\n", 1)[0] != STARTED:
             # Wrapper failed to execute (container missing or PID limit reached); surface Docker's stderr.
             raise NotStarted(f"the command was not started in the container {name}: {(said + output).strip() or f'docker exec ended with {process.returncode}'}")
         assert process.returncode is not None
         after = await self.killed(name)
         memory = before is not None and after is not None and after > before
-        return Ran(command=command, status=process.returncode, output=output, cut=tail.total - len(tail.kept), limit=limit, memory=memory)
+        return Ran(command=command, status=process.returncode, output=output, cut=cut, limit=limit, memory=memory, log_path=saved_log, head_tail=use_head_tail)
 
     async def killed(self, name: str) -> int | None:
         """Read the cgroup ``oom_kill`` count for container *name*, or return ``None`` if unavailable."""

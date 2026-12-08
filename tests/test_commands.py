@@ -198,3 +198,77 @@ def test_without_the_mechanism_or_the_image_a_project_with_a_check_fails_the_wor
     with pytest.raises(NoImage, match="the projects big name a check and no image"):
         bare.confined(there)
 
+
+async def test_shell_run_head_tail_log_and_async_detach(tmp_path: Path) -> None:
+    """``shell_run`` keeps both head and tail of long output while saving the
+    full output to ``/tmp/kindling-run-<n>.log``, and ``async_after_ms``
+    detaches slow commands cleanly with ``pid`` + ``log`` instead of killing."""
+    directory = a_workspace(tmp_path)
+    containers = Containers(deployment_of(directory.root), DOCKER)
+    name = containers.name("work", "T-1")
+    await containers.start(name, IMAGE, Place(directory.tree("T-1"), tmp_path))
+    try:
+        async with Client(server(directory, containers, 15.0)) as client:
+            # 1. Long synchronous command: head + tail inline AND full log persisted in /tmp.
+            long_cmd = "i=0; while [ $i -lt 2500 ]; do echo row-$i-payload; i=$((i+1)); done"
+            long_res = await client.call_tool(
+                "run",
+                {"command": long_cmd, "description": "generate 2500 lines"},
+                meta=TURN,
+            )
+            [long_said] = long_res.content
+            assert isinstance(long_said, TextContent)
+            text = long_said.text
+            assert text.startswith("exit status 0\n")
+            assert "row-0-payload" in text
+            assert "row-2499-payload" in text
+            assert "/tmp/kindling-run-1.log" in text
+            # Verify the omitted middle is genuinely readable in the container log file!
+            mid_res = await client.call_tool(
+                "run",
+                {"command": "grep -c '^row-1200-payload$' /tmp/kindling-run-1.log", "description": "check middle row in saved log"},
+                meta=TURN,
+            )
+            [mid_said] = mid_res.content
+            assert isinstance(mid_said, TextContent) and mid_said.text == "exit status 0\n1\n", mid_said.text
+
+            # 2. Fast command with async_after_ms completes synchronously with exact exit code.
+            fast_res = await client.call_tool(
+                "run",
+                {"command": "echo fast-done; exit 7", "description": "fast async-capable check", "async_after_ms": 5000},
+                meta=TURN,
+            )
+            [fast_said] = fast_res.content
+            assert isinstance(fast_said, TextContent)
+            assert fast_said.text.startswith("exit status 7\nfast-done\n"), fast_said.text
+
+            # 3. Slow command with async_after_ms detaches instead of killing, returning pid + log path.
+            slow_res = await client.call_tool(
+                "run",
+                {
+                    "command": "echo started-bg; sleep 1.5; echo finished-bg",
+                    "description": "slow command that detaches",
+                    "async_after_ms": 400,
+                },
+                meta=TURN,
+            )
+            [slow_said] = slow_res.content
+            assert isinstance(slow_said, TextContent)
+            bg_text = slow_said.text
+            assert bg_text.startswith("backgrounded: command is still running"), bg_text
+            assert "pid: " in bg_text and "log: /tmp/kindling-run-" in bg_text, bg_text
+            log_line = next(line for line in bg_text.splitlines() if line.startswith("log: "))
+            bg_log = log_line.split("log: ", 1)[1].strip()
+
+            # Poll until the detached command writes its exit file, then verify output & exit status 0.
+            poll_res = await client.call_tool(
+                "run",
+                {"command": f'i=0; while [ ! -f "{bg_log}.exit" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; cat "{bg_log}.exit"; cat "{bg_log}"'},
+                meta=TURN,
+            )
+            [poll_said] = poll_res.content
+            assert isinstance(poll_said, TextContent)
+            assert "0\nstarted-bg\nfinished-bg\n" in poll_said.text, poll_said.text
+    finally:
+        await containers.remove(name)
+

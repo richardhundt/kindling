@@ -44,7 +44,7 @@ from pydantic import Field, model_validator
 from tinderbox.mcp import McpConfig, McpTools
 from tinderbox.runtime import Toolsets
 
-from kindling.sandbox import DOCKER, Containers, NotStarted, deployment_of
+from kindling.sandbox import DOCKER, HEAD_CAP, Containers, NotStarted, deployment_of
 from kindling.workshop import WorkshopInfo
 from kindling.workspace import Directory, Git, Workspace, WorkspaceError, batch_workspace_id, parse_pass_id
 
@@ -127,6 +127,7 @@ class Shell:
         self.directory = directory
         self.containers = containers
         self.limit = limit
+        self._run_seq = 0
 
     def workspace(self, ctx: McpContext) -> Workspace:
         """Resolve the open ``Workspace`` for the ``Work`` task or ``Integrate``
@@ -312,20 +313,45 @@ class Shell:
             tree.run("add", "-A", extra=index)
             return tree.out("diff", "--cached", workspace.base, extra=index) or "nothing changed"
 
-    async def run(self, ctx: McpContext, command: str) -> str:
-        """Run a shell command with ``/bin/sh`` inside this task's isolated Linux container and return its exit status and output tail.
+    async def run(
+        self,
+        ctx: McpContext,
+        command: str,
+        description: str = "",
+        async_after_ms: int | None = None,
+    ) -> str:
+        """Run a shell command with ``/bin/sh`` inside this task's isolated Linux container.
 
-        The command runs as a non-root user with the workspace root as its working
-        directory and no stdin or network access. It can read and write workspace
-        files and an in-memory ``/tmp`` (also ``HOME``), and can read (but not write)
-        the base repository and container image. Memory, process count, CPU, and
-        wall-clock time are strictly capped; exceeding the timeout kills all
-        processes in the container. Only the trailing bytes of long output are returned.
+        Each call runs in a clean subshell as a non-root user with the workspace
+        root as working directory, no stdin or network access, writable workspace
+        and ``/tmp`` (also ``HOME``), and capped memory/PIDs/CPU.
+
+        Args:
+            command: Shell command string to execute via ``/bin/sh -c``.
+            description: Short 1-line summary of what this command checks or does.
+            async_after_ms: Optional milliseconds to wait before detaching a
+                still-running command to the background instead of killing it
+                (clamped to the tool's ``run_limit``). When detached, returns
+                the in-container ``pid`` and ``log`` path under ``/tmp`` so you
+                can inspect progress with ``tail`` or stop it with ``kill``.
+                When omitted, commands exceeding ``run_limit`` are terminated.
+
+        Long outputs keep both leading (head) and trailing (tail) slices inline
+        and save the full output to ``/tmp/kindling-run-<n>.log`` inside the
+        container so omitted middle lines can be inspected with ``sed``/``grep``.
         """
+        _ = description  # Recorded in tool-call trajectory args for observability.
         workspace = self.workspace(ctx)
         container_kind = "resolve" if workspace.kind == "integrate" else "work"
+        container_name = self.containers.name(container_kind, workspace.task)
+        self._run_seq += 1
+        log_path = f"/tmp/kindling-run-{self._run_seq}.log"
         try:
-            ran = await self.containers.run(self.containers.name(container_kind, workspace.task), command, Path(workspace.tree), self.limit)
+            if async_after_ms is not None and async_after_ms > 0:
+                wait_s = min(async_after_ms / 1000.0, self.limit)
+                ran = await self.containers.run_async(container_name, command, Path(workspace.tree), wait_s, log_path, head_bytes=HEAD_CAP)
+            else:
+                ran = await self.containers.run(container_name, command, Path(workspace.tree), self.limit, head_bytes=HEAD_CAP, log_path=log_path)
         except NotStarted as error:
             raise Refused(f"{error}: this turn has no container to run commands in") from None
         return ran.said()

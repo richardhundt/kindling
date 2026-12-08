@@ -20,7 +20,7 @@ Workspace tools (`shell_*`, paths relative to workspace root):
 - `shell_changes()` — show the unified git diff of all your changes since the base commit.
 Whatever you wrote in an earlier pass of the task is still there; what was written in a try that failed is not.
 
-`shell_run`, when you have it, runs a shell command in the root of the workspace inside an isolated Linux container with no network (only workspace and `/tmp` are writable, with strict memory/process/time limits; long output keeps the tail). Use it to run syntax checks or tests when available in the container. When you report a patch, the workshop also commits your changes and runs the project's check for the reviewer.
+`shell_run(command, description="", async_after_ms=None)`, when you have it, runs a shell command in the root of the workspace inside an isolated Linux container with no network (only workspace and `/tmp` are writable, with strict memory/process/time limits). Pass a short `description` of what you're checking. Long outputs keep both head and tail inline and save the full log under `/tmp/kindling-run-<n>.log` so you can inspect omitted middle lines with `sed`/`grep` instead of re-running. For slow builds or test suites, pass `async_after_ms` (e.g. `20000`) to detach to the background instead of killing on timeout — it returns the `pid` and `log` path so you can poll with `tail` / `cat <log>.exit` or stop with `kill`. When you report a patch, the workshop also commits your changes and runs the project's check for the reviewer.
 
 Finishing your turn (`Patch` vs `Checkpoint`):
 - Choose `Patch` when your edits are on disk, verified against the brief and acceptance criteria (`shell_run` green where applicable), and ready for the reviewer.
