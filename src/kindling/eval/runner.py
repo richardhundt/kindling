@@ -475,26 +475,32 @@ async def run_eval_with_actor(
 
             task_timed_out = False
             kernel = Kernel(plugins(entries), root=task_root)
-            if stream:
-                def _on_agent_event(ev: AgentEvent) -> None:
-                    payload = ev.event
-                    etype = payload.get("type")
-                    role_name = ev.turn["role"] if isinstance(ev.turn, dict) else getattr(ev.turn, "role", "?")
-                    if etype == "STEP_STARTED":
-                        print(f"  [stream {task.id}/{role_name}] >>> {payload.get('stepName')}", flush=True)
-                    elif etype == "STEP_FINISHED":
-                        print(f"  [stream {task.id}/{role_name}] <<< {payload.get('stepName')}", flush=True)
-                    elif etype == "TOOL_CALL_START":
-                        print(f"  [stream {task.id}/{role_name}] tool {payload.get('toolCallName')}", flush=True)
-                    elif etype == "CUSTOM" and payload.get("name") == "usage":
-                        u = payload.get("value") or {}
-                        print(
-                            f"  [stream {task.id}/{role_name}] usage({u.get('step')}): "
-                            f"reqs={u.get('requests')} tools={u.get('tool_calls')} "
-                            f"tok={u.get('input_tokens')}/{u.get('output_tokens')}",
-                            flush=True,
-                        )
-                kernel.events.on(AgentEvent, _on_agent_event)
+            last_activity = time.monotonic()
+
+            def _on_agent_event(ev: AgentEvent) -> None:
+                nonlocal last_activity
+                last_activity = time.monotonic()
+                if not stream:
+                    return
+                payload = ev.event
+                etype = payload.get("type")
+                role_name = ev.turn["role"] if isinstance(ev.turn, dict) else getattr(ev.turn, "role", "?")
+                if etype == "STEP_STARTED":
+                    print(f"  [stream {task.id}/{role_name}] >>> {payload.get('stepName')}", flush=True)
+                elif etype == "STEP_FINISHED":
+                    print(f"  [stream {task.id}/{role_name}] <<< {payload.get('stepName')}", flush=True)
+                elif etype == "TOOL_CALL_START":
+                    print(f"  [stream {task.id}/{role_name}] tool {payload.get('toolCallName')}", flush=True)
+                elif etype == "CUSTOM" and payload.get("name") == "usage":
+                    u = payload.get("value") or {}
+                    print(
+                        f"  [stream {task.id}/{role_name}] usage({u.get('step')}): "
+                        f"reqs={u.get('requests')} tools={u.get('tool_calls')} "
+                        f"tok={u.get('input_tokens')}/{u.get('output_tokens')}",
+                        flush=True,
+                    )
+
+            kernel.events.on(AgentEvent, _on_agent_event)
             await kernel.start(strict=True)
             try:
                 runtime = kernel.get(Runtime)
@@ -519,8 +525,9 @@ async def run_eval_with_actor(
                     },
                 )
                 t0 = time.monotonic()
+                last_activity = t0
                 seen_attempt = 1
-                pass_deadline = t0 + timeout_per_task
+                seen_entries = 0
                 print(f"[eval] starting {task.id} ({task.repo}@{task.base_commit[:7]})...", flush=True)
                 submitted = lead.submit(tx, by="eval")
                 if submitted["outcome"]["outcome"] != "accepted":
@@ -530,6 +537,9 @@ async def run_eval_with_actor(
                     entries_so_far = log.read(0, 10000)
                     finished = False
                     max_attempt = seen_attempt
+                    if len(entries_so_far) > seen_entries:
+                        last_activity = time.monotonic()
+                        seen_entries = len(entries_so_far)
                     for kept in entries_so_far:
                         val = kept.value
                         if val.get("form") == "host.entry/1" and val.get("kind") == "sent":
@@ -552,14 +562,14 @@ async def run_eval_with_actor(
                                 break
                     if max_attempt > seen_attempt:
                         seen_attempt = max_attempt
-                        pass_deadline = time.monotonic() + timeout_per_task
-                        print(f"[eval] {task.id} advanced to pass {seen_attempt} (resetting {timeout_per_task:g}s pass timeout)", flush=True)
+                        last_activity = time.monotonic()
+                        print(f"[eval] {task.id} advanced to pass {seen_attempt}", flush=True)
                     if finished:
                         print(f"[eval] finished {task.id} in {time.monotonic() - t0:.1f}s ({seen_attempt} pass(es))", flush=True)
                         break
-                    if time.monotonic() >= pass_deadline:
+                    if (time.monotonic() - last_activity) >= timeout_per_task:
                         task_timed_out = True
-                        print(f"[eval] TIMED OUT {task.id} on pass {seen_attempt} after {timeout_per_task:g}s (preserving partial traces)", flush=True)
+                        print(f"[eval] STALLED {task.id} on pass {seen_attempt} after {timeout_per_task:g}s without activity (preserving partial traces)", flush=True)
                         break
                     await asyncio.sleep(0.05)
             finally:
@@ -755,28 +765,34 @@ async def run_eval_with_slice(
             task_timed_out = False
             root_id = root_slice_id(task.id)
             kernel = Kernel(plugins(entries), root=task_root)
-            if stream:
-                def _on_agent_event(ev: AgentEvent) -> None:
-                    payload = ev.event
-                    etype = payload.get("type")
-                    role_name = ev.turn["role"] if isinstance(ev.turn, dict) else getattr(ev.turn, "role", "?")
-                    keys_d = ev.turn.get("keys") if isinstance(ev.turn, dict) else getattr(ev.turn, "keys", {})
-                    sid_tag = (keys_d or {}).get("sliceId", task.id)
-                    if etype == "STEP_STARTED":
-                        print(f"  [stream {sid_tag}/{role_name}] >>> {payload.get('stepName')}", flush=True)
-                    elif etype == "STEP_FINISHED":
-                        print(f"  [stream {sid_tag}/{role_name}] <<< {payload.get('stepName')}", flush=True)
-                    elif etype == "TOOL_CALL_START":
-                        print(f"  [stream {sid_tag}/{role_name}] tool {payload.get('toolCallName')}", flush=True)
-                    elif etype == "CUSTOM" and payload.get("name") == "usage":
-                        u = payload.get("value") or {}
-                        print(
-                            f"  [stream {sid_tag}/{role_name}] usage({u.get('step')}): "
-                            f"reqs={u.get('requests')} tools={u.get('tool_calls')} "
-                            f"tok={u.get('input_tokens')}/{u.get('output_tokens')}",
-                            flush=True,
-                        )
-                kernel.events.on(AgentEvent, _on_agent_event)
+            last_activity = time.monotonic()
+
+            def _on_agent_event(ev: AgentEvent) -> None:
+                nonlocal last_activity
+                last_activity = time.monotonic()
+                if not stream:
+                    return
+                payload = ev.event
+                etype = payload.get("type")
+                role_name = ev.turn["role"] if isinstance(ev.turn, dict) else getattr(ev.turn, "role", "?")
+                keys_d = ev.turn.get("keys") if isinstance(ev.turn, dict) else getattr(ev.turn, "keys", {})
+                sid_tag = (keys_d or {}).get("sliceId", task.id)
+                if etype == "STEP_STARTED":
+                    print(f"  [stream {sid_tag}/{role_name}] >>> {payload.get('stepName')}", flush=True)
+                elif etype == "STEP_FINISHED":
+                    print(f"  [stream {sid_tag}/{role_name}] <<< {payload.get('stepName')}", flush=True)
+                elif etype == "TOOL_CALL_START":
+                    print(f"  [stream {sid_tag}/{role_name}] tool {payload.get('toolCallName')}", flush=True)
+                elif etype == "CUSTOM" and payload.get("name") == "usage":
+                    u = payload.get("value") or {}
+                    print(
+                        f"  [stream {sid_tag}/{role_name}] usage({u.get('step')}): "
+                        f"reqs={u.get('requests')} tools={u.get('tool_calls')} "
+                        f"tok={u.get('input_tokens')}/{u.get('output_tokens')}",
+                        flush=True,
+                    )
+
+            kernel.events.on(AgentEvent, _on_agent_event)
             await kernel.start(strict=True)
             try:
                 runtime = kernel.get(Runtime)
@@ -803,7 +819,7 @@ async def run_eval_with_slice(
                     },
                 )
                 t0 = time.monotonic()
-                deadline = t0 + timeout_per_slice
+                last_activity = t0
                 seen_events = 0
                 slice_count = 1
                 print(f"[eval:slice] starting {task.id} (depth={max_depth}, force_root={force_root_decompose}, {task.repo}@{task.base_commit[:7]})...", flush=True)
@@ -815,6 +831,7 @@ async def run_eval_with_slice(
                     entries_so_far = log.read(0, 20000)
                     finished = False
                     if len(entries_so_far) > seen_events:
+                        last_activity = time.monotonic()
                         for kept in entries_so_far[seen_events:]:
                             val = kept.value
                             if val.get("form") == "host.entry/1" and val.get("kind") == "sent":
@@ -823,7 +840,6 @@ async def run_eval_with_slice(
                                 mname = msg.get("message", "")
                                 out = msg.get("out") or {}
                                 if sid.startswith(root_id):
-                                    deadline = time.monotonic() + timeout_per_slice
                                     if mname == "AssignSlice" and sid != root_id:
                                         slice_count += 1
                                     if stream and mname in ("AssignSlice", "Decomposed", "DecomposeFailed", "SliceDone", "ReadyToReduce", "SliceSealed", "SliceRepaired", "SliceFailed"):
@@ -844,9 +860,9 @@ async def run_eval_with_slice(
                     if finished:
                         print(f"[eval:slice] finished {task.id} in {time.monotonic() - t0:.1f}s ({slice_count} slice(s))", flush=True)
                         break
-                    if time.monotonic() >= deadline:
+                    if (time.monotonic() - last_activity) >= timeout_per_slice:
                         task_timed_out = True
-                        print(f"[eval:slice] TIMED OUT {task.id} after {timeout_per_slice:g}s without slice progress", flush=True)
+                        print(f"[eval:slice] STALLED {task.id} after {timeout_per_slice:g}s without activity", flush=True)
                         break
                     await asyncio.sleep(0.05)
             finally:

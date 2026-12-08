@@ -1183,7 +1183,7 @@ class SliceDepthCapability(AbstractCapability[Any]):
         ctx: RunContext[Any],
         request_context: ModelRequestContext,
     ) -> ModelRequestContext:
-        if ctx.usage.requests != 0 or not request_context.messages:
+        if not request_context.messages:
             return request_context
         deps = getattr(ctx, "deps", None)
         turn = getattr(deps, "turn", None)
@@ -1197,6 +1197,20 @@ class SliceDepthCapability(AbstractCapability[Any]):
 
         templates = {t.get("message") for t in (turn.get("templates") or ()) if isinstance(t, dict)}
         is_decide = request_context.model_request_parameters.output_object is not None
+
+        # Enforce read-only root decomposer on EVERY work request (not only request 0).
+        if "Decompose" in templates and depth == 0 and self.info.force_root_decompose and not is_decide:
+            tools = list(request_context.model_request_parameters.function_tools)
+            ro = [td for td in tools if not td.name.endswith(("edit_file", "write_file", "run"))]
+            if ro and len(ro) < len(tools):
+                request_context = replace(
+                    request_context,
+                    model_request_parameters=_narrow_tools(request_context.model_request_parameters, ro),
+                )
+
+        if ctx.usage.requests != 0:
+            return request_context
+
         notice: str | None = None
 
         if "Decompose" in templates:
@@ -1217,14 +1231,6 @@ class SliceDepthCapability(AbstractCapability[Any]):
                     "Implement and verify this slice directly and choose `Implemented` — do NOT choose `Decompose`.]"
                 )
             elif depth == 0 and self.info.force_root_decompose:
-                if not is_decide:
-                    tools = list(request_context.model_request_parameters.function_tools)
-                    ro = [td for td in tools if not td.name.endswith(("edit_file", "write_file", "run"))]
-                    if ro and len(ro) < len(tools):
-                        request_context = replace(
-                            request_context,
-                            model_request_parameters=_narrow_tools(request_context.model_request_parameters, ro),
-                        )
                 notice = (
                     f"[ROOT DECOMPOSER (depth 0 of {self.info.max_depth}): inspect the repo read-only, pin exact "
                     f"interface contracts, and choose `Decompose` with a clean DAG of 2–{fanout_cap} leaf slices "

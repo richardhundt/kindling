@@ -112,18 +112,21 @@ async def test_slice_depth_capability_guides_worker_and_reducer() -> None:
             if isinstance(p, UserPromptPart) and isinstance(p.content, str)
         ]
 
-    def _ctx(depth: int, round_num: int, templates: list[str], task_id: str = "T-1") -> Any:
+    def _ctx(depth: int, round_num: int, templates: list[str], task_id: str = "T-1", requests: int = 0) -> Any:
         turn = {
             "record": {"cells": [{"values": {"depth": depth, "round": round_num, "taskId": task_id}}]},
             "templates": [{"message": m} for m in templates],
         }
-        return SimpleNamespace(usage=RunUsage(requests=0), deps=SimpleNamespace(turn=turn))
+        return SimpleNamespace(usage=RunUsage(requests=requests), deps=SimpleNamespace(turn=turn))
 
-    # Up-front DAG mode (max_depth=1, force_root_decompose=True): read-only tools only at root!
+    # Up-front DAG mode (max_depth=1, force_root_decompose=True): read-only tools only at root on EVERY request!
     upfront = SliceDepthCapability(SliceInfo(max_depth=1, max_children=4, max_slices=20, max_repairs=2, force_root_decompose=True))
     root_work = await upfront.before_model_request(_ctx(0, 0, ["Implemented", "Decompose"]), _req())
     assert any("ROOT DECOMPOSER" in t for t in _texts(root_work))
     assert {td.name for td in root_work.model_request_parameters.function_tools} == {"shell_read_file", "shell_grep_files"}
+    root_work_step5 = await upfront.before_model_request(_ctx(0, 0, ["Implemented", "Decompose"], requests=5), _req())
+    assert {td.name for td in root_work_step5.model_request_parameters.function_tools} == {"shell_read_file", "shell_grep_files"}
+    assert _texts(root_work_step5) == ["Work now"]
     leaf_decide = await upfront.before_model_request(_ctx(1, 0, ["Implemented", "Decompose"]), _req(structured=True))
     assert any("LEAF SLICE" in t and "do NOT choose `Decompose`" in t for t in _texts(leaf_decide))
 
