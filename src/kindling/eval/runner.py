@@ -441,6 +441,30 @@ async def run_eval_with_actor(
                     },
                 ),
                 Entry(id="knowledge-tools", name="knowledge-tools", config={"roles": ["Work/specifier", "Work/worker", "Work/reviewer"]}),
+                Entry(
+                    id="bridge",
+                    name="bridge",
+                    config={
+                        "as": "bridge",
+                        "facts": {
+                            "Work": {
+                                "Assign": [{"entity": "Task", "id": "taskId", "set": {"pass_id": "passId", "attempt": "attempt", "assigned_by": "assignedBy"}}],
+                                "Specified": [{"entity": "Task", "id": "taskId", "set": {"spec": "spec"}}],
+                                "Patch": [{"entity": "Task", "id": "taskId", "set": {"patch": "patch"}}],
+                                "Checkpointed": [
+                                    {"entity": "Task", "id": "taskId", "set": {"commit": "commit", "fix": "checkpoint", "outcome": "outcome"}},
+                                    {"entity": "PassNote", "id": "passId", "set": {"attempt": "attempt", "commit": "commit", "remaining": "checkpoint"}},
+                                    {"link": "note_of", "from": {"PassNote": "passId"}, "to": {"Task": "taskId"}},
+                                ],
+                                "Sealed": [{"entity": "Task", "id": "taskId", "set": {"commit": "commit", "check": "check"}}],
+                                "Returned": [{"entity": "Task", "id": "taskId", "set": {"fix": "fix", "outcome": "outcome"}}],
+                                "Dropped": [{"entity": "Task", "id": "taskId", "set": {"reason": "dropReason", "outcome": "outcome"}}],
+                                "Merged": [{"entity": "Task", "id": "taskId", "set": {"merge": "merge", "outcome": "outcome"}}],
+                                "MergeFailed": [{"entity": "Task", "id": "taskId", "set": {"reason": "reason", "outcome": "outcome"}}],
+                            }
+                        },
+                    },
+                ),
                 Entry(id="shell-readonly", name="kindling.shell:ShellMcp", config={"roles": ["Work/specifier"], "module": "kindling.shell", "prefix": "shell", "read_only": True, "run_limit": 30}),
                 Entry(id="shell", name="kindling.shell:ShellMcp", config={"roles": ["Work/worker"], "module": "kindling.shell", "prefix": "shell", "run_limit": 30}),
                 specifier,
