@@ -6,6 +6,7 @@
 
 entity_types:
   - label: Project
+    description: A managed software repository with optional forge sync and local checkout metadata.
     properties:
       - {name: project_id, identity: true}
       - {name: name, required: true}
@@ -16,6 +17,7 @@ entity_types:
       - {name: checkout}
 
   - label: Component
+    description: A coarse codebase subsystem or primitive synced from primitives.yaml (code roots, test command, invariants).
     properties:
       - {name: component_id, identity: true}
       - {name: name, required: true}
@@ -26,6 +28,7 @@ entity_types:
       - {name: invariants, type: json}
 
   - label: Document
+    description: An architecture document or decision record (ADR) describing one or more components.
     properties:
       - {name: document_id, identity: true}
       - {name: path, required: true}
@@ -33,6 +36,7 @@ entity_types:
       - {name: kind, type: DocumentKind}
 
   - label: Section
+    description: One Markdown heading section of a Document, searchable and readable independently.
     properties:
       - {name: section_id, identity: true}
       - {name: heading, required: true}
@@ -40,6 +44,7 @@ entity_types:
       - {name: text}
 
   - label: Task
+    description: A tracked engineering work item with triage classification, pass state, commit, and outcome.
     properties:
       - {name: task_id, identity: true}
       - {name: title, required: true}
@@ -69,6 +74,7 @@ entity_types:
       - {name: outcome, type: Outcome}
 
   - label: AcceptanceCriterion
+    description: A typed verification requirement (test, command, rubric, or hitl) attached to a Task.
     properties:
       - {name: criterion_id, identity: true}
       - {name: kind, type: CriterionKind, required: true}
@@ -78,6 +84,7 @@ entity_types:
       - {name: evidence}
 
   - label: PassNote
+    description: Cross-attempt working memory for a Task pass recording completed work, remaining work, and dead ends.
     properties:
       - {name: pass_id, identity: true}
       - {name: attempt, type: integer}
@@ -87,6 +94,7 @@ entity_types:
       - {name: dead_ends}
 
   - label: Convention
+    description: Distilled cross-task engineering memory (convention, pitfall, or invariant) scoped to a Component or Project.
     properties:
       - {name: convention_id, identity: true}
       - {name: kind, type: ConventionKind}
@@ -94,16 +102,16 @@ entity_types:
       - {name: source}
 
 relationships:
-  - {type: of_project, source: Task, target: Project}
-  - {type: depends_on, source: Task, target: Task}
-  - {type: about, source: Task, target: Component}
-  - {type: part_of, source: Component, target: Project}
-  - {type: describes, source: Document, target: Component}
-  - {type: section_of, source: Section, target: Document}
-  - {type: criterion_of, source: AcceptanceCriterion, target: Task}
-  - {type: note_of, source: PassNote, target: Task}
-  - {type: applies_to, source: Convention, target: Component}
-  - {type: applies_to_project, source: Convention, target: Project}
+  - {type: of_project, source: Task, target: Project, description: Links a Task to its owning Project.}
+  - {type: depends_on, source: Task, target: Task, description: Declares that the source Task is blocked until the target Task is done.}
+  - {type: about, source: Task, target: Component, description: Identifies a Component touched or targeted by a Task.}
+  - {type: part_of, source: Component, target: Project, description: Links a Component to its owning Project.}
+  - {type: describes, source: Document, target: Component, description: Links an architecture Document or ADR to the Component it describes.}
+  - {type: section_of, source: Section, target: Document, description: Links a Markdown Section to its parent Document.}
+  - {type: criterion_of, source: AcceptanceCriterion, target: Task, description: Links an AcceptanceCriterion to the Task it verifies.}
+  - {type: note_of, source: PassNote, target: Task, description: Links a PassNote handoff record to its Task.}
+  - {type: applies_to, source: Convention, target: Component, description: Scopes a Convention to a specific Component.}
+  - {type: applies_to_project, source: Convention, target: Project, description: Scopes a Convention to an entire Project.}
 
 enumerations:
   Outcome:

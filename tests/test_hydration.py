@@ -139,3 +139,92 @@ async def test_hydrate_task_context_pushes_criteria_pass_notes_component_and_con
         empty_out = await cap.before_model_request(_turn_ctx("T-EMPTY"), _req_ctx())
         empty_parts = [p.content for p in empty_out.messages[-1].parts if isinstance(p, UserPromptPart)]
         assert any("skip KB probing" in p for p in empty_parts)
+
+
+@pytest.mark.asyncio
+async def test_tier0_tier1_tier2_hydration_and_inprocess_makeup_sync(tmp_path: Path) -> None:
+    from kindling.hydration import hydrate_project_catalog, match_components_by_paths, render_ontology_summary
+    from kindling.makeup import check_makeup, sync_makeup_to_knowledge
+
+    # Build a mini repo with primitives.yaml and a doc
+    repo = tmp_path / "repo"
+    (repo / "src" / "pkg" / "sub").mkdir(parents=True)
+    (repo / "src" / "pkg" / "core.py").write_text("# core\n", encoding="utf-8")
+    (repo / "src" / "pkg" / "sub" / "deep.py").write_text("# deep\n", encoding="utf-8")
+    (repo / "docs").mkdir()
+    (repo / "docs" / "deep.md").write_text("# Deep Subsystem\n\nIntro\n\n## Edge Cases\n\nDetails\n", encoding="utf-8")
+    prim = repo / "primitives.yaml"
+    prim.write_text(
+        """version: 1
+groups:
+  - id: core
+    name: Core
+primitives:
+  - id: pkg-root
+    group: core
+    name: Package Root
+    summary: Top-level package helpers.
+    code:
+      - src/pkg/
+    docs: []
+    adrs: []
+  - id: pkg-deep
+    group: core
+    name: Deep Subsystem
+    summary: Specialized nested module.
+    code:
+      - src/pkg/sub/
+    test_cmd: pytest -q tests/test_deep.py
+    invariants:
+      - Never mutate shared state in place.
+    docs:
+      - docs/deep.md
+    adrs: []
+""",
+        encoding="utf-8",
+    )
+
+    assert check_makeup(prim, repo) == []
+
+    ont = _ontology()
+    # Tier 0: ontology summary table
+    t0 = render_ontology_summary(ont, readable_types={"Component", "Document", "Project"})
+    assert "| `Component` |" in t0
+    assert "`part_of -> Project`" in t0
+    assert "| `Task` |" not in t0
+
+    with KnowledgeService.create(tmp_path / "kb", ont) as svc:
+        kb = svc.knowledge
+        # Seed Project with forge metadata and verify sync_makeup_to_knowledge preserves it!
+        await kb.put("Project", {"project_id": "demo", "name": "Demo", "forge_repo": "owner/demo", "branch": "main"})
+        counts = await sync_makeup_to_knowledge(kb, prim, "demo", "Demo", root=repo)
+        assert counts["components"] == 2
+        assert counts["documents"] == 1
+        assert counts["sections"] == 2
+        proj = await kb.get("Project", "demo")
+        assert proj.properties["forge_repo"] == "owner/demo"
+
+        # Second sync is a no-op
+        counts2 = await sync_makeup_to_knowledge(kb, prim, "demo", "Demo", root=repo)
+        assert counts2["put"] == 0 and counts2["link"] == 0 and counts2["delete"] == 0
+
+        # Tier 1: compact catalog
+        catalog = await hydrate_project_catalog(kb, "demo")
+        assert "### Project Component Map (`demo`)" in catalog
+        assert "`demo:pkg-root`" in catalog
+        assert "`demo:pkg-deep`" in catalog
+
+        # Tier 2: longest-prefix match prefers src/pkg/sub/ over src/pkg/
+        comps = await kb.neighbours(Ref(type="Project", id="demo"), "part_of", incoming=True)
+        matched = match_components_by_paths(comps, ["src/pkg/sub/deep.py"])
+        assert [c.id for c in matched] == ["demo:pkg-deep"]
+
+        # Task without explicit `about` link gets path-matched Component + Section headings via target_files
+        await kb.put("Task", {"task_id": "T-99", "title": "Fix deep", "brief": "Fix nested edge case"})
+        await kb.link(Ref(type="Task", id="T-99"), "of_project", Ref(type="Project", id="demo"))
+        hydrated = await hydrate_task_context(kb, "T-99", target_files=["src/pkg/sub/deep.py"])
+        assert "`demo:pkg-deep`" in hydrated
+        assert "`pytest -q tests/test_deep.py`" in hydrated
+        assert "Deep Subsystem; Edge Cases" in hydrated
+        assert "`demo:pkg-root`" not in hydrated
+

@@ -39,7 +39,7 @@ from tinderbox.runtime import AgentConfig, AgentRole, Runtime, Toolsets
 from tinderbox.service import KnowledgeService
 
 from kindling.capabilities import PassBudgetCapability
-from kindling.hydration import KbHydrationCapability
+from kindling.hydration import KbHydrationCapability, render_ontology_summary
 from kindling.skills import SkillCatalog
 from kindling.slice import SliceDepthCapability, SliceInfo
 from kindling.workshop import WorkshopInfo
@@ -216,13 +216,19 @@ class SkillAwareAgentRole(AgentRole):
 
     needs = (Runtime, Toolsets, SkillCatalog, KnowledgeService, WorkshopInfo)
 
-    def _effective_brief(self, catalog: SkillCatalog) -> str:
+    def _effective_brief(self, catalog: SkillCatalog, *, ontology: Any | None = None) -> str:
+        parts: list[str] = []
+        if self.config.brief:
+            parts.append(self.config.brief)
         skills = catalog.for_role(self.config.role)
-        if not skills:
-            return self.config.brief
-        listing = "\n".join(f"- `{s.name}`: {s.description}" for s in skills)
-        block = f"Available procedural skills (call `skills_read(name)` to load full instructions):\n{listing}"
-        return f"{self.config.brief}\n\n{block}" if self.config.brief else block
+        if skills:
+            listing = "\n".join(f"- `{s.name}`: {s.description}" for s in skills)
+            parts.append(f"Available procedural skills (call `skills_read(name)` to load full instructions):\n{listing}")
+        if ontology is not None:
+            kb_schema = render_ontology_summary(ontology)
+            if kb_schema:
+                parts.append(kb_schema)
+        return "\n\n".join(parts)
 
     def actor(self, ctx: Context, protocol: Protocol, role: str) -> Actor:
         config = self.config
@@ -238,7 +244,7 @@ class SkillAwareAgentRole(AgentRole):
         return self.kind(
             protocol,
             self.model(),
-            brief=self._effective_brief(catalog),
+            brief=self._effective_brief(catalog, ontology=knowledge.knowledge.ontology),
             instructions=config.instructions,
             prompts=prompts,
             toolsets=lambda: toolsets.of(config.role),
@@ -256,15 +262,21 @@ class SliceAwareAgentRole(SkillAwareAgentRole):
 
     needs = (Runtime, Toolsets, SkillCatalog, KnowledgeService, WorkshopInfo, SliceInfo)
 
-    def _effective_brief(self, catalog: SkillCatalog) -> str:
+    def _effective_brief(self, catalog: SkillCatalog, *, ontology: Any | None = None) -> str:
         # Phase-matched skills (`when:` non-empty) are pushed deterministically by
         # `SliceDepthCapability` on request 0; only advertise pull-only skills here.
+        parts: list[str] = []
+        if self.config.brief:
+            parts.append(self.config.brief)
         skills = [s for s in catalog.for_role(self.config.role) if not s.when]
-        if not skills:
-            return self.config.brief
-        listing = "\n".join(f"- `{s.name}`: {s.description}" for s in skills)
-        block = f"Available procedural skills (call `skills_read(name)` to load full instructions):\n{listing}"
-        return f"{self.config.brief}\n\n{block}" if self.config.brief else block
+        if skills:
+            listing = "\n".join(f"- `{s.name}`: {s.description}" for s in skills)
+            parts.append(f"Available procedural skills (call `skills_read(name)` to load full instructions):\n{listing}")
+        if ontology is not None:
+            kb_schema = render_ontology_summary(ontology)
+            if kb_schema:
+                parts.append(kb_schema)
+        return "\n\n".join(parts)
 
     def actor(self, ctx: Context, protocol: Protocol, role: str) -> Actor:
         config = self.config
@@ -285,7 +297,7 @@ class SliceAwareAgentRole(SkillAwareAgentRole):
         return self.kind(
             protocol,
             self.model(),
-            brief=self._effective_brief(catalog),
+            brief=self._effective_brief(catalog, ontology=knowledge.knowledge.ontology),
             instructions=config.instructions,
             prompts=prompts,
             toolsets=lambda: toolsets.of(config.role),

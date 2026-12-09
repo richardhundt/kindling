@@ -15,6 +15,7 @@ skips redundant ``knowledge_*`` tool probing and goes straight to the workspace.
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -22,27 +23,155 @@ from pydantic_ai import RunContext
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import ModelRequest, UserPromptPart
 from pydantic_ai.models import ModelRequestContext
-from tinderbox.knowledge import Entity, Knowledge, Ref
+from tinderbox.knowledge import Entity, Knowledge, Ontology, Ref
 from tinderbox.service import KnowledgeService
 
 from kindling.workspace import parse_pass_id
 
+_CONVENTION_PRIORITY = {"invariant": 0, "pitfall": 1, "convention": 2}
+_CATALOG_ROLES = {"specifier", "planner", "classifier"}
 
-def _task_id_from_turn(turn: dict[str, Any]) -> str | None:
+
+def _turn_values(turn: dict[str, Any]) -> dict[str, Any]:
+    """Flatten cell values from a Tinderbox turn record into one lookup dict."""
+    merged: dict[str, Any] = {}
     record = turn.get("record") or {}
     for cell in record.get("cells") or []:
         values = cell.get("values") or {}
-        tid = values.get("taskId")
-        if isinstance(tid, str) and tid.strip():
-            return tid.strip()
-        pid = values.get("passId")
-        if isinstance(pid, str) and pid.strip():
-            try:
-                task, _ = parse_pass_id(pid)
-                return task
-            except Exception:
-                pass
+        if isinstance(values, dict):
+            merged.update(values)
+    return merged
+
+
+def _task_id_from_turn(turn: dict[str, Any]) -> str | None:
+    values = _turn_values(turn)
+    tid = values.get("taskId")
+    if isinstance(tid, str) and tid.strip():
+        return tid.strip()
+    pid = values.get("passId")
+    if isinstance(pid, str) and pid.strip():
+        try:
+            task, _ = parse_pass_id(pid)
+            return task
+        except Exception:
+            pass
     return None
+
+
+def _project_id_from_turn(turn: dict[str, Any]) -> str | None:
+    values = _turn_values(turn)
+    pid = values.get("projectId")
+    if isinstance(pid, str) and pid.strip():
+        return pid.strip()
+    return None
+
+
+def _target_files_from_turn(turn: dict[str, Any]) -> list[str]:
+    values = _turn_values(turn)
+    raw = values.get("targetFiles")
+    if isinstance(raw, list):
+        return [str(p).strip() for p in raw if isinstance(p, str) and p.strip()]
+    return []
+
+
+def _role_short_name(turn: dict[str, Any]) -> str:
+    role = turn.get("role")
+    if isinstance(role, str) and role:
+        return role.rsplit("/", 1)[-1]
+    return ""
+
+
+def _norm_rel_path(path: str) -> str:
+    return path.strip().lstrip("./").rstrip("/")
+
+
+def render_ontology_summary(ontology: Ontology, readable_types: Iterable[str] | None = None) -> str:
+    """Tier 0: generate a compact, prefix-stable Markdown table from ``ontology``."""
+    allowed = set(readable_types) if readable_types is not None else {et.label for et in ontology.entity_types}
+    types = [et for et in ontology.entity_types if et.label in allowed]
+    if not types:
+        return ""
+    lines = [
+        "### Knowledge Base Schema (read-only via `knowledge_*` tools)",
+        "| Entity | Purpose | Relationships |",
+        "| --- | --- | --- |",
+    ]
+    for et in types:
+        purpose = (et.description or "").strip() or ", ".join(p.name for p in et.properties[:4])
+        rels: list[str] = []
+        for rel in ontology.relationships:
+            if rel.source == et.label and rel.target in allowed:
+                rels.append(f"`{rel.type} -> {rel.target}`")
+            elif rel.target == et.label and rel.source in allowed:
+                rels.append(f"`<- {rel.type} {rel.source}`")
+        lines.append(f"| `{et.label}` | {purpose} | {', '.join(rels) if rels else '—'} |")
+    return "\n".join(lines)
+
+
+def match_components_by_paths(components: Sequence[Entity], paths: Sequence[str]) -> list[Entity]:
+    """Tier 2: longest-prefix match of ``paths`` against ``Component.code`` ownership roots."""
+    norm_paths = [_norm_rel_path(p) for p in paths if p and p.strip()]
+    if not norm_paths or not components:
+        return []
+    matched: dict[str, Entity] = {}
+    for target in norm_paths:
+        best_len = 0
+        best_comps: list[Entity] = []
+        for comp in components:
+            roots = comp.properties.get("code")
+            if not isinstance(roots, list):
+                continue
+            for raw_root in roots:
+                if not isinstance(raw_root, str):
+                    continue
+                root = _norm_rel_path(raw_root)
+                if not root:
+                    continue
+                if target == root or target.startswith(root + "/"):
+                    if len(root) > best_len:
+                        best_len = len(root)
+                        best_comps = [comp]
+                    elif len(root) == best_len:
+                        best_comps.append(comp)
+        for comp in best_comps:
+            matched[comp.id] = comp
+    return sorted(matched.values(), key=lambda e: e.id)
+
+
+async def hydrate_project_catalog(
+    knowledge: Knowledge | KnowledgeService,
+    project_id: str,
+    *,
+    max_components: int = 40,
+) -> str:
+    """Tier 1: compact 1-line-per-component project map for Plan / Triage / Specifier turns."""
+    if isinstance(knowledge, KnowledgeService):
+        knowledge = knowledge.knowledge
+    components = await _safe_neighbours(knowledge, Ref(type="Project", id=project_id), "part_of", incoming=True)
+    if not components:
+        return ""
+    ordered = sorted(components, key=lambda e: (str(e.properties.get("group") or ""), e.id))
+    shown = ordered[:max_components]
+    lines = [f"### Project Component Map (`{project_id}`)"]
+    for comp in shown:
+        p = comp.properties
+        group = p.get("group")
+        code = p.get("code")
+        roots = ", ".join(f"`{c}`" for c in code[:4]) if isinstance(code, list) and code else ""
+        summary = str(p.get("summary") or "").strip()
+        if len(summary) > 140:
+            summary = summary[:137].rstrip() + "..."
+        head = f"- `{comp.id}`"
+        if group:
+            head += f" ({group})"
+        if roots:
+            head += f" — {roots}"
+        if summary:
+            head += f": {summary}"
+        lines.append(head)
+    if len(ordered) > max_components:
+        lines.append(f"- *(+{len(ordered) - max_components} more components — use `knowledge_search` to inspect)*")
+    return "\n".join(lines)
 
 
 async def _safe_neighbours(knowledge: Knowledge, ref: Ref, rel: str, *, incoming: bool = False) -> list[Entity]:
@@ -52,16 +181,40 @@ async def _safe_neighbours(knowledge: Knowledge, ref: Ref, rel: str, *, incoming
         return []
 
 
-async def hydrate_task_context(knowledge: Knowledge | KnowledgeService, task_id: str) -> str:
+async def hydrate_task_context(
+    knowledge: Knowledge | KnowledgeService,
+    task_id: str,
+    *,
+    target_files: Sequence[str] = (),
+    project_id: str | None = None,
+    include_project_catalog: bool = False,
+    max_conventions_per_component: int = 8,
+    max_project_conventions: int = 6,
+    max_pass_notes: int = 5,
+) -> str:
     """Query the KB graph for ``task_id`` and format a compact symbolic briefing.
 
-    Returns an empty string if no criteria, pass notes, components, or
-    conventions exist for ``task_id``.
+    Combines explicit ``Task --[about]--> Component`` links with Tier-2
+    longest-prefix matching of ``target_files`` against ``Component.code``.
+    Returns an empty string if no criteria, pass notes, components, catalog,
+    or conventions exist.
     """
     if isinstance(knowledge, KnowledgeService):
         knowledge = knowledge.knowledge
     task_ref = Ref(type="Task", id=task_id)
     sections: list[str] = []
+
+    projects = await _safe_neighbours(knowledge, task_ref, "of_project", incoming=False)
+    proj_ids = [p.id for p in projects]
+    if project_id and project_id not in proj_ids:
+        proj_ids.append(project_id)
+
+    # Tier 1: Optional project-wide compact component catalog (Plan / Triage / Specifier).
+    if include_project_catalog:
+        for pid in proj_ids:
+            catalog = await hydrate_project_catalog(knowledge, pid)
+            if catalog:
+                sections.append(catalog)
 
     # 1. Typed Acceptance Criteria (criterion_of -> Task)
     criteria = await _safe_neighbours(knowledge, task_ref, "criterion_of", incoming=True)
@@ -82,11 +235,12 @@ async def hydrate_task_context(knowledge: Knowledge | KnowledgeService, task_id:
             lines.append(line)
         sections.append("\n".join(lines))
 
-    # 2. Prior Pass Notes & Dead Ends (note_of -> Task)
+    # 2. Prior Pass Notes & Dead Ends (note_of -> Task), capped to latest K passes.
     notes = await _safe_neighbours(knowledge, task_ref, "note_of", incoming=True)
     if notes:
+        ordered_notes = sorted(notes, key=lambda e: (int(e.properties.get("attempt") or 0), e.id))[-max_pass_notes:]
         lines = ["### Prior Pass Notes & Dead Ends (do not repeat failed approaches)"]
-        for n in sorted(notes, key=lambda e: (int(e.properties.get("attempt") or 0), e.id)):
+        for n in ordered_notes:
             p = n.properties
             attempt = p.get("attempt")
             commit = p.get("commit") or ""
@@ -101,12 +255,22 @@ async def hydrate_task_context(knowledge: Knowledge | KnowledgeService, task_id:
             lines.append("\n".join(parts))
         sections.append("\n".join(lines))
 
-    # 3. Linked Components, Test Commands, Invariants, Docs & Conventions
-    components = await _safe_neighbours(knowledge, task_ref, "about", incoming=False)
+    # 3. Linked + Tier-2 path-matched Components, Test Commands, Invariants, Docs & Conventions
+    components_by_id: dict[str, Entity] = {
+        comp.id: comp for comp in await _safe_neighbours(knowledge, task_ref, "about", incoming=False)
+    }
+    if target_files and proj_ids:
+        project_components: list[Entity] = []
+        for pid in proj_ids:
+            project_components.extend(await _safe_neighbours(knowledge, Ref(type="Project", id=pid), "part_of", incoming=True))
+        for comp in match_components_by_paths(project_components, target_files):
+            components_by_id.setdefault(comp.id, comp)
+
+    components = sorted(components_by_id.values(), key=lambda e: e.id)
     conventions: list[Entity] = []
     if components:
         lines = ["### Linked Component(s)"]
-        for comp in sorted(components, key=lambda e: e.id):
+        for comp in components:
             p = comp.properties
             name = p.get("name") or comp.id
             summary = p.get("summary") or ""
@@ -119,20 +283,35 @@ async def hydrate_task_context(knowledge: Knowledge | KnowledgeService, task_id:
                 lines.append(f"  - Invariants: {p['invariants']}")
             docs = await _safe_neighbours(knowledge, Ref(type="Component", id=comp.id), "describes", incoming=True)
             if docs:
-                doc_paths = ", ".join(f"`{d.properties.get('path') or d.id}`" for d in sorted(docs, key=lambda e: e.id))
-                lines.append(f"  - Docs: {doc_paths}")
-            conventions.extend(await _safe_neighbours(knowledge, Ref(type="Component", id=comp.id), "applies_to", incoming=True))
+                doc_parts: list[str] = []
+                for doc in sorted(docs, key=lambda e: e.id):
+                    label = f"`{doc.properties.get('path') or doc.id}`"
+                    doc_sections = await _safe_neighbours(knowledge, Ref(type="Document", id=doc.id), "section_of", incoming=True)
+                    if doc_sections:
+                        headings = [
+                            str(s.properties.get("heading") or "").strip()
+                            for s in sorted(doc_sections, key=lambda s: int(s.properties.get("position") or 0))
+                            if s.properties.get("heading")
+                        ][:5]
+                        if headings:
+                            label += f" ({'; '.join(headings)})"
+                    doc_parts.append(label)
+                lines.append(f"  - Docs: {', '.join(doc_parts)}")
+            comp_convs = await _safe_neighbours(knowledge, Ref(type="Component", id=comp.id), "applies_to", incoming=True)
+            comp_convs.sort(key=lambda e: (_CONVENTION_PRIORITY.get(str(e.properties.get("kind") or "convention"), 9), e.id))
+            conventions.extend(comp_convs[:max_conventions_per_component])
         sections.append("\n".join(lines))
 
-    # 4. Project-level Conventions / Pitfalls
-    projects = await _safe_neighbours(knowledge, task_ref, "of_project", incoming=False)
-    for proj in projects:
-        conventions.extend(await _safe_neighbours(knowledge, Ref(type="Project", id=proj.id), "applies_to_project", incoming=True))
+    # 4. Project-level Conventions / Pitfalls (capped per project)
+    for pid in proj_ids:
+        proj_convs = await _safe_neighbours(knowledge, Ref(type="Project", id=pid), "applies_to_project", incoming=True)
+        proj_convs.sort(key=lambda e: (_CONVENTION_PRIORITY.get(str(e.properties.get("kind") or "convention"), 9), e.id))
+        conventions.extend(proj_convs[:max_project_conventions])
 
     if conventions:
         seen: set[str] = set()
         lines = ["### Conventions, Invariants & Known Pitfalls"]
-        for conv in sorted(conventions, key=lambda e: e.id):
+        for conv in sorted(conventions, key=lambda e: (_CONVENTION_PRIORITY.get(str(e.properties.get("kind") or "convention"), 9), e.id)):
             if conv.id in seen:
                 continue
             seen.add(conv.id)
@@ -149,8 +328,16 @@ async def hydrate_task_context(knowledge: Knowledge | KnowledgeService, task_id:
 class KbHydrationCapability(AbstractCapability[Any]):
     """Ring 1 capability that pushes pre-hydrated KB symbolic context on request 0 of ``work``."""
 
-    def __init__(self, knowledge: Knowledge | KnowledgeService) -> None:
+    def __init__(
+        self,
+        knowledge: Knowledge | KnowledgeService,
+        *,
+        include_ontology_summary: bool = False,
+        readable_types: Iterable[str] | None = None,
+    ) -> None:
         self._knowledge = knowledge.knowledge if isinstance(knowledge, KnowledgeService) else knowledge
+        self._include_ontology_summary = include_ontology_summary
+        self._readable_types = tuple(readable_types) if readable_types is not None else None
 
     async def before_model_request(
         self,
@@ -165,21 +352,51 @@ class KbHydrationCapability(AbstractCapability[Any]):
         turn = getattr(deps, "turn", None)
         if not isinstance(turn, dict):
             return request_context
-        task_id = _task_id_from_turn(turn)
-        if not task_id:
-            return request_context
 
-        hydrated = await hydrate_task_context(self._knowledge, task_id)
-        if not hydrated:
-            hydrated = (
+        role_short = _role_short_name(turn)
+        task_id = _task_id_from_turn(turn)
+        project_id = _project_id_from_turn(turn)
+        target_files = _target_files_from_turn(turn)
+        want_catalog = role_short in _CATALOG_ROLES or (role_short == "worker" and not target_files and project_id is not None)
+
+        blocks: list[str] = []
+        if self._include_ontology_summary:
+            ontology = getattr(self._knowledge, "ontology", None)
+            if isinstance(ontology, Ontology):
+                summary = render_ontology_summary(ontology, self._readable_types)
+                if summary:
+                    blocks.append(summary)
+
+        hydrated = ""
+        if task_id:
+            hydrated = await hydrate_task_context(
+                self._knowledge,
+                task_id,
+                target_files=target_files,
+                project_id=project_id,
+                include_project_catalog=want_catalog,
+            )
+        elif project_id and want_catalog:
+            catalog = await hydrate_project_catalog(self._knowledge, project_id)
+            if catalog:
+                hydrated = "## Symbolic Context (pre-hydrated from Knowledge Base)\n\n" + catalog
+
+        if hydrated:
+            blocks.append(hydrated)
+        elif task_id:
+            blocks.append(
                 "[Knowledge base pre-hydrated: no linked Component, AcceptanceCriterion, PassNote, "
                 "or Convention records exist for this task yet — skip KB probing and work directly from workspace files.]"
             )
 
+        if not blocks:
+            return request_context
+
+        content = "\n\n".join(blocks)
         messages = list(request_context.messages)
         last = messages[-1]
         if isinstance(last, ModelRequest):
-            messages[-1] = replace(last, parts=[*last.parts, UserPromptPart(content=hydrated)])
+            messages[-1] = replace(last, parts=[*last.parts, UserPromptPart(content=content)])
         else:
-            messages.append(ModelRequest(parts=[UserPromptPart(content=hydrated)]))
+            messages.append(ModelRequest(parts=[UserPromptPart(content=content)]))
         return replace(request_context, messages=messages)

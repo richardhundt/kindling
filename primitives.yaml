@@ -1,0 +1,169 @@
+# Kindling system primitives map (architecture taxonomy).
+#
+# Coarse ownership roots for Tier 1 (compact catalog) and Tier 2 (path-scoped)
+# context hydration. Mechanically validated by `kindling makeup check`.
+
+version: 1
+
+groups:
+  - id: protocols
+    name: Protocols & execution engines
+  - id: sandbox
+    name: Sandboxed execution & tools
+  - id: knowledge
+    name: Knowledge base, hydration & skills
+  - id: integrations
+    name: Forge, merge train & operations
+  - id: eval
+    name: Evaluation & Meta-Harness
+  - id: surfaces
+    name: CLI & Web UI
+
+primitives:
+  - id: slice-engine
+    group: protocols
+    name: Recursive slice engine
+    summary: >-
+      Formally verified Slice protocol coordinator, DAG validator, worktree
+      fusion, 3-tier mechanical check resolver, and local reducer repair loop.
+    code:
+      - src/kindling/slice.py
+      - protocols/slice.charter
+    test_cmd: pytest -q tests/test_slice.py
+    invariants:
+      - Slice/reducer must refuse to seal or merge when combinedCheck is failed.
+      - Never execute LLM-authored shell commands as pass/fail gates.
+      - _is_test_path must match only executable test files, never JSON/fixture data.
+    docs:
+      - docs/recursive-slice-protocol.md
+    adrs: []
+
+  - id: workshop-and-work
+    group: protocols
+    name: Workshop & Work protocol
+    summary: >-
+      Multi-pass Work protocol service actor managing git worktrees, pass
+      checkpoints, mechanical checks, and target branch merges.
+    code:
+      - src/kindling/workshop.py
+      - src/kindling/workspace.py
+      - src/kindling/worker.py
+      - protocols/work.charter
+    test_cmd: pytest -q tests/test_workshop.py tests/test_passes.py
+    invariants:
+      - Every Workshop turn must remain idempotent across retries.
+    docs: []
+    adrs: []
+
+  - id: triage-and-plan
+    group: protocols
+    name: Triage & Plan protocols
+    summary: >-
+      Deterministic triage policy engine and multi-proposal planning protocol
+      turning high-level goals into scoped, prioritized tasks.
+    code:
+      - src/kindling/triage.py
+      - src/kindling/planner.py
+      - protocols/triage.charter
+      - protocols/plan.charter
+    test_cmd: pytest -q tests/test_triage.py tests/test_plan.py
+    docs: []
+    adrs: []
+
+  - id: sandbox-and-tools
+    group: sandbox
+    name: Polyglot Docker sandbox & MCP tools
+    summary: >-
+      Offline (--network none --read-only) Docker container manager, polyglot
+      Dockerfiles, offline Python entry-points synthesizer, and shell/review MCP servers.
+    code:
+      - src/kindling/sandbox.py
+      - src/kindling/shell.py
+      - src/kindling/review.py
+      - docker/
+    test_cmd: pytest -q tests/test_container.py tests/test_shell_tools.py tests/test_review.py
+    invariants:
+      - Worker containers always run with --network none and --read-only rootfs.
+      - Review MCP tools are strictly read-only.
+    docs:
+      - docker/README.md
+    adrs: []
+
+  - id: actors-and-capabilities
+    group: knowledge
+    name: Skill-aware actors, capabilities & verifiers
+    summary: >-
+      Pydantic AI agent roles, phase-pushed procedural skills catalog, turn-budget
+      guards, and mechanical/rubric skill verifiers.
+    code:
+      - src/kindling/actors.py
+      - src/kindling/capabilities.py
+      - src/kindling/skills.py
+      - src/kindling/verifiers.py
+      - harness/skills/
+    test_cmd: pytest -q tests/test_actors.py tests/test_capabilities.py tests/test_skills.py tests/test_verifiers.py
+    docs: []
+    adrs: []
+
+  - id: knowledge-hydration-and-makeup
+    group: knowledge
+    name: Ontology, makeup sync & tiered KB hydration
+    summary: >-
+      Knowledge-base ontology, primitives.yaml importer and validator, and
+      Tier 0/1/2 deterministic pre-hydration capability for agent turns.
+    code:
+      - ontology.yml
+      - src/kindling/makeup.py
+      - src/kindling/hydration.py
+    test_cmd: pytest -q tests/test_makeup.py tests/test_hydration.py tests/test_kb_crud.py
+    docs:
+      - docs/architecture-map-and-hydration.md
+      - docs/kb-editor-and-pruning.md
+    adrs: []
+
+  - id: forge-and-integrate
+    group: integrations
+    name: Forge sync, dynamic onboarding & merge train
+    summary: >-
+      Host-side Forgejo/GitHub issue sync and PR publisher, batched conflict-resolving
+      merge train, model health probes, and dynamic project onboarding.
+    code:
+      - src/kindling/forge.py
+      - src/kindling/integrate.py
+      - src/kindling/health.py
+      - src/kindling/parts.py
+      - protocols/integrate.charter
+    test_cmd: pytest -q tests/test_forge.py tests/test_integrate.py tests/test_health.py
+    invariants:
+      - Forge API tokens remain strictly host-side and are never exposed to containers or UI responses.
+    docs:
+      - docs/project-onboarding.md
+    adrs: []
+
+  - id: eval-and-meta-harness
+    group: eval
+    name: Offline evaluation & Meta-Harness loop
+    summary: >-
+      Isolated git benchmark runner with parallel --jobs execution, Tier 0 trace
+      diagnostics, experiment ledger, and candidate evolution workflow.
+    code:
+      - src/kindling/eval/
+      - evals/corpus.yml
+    test_cmd: pytest -q tests/test_eval.py tests/test_evolve.py
+    docs: []
+    adrs: []
+
+  - id: cli-and-web-ui
+    group: surfaces
+    name: Operator CLI & Web Awesome console
+    summary: >-
+      Typer operator CLI and Lit + Web Awesome dark foundry Web UI including
+      Board, Triage, Queue, Plans, Projects, Architecture, Knowledge CRUD editor, and Operations.
+    code:
+      - src/kindling/cli.py
+      - src/kindling/ui.py
+      - ui/src/
+    test_cmd: pytest -q tests/test_cli.py tests/test_ui.py tests/test_kb_crud.py
+    docs:
+      - docs/kb-editor-and-pruning.md
+    adrs: []

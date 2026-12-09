@@ -19,8 +19,10 @@ import typer
 app = typer.Typer(name="kindling", help="Operate and inspect a Kindling software factory deployment.", no_args_is_help=True)
 dep_app = typer.Typer(help="Manage task dependencies.")
 eval_app = typer.Typer(help="Run Tier 0 trace diagnostics and Tier 1 offline harness evaluations.", no_args_is_help=True)
+makeup_app = typer.Typer(help="Validate and import project architecture maps (primitives.yaml).", no_args_is_help=True)
 app.add_typer(dep_app, name="dep")
 app.add_typer(eval_app, name="eval")
+app.add_typer(makeup_app, name="makeup")
 
 DEFAULT_API = "http://127.0.0.1:8765"
 DEFAULT_KEYS_DIR = Path(__file__).resolve().parents[2] / ".data" / "keys"
@@ -1079,6 +1081,60 @@ def eval_ledger(
         typer.echo(f"Wrote {len(rows)} iteration(s) to {out}")
     else:
         typer.echo(rendered)
+
+
+@makeup_app.command("check")
+def makeup_check(
+    file: Annotated[Path, typer.Argument(help="Path to primitives.yaml.")] = Path("primitives.yaml"),
+    root: Annotated[Path, typer.Option("--root", help="Repository root for resolving code/docs/adrs paths.")] = Path("."),
+) -> None:
+    """Mechanically validate a primitives.yaml architecture map against the repository."""
+    from kindling.makeup import check_makeup
+
+    errors = check_makeup(file, root.resolve())
+    if errors:
+        for err in errors:
+            typer.echo(f"error: {err}", err=True)
+        raise typer.Exit(code=1)
+    typer.echo(f"ok: {file} is valid against {root.resolve()}")
+
+
+@makeup_app.command("import")
+def makeup_import(
+    file: Annotated[Path, typer.Argument(help="Path to primitives.yaml.")],
+    project: Annotated[str, typer.Option("--project", "-p", help="Target project ID in the KB.")],
+    name: Annotated[str, typer.Option("--name", "-n", help="Display name for the project.")],
+    root: Annotated[Path, typer.Option("--root", help="Repository root for resolving docs/adrs paths.")] = Path("."),
+    api: Annotated[str, typer.Option("--api", envvar="KINDLING_API", help="Kindling API base URL.")] = DEFAULT_API,
+    principal: Annotated[str, typer.Option("--as", envvar="KINDLING_AS", help="Principal to authenticate as.")] = "oscar",
+    key: Annotated[Path | None, typer.Option("--key", help="Path to principal key file.")] = None,
+) -> None:
+    """Import or update a project's primitives.yaml into the Knowledge Base."""
+    from kindling.makeup import main as makeup_main
+
+    resolved_key = _resolve_key_file(principal, key)
+    if not resolved_key.is_file():
+        typer.echo(f"error: key file not found for '{principal}': {resolved_key}", err=True)
+        raise typer.Exit(code=1)
+    code = makeup_main(
+        [
+            str(file),
+            "--project",
+            project,
+            "--name",
+            name,
+            "--root",
+            str(root.resolve()),
+            "--api",
+            api,
+            "--as",
+            principal,
+            "--key",
+            str(resolved_key),
+        ]
+    )
+    if code != 0:
+        raise typer.Exit(code=code)
 
 
 @app.command("verify-skills")

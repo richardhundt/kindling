@@ -125,12 +125,17 @@ class Reader:
         summary = primitive.get("summary", "")
         if not isinstance(summary, str):
             raise NotAMakeup(f"the summary of '{primitive['id']}' is not a text: write it folded, 'summary: >-'")
-        return {
+        props: Json = {
             "name": primitive["name"],
             "summary": " ".join(summary.split()),
             "group": groups.get(primitive.get("group", ""), primitive.get("group", "")),
             "code": list(primitive.get("code") or []),
         }
+        if primitive.get("test_cmd"):
+            props["test_cmd"] = str(primitive["test_cmd"]).strip()
+        if primitive.get("invariants"):
+            props["invariants"] = [str(item) for item in primitive["invariants"]]
+        return props
 
     def document(self, made: Makeup, path: str, kind: str) -> Key:
         """Register the document at *path* and its Markdown sections once,
@@ -232,6 +237,156 @@ class Refused(RuntimeError):
     def __init__(self, status: int, said: str) -> None:
         super().__init__(f"{status}: {said}")
         self.status = status
+
+
+def find_makeup_file(root: Path) -> Path | None:
+    """Locate a repository's ``primitives.yaml`` manifest if present."""
+    for rel in ("primitives.yaml", ".kindling/primitives.yaml", "docs/primitives.yaml"):
+        candidate = root / rel
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def check_makeup(path: Path, root: Path) -> list[str]:
+    """Mechanically validate a ``primitives.yaml`` file against *root*.
+
+    Checks YAML syntax, required fields, unique primitive IDs, group references,
+    and existence of every declared ``code``, ``docs``, and ``adrs`` path under *root*.
+    Returns a list of human-readable error strings (empty when valid).
+    """
+    errors: list[str] = []
+    if not path.is_file():
+        return [f"makeup file not found: {path}"]
+    try:
+        given = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as error:
+        return [f"{path} is not valid YAML: {error}"]
+    if not isinstance(given, dict):
+        return [f"{path} must be a YAML mapping"]
+
+    raw_groups = given.get("groups") or []
+    if not isinstance(raw_groups, list):
+        errors.append("'groups' must be a list")
+        group_ids: set[str] = set()
+    else:
+        group_ids = set()
+        for idx, grp in enumerate(raw_groups):
+            if not isinstance(grp, dict) or not grp.get("id") or not grp.get("name"):
+                errors.append(f"groups[{idx}] must declare 'id' and 'name'")
+            else:
+                gid = str(grp["id"])
+                if gid in group_ids:
+                    errors.append(f"duplicate group id '{gid}'")
+                group_ids.add(gid)
+
+    primitives = given.get("primitives")
+    if not isinstance(primitives, list) or not primitives:
+        errors.append(f"{path} must declare a non-empty 'primitives' list")
+        return errors
+
+    seen_ids: set[str] = set()
+    for idx, prim in enumerate(primitives):
+        if not isinstance(prim, dict):
+            errors.append(f"primitives[{idx}] must be a mapping")
+            continue
+        pid = prim.get("id")
+        if not isinstance(pid, str) or not pid.strip():
+            errors.append(f"primitives[{idx}] missing string 'id'")
+            pid = f"#{idx}"
+        elif pid in seen_ids:
+            errors.append(f"duplicate primitive id '{pid}'")
+        else:
+            seen_ids.add(pid)
+        if not isinstance(prim.get("name"), str) or not str(prim["name"]).strip():
+            errors.append(f"primitive '{pid}' missing string 'name'")
+        summary = prim.get("summary", "")
+        if not isinstance(summary, str):
+            errors.append(f"primitive '{pid}' summary must be a string (use 'summary: >-')")
+        grp = prim.get("group")
+        if grp and group_ids and str(grp) not in group_ids:
+            errors.append(f"primitive '{pid}' references unknown group '{grp}'")
+        for rel in prim.get("code") or []:
+            target = root / str(rel)
+            if not target.exists():
+                errors.append(f"primitive '{pid}' code path missing: {rel}")
+        for field_name in ("docs", "adrs"):
+            for rel in prim.get(field_name) or []:
+                target = root / str(rel)
+                if not target.is_file():
+                    errors.append(f"primitive '{pid}' {field_name} file missing: {rel}")
+    return errors
+
+
+async def sync_makeup_to_knowledge(
+    knowledge: Any,
+    path: Path,
+    project: str,
+    name: str,
+    *,
+    root: Path,
+) -> dict[str, int]:
+    """Diff *path* (``primitives.yaml``) against *knowledge* and apply one atomic batch.
+
+    Preserves existing ``Project`` metadata (``forge_url``, ``forge_repo``, ``branch``,
+    ``grants``, ``checkout``) and non-makeup links (``about``, ``applies_to``).
+    """
+    from tinderbox.knowledge import Delete, Join, NotFoundError, Part, Put, Ref, parse_query_params
+
+    makeup = Reader(root).read(path, project, name)
+    existing_entities: dict[Key, Json] = {}
+    try:
+        proj_ent = await knowledge.get("Project", project)
+        existing_entities[("Project", project)] = dict(proj_ent.properties)
+        # Preserve forge/checkout metadata already stored on Project.
+        merged_proj = {**proj_ent.properties, "project_id": project, "name": name}
+        makeup.entities[("Project", project)] = merged_proj
+    except NotFoundError:
+        pass
+
+    for etype in ("Component", "Document", "Section"):
+        offset = 0
+        while True:
+            page = await knowledge.find(
+                etype,
+                parse_query_params({IDENTITY[etype]: f"like.{project}:*", "order": f"{IDENTITY[etype]}.asc", "limit": str(PAGE), "offset": str(offset)}),
+            )
+            for entity in page:
+                existing_entities[(etype, entity.id)] = dict(entity.properties)
+            if len(page) < PAGE:
+                break
+            offset += PAGE
+
+    existing_links: set[Edge] = set()
+    for kind in LINKS:
+        for link in await knowledge.links(type=kind):
+            edge: Edge = (kind, (link.source.type, link.source.id), (link.target.type, link.target.id))
+            if makeup.owns(edge[1][1]) and (edge[1] in existing_entities or edge[2] in existing_entities):
+                existing_links.add(edge)
+
+    changes: list[Any] = []
+    counts = {"put": 0, "link": 0, "unlink": 0, "delete": 0}
+    for (etype, eid), properties in makeup.entities.items():
+        if existing_entities.get((etype, eid)) != properties:
+            changes.append(Put(type=etype, properties=properties))
+            counts["put"] += 1
+    for kind, src, dst in sorted(makeup.links - existing_links):
+        changes.append(Join(type=kind, source=Ref(type=src[0], id=src[1]), target=Ref(type=dst[0], id=dst[1])))
+        counts["link"] += 1
+    gone = {key for key in existing_entities if key not in makeup.entities}
+    for kind, src, dst in sorted(existing_links - makeup.links):
+        if src not in gone and dst not in gone:
+            changes.append(Part(type=kind, source=Ref(type=src[0], id=src[1]), target=Ref(type=dst[0], id=dst[1])))
+            counts["unlink"] += 1
+    for etype, eid in sorted(gone):
+        changes.append(Delete(type=etype, id=eid))
+        counts["delete"] += 1
+    if changes:
+        await knowledge.apply(changes)
+    counts["components"] = sum(1 for k in makeup.entities if k[0] == "Component")
+    counts["documents"] = sum(1 for k in makeup.entities if k[0] == "Document")
+    counts["sections"] = sum(1 for k in makeup.entities if k[0] == "Section")
+    return counts
 
 
 def signed_in(api: str, name: str, key: str) -> httpx.Client:
