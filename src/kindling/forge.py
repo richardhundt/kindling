@@ -44,6 +44,7 @@ reviewer MCP tools stay strictly read-only.
 # No ``from __future__ import annotations``: FastAPI reads route annotations at runtime.
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -52,7 +53,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, Protocol
 
 import httpx
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from firebox import BadEntry, Context, Plugin, PluginConfig
 from charter.engine import Engine
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -64,7 +65,8 @@ from tinderbox.rest.deps import Caller
 from tinderbox.runtime import DispatchFinished, Runtime
 from tinderbox.service import KnowledgeService
 
-from kindling.workshop import WorkshopInfo
+from kindling.makeup import find_makeup_file, sync_makeup_to_knowledge
+from kindling.workshop import Repository, WorkshopInfo
 
 log = logging.getLogger(__name__)
 
@@ -79,6 +81,7 @@ GITHUB_API_VERSION = "2022-11-28"
 VALID_GRANTS = frozenset({"labels", "comment", "push", "pr"})
 _REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 _EXTERNAL_REF_RE = re.compile(r"^([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)#([0-9]+)$")
+_PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
 
 class ForgeError(RuntimeError):
@@ -172,6 +175,25 @@ class ForgeProjectConfig(BaseModel):
         return values
 
 
+class ForgeProfileConfig(BaseModel):
+    """Named host-side Forgejo or GitHub connection profile (tokens stay strictly server-side)."""
+
+    provider: ForgeProvider = "forgejo"
+    url: str | None = None
+    token_env: str | None = None
+    token_file: Path | None = None
+
+    def resolve_url(self) -> str:
+        if self.url is not None:
+            return _normalize_github_url(self.url) if self.provider == "github" else self.url.rstrip("/")
+        if self.provider == "github":
+            return GITHUB_API_URL
+        raise BadEntry("forge profile with provider 'forgejo' requires a url")
+
+    def resolve_token(self, root: Path, *, label: str) -> str | None:
+        return _resolve_token(self.token_env, self.token_file, root, label=label)
+
+
 class ForgeConfig(PluginConfig):
     """Configuration for the ``ForgeSync`` plugin."""
 
@@ -189,8 +211,26 @@ class ForgeConfig(PluginConfig):
     """Optional background sync interval in seconds (``0`` disables polling)."""
     timeout: float = Field(default=15.0, gt=0.0)
     """HTTP timeout in seconds for forge API calls."""
+    profiles: dict[str, ForgeProfileConfig] = {}
+    """Named host-side forge profiles available for dynamic project onboarding."""
+    checkouts_dir: Path = Path(".data/checkouts")
+    """Managed directory for auto-cloned repositories onboarded via the API/UI."""
+    projects_file: Path | None = Path(".data/projects.json")
+    """Optional JSON registry persisting dynamically onboarded projects across restarts."""
     projects: dict[str, ForgeProjectConfig] = {}
     """Configured forge projects keyed by Kindling ``project_id``."""
+
+    def effective_profiles(self) -> dict[str, ForgeProfileConfig]:
+        """Return configured named profiles, synthesizing a default profile from top-level settings if needed."""
+        merged = dict(self.profiles)
+        if not merged and self.resolve_default_url() is not None:
+            merged[self.provider] = ForgeProfileConfig(
+                provider=self.provider,
+                url=self.url,
+                token_env=self.token_env,
+                token_file=self.token_file,
+            )
+        return merged
 
     def resolve_token(self, root: Path) -> str | None:
         """Read the default API token from ``token_env`` or ``token_file``."""
@@ -279,6 +319,88 @@ class SyncReport(BaseModel):
     """Result of ``POST /forge/sync``."""
 
     projects: list[ProjectSyncResult]
+
+
+class ForgeProfileSummary(BaseModel):
+    """Safe, token-free description of one host-side forge profile."""
+
+    id: str
+    provider: ForgeProvider
+    url: str
+    configured: bool
+
+
+class ForgeProfilesResponse(BaseModel):
+    """Available host-side forge profiles and container images for onboarding."""
+
+    profiles: list[ForgeProfileSummary]
+    default_image: str | None = None
+    images: list[str] = []
+
+
+class OnboardProjectRequest(BaseModel):
+    """Payload for ``POST /projects/onboard``."""
+
+    project_id: str
+    name: str
+    forge_profile: str | None = None
+    repo: str | None = None
+    branch: str = "main"
+    remote: str = "origin"
+    grants: list[str] = Field(default_factory=lambda: ["comment", "push", "pr"])
+    auto_triage: bool = True
+    pr_on: Literal["merged", "sealed", "manual"] = "merged"
+    checkout: str | None = None
+    auto_clone: bool = False
+    image: str | None = None
+    check: str | None = None
+    scoped_check: str | None = None
+    fast_check: str | None = None
+    sync_makeup: bool = True
+
+    @field_validator("project_id")
+    @classmethod
+    def check_project_id(cls, value: str) -> str:
+        clean = value.strip()
+        if not _PROJECT_ID_RE.match(clean):
+            raise ValueError(f"project_id '{value}' must match [A-Za-z0-9][A-Za-z0-9_-]*")
+        return clean
+
+    @field_validator("repo")
+    @classmethod
+    def check_optional_repo(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        clean = value.strip()
+        if not _REPO_RE.match(clean):
+            raise ValueError(f"repo '{value}' must be in 'owner/name' form")
+        return clean
+
+    @field_validator("grants")
+    @classmethod
+    def check_onboard_grants(cls, values: list[str]) -> list[str]:
+        unknown = sorted(set(values) - VALID_GRANTS)
+        if unknown:
+            raise ValueError(f"unknown forge grants {unknown}; allowed: {sorted(VALID_GRANTS)}")
+        return values
+
+
+class OnboardProjectResult(BaseModel):
+    """Response from ``POST /projects/onboard``."""
+
+    project_id: str
+    name: str
+    forge_profile: str | None = None
+    provider: ForgeProvider | None = None
+    forge_url: str | None = None
+    repo: str | None = None
+    branch: str = "main"
+    checkout: str | None = None
+    cloned: bool = False
+    makeup_synced: bool = False
+    makeup_components: int = 0
+    makeup_documents: int = 0
+    makeup_sections: int = 0
 
 
 class PullRequestResult(BaseModel):
@@ -555,6 +677,55 @@ def parse_external_ref(ref: str | None) -> tuple[str, int] | None:
     return matched.group(1), int(matched.group(2))
 
 
+def _clone_url_for(provider: ForgeProvider, base_url: str, repo: str) -> str:
+    """Derive the HTTPS git clone URL for *repo* from a forge API base URL."""
+    base = base_url.rstrip("/")
+    if provider == "github":
+        if base == GITHUB_API_URL:
+            return f"https://github.com/{repo}.git"
+        if base.endswith("/api/v3"):
+            base = base[: -len("/api/v3")]
+    return f"{base}/{repo}.git"
+
+
+def _git_clone(
+    clone_url: str,
+    dest: Path,
+    branch: str,
+    *,
+    provider: ForgeProvider = "forgejo",
+    token: str | None = None,
+) -> None:
+    """Clone *clone_url* into *dest* without persisting auth tokens in ``.git/config``."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    argv = ["git"]
+    if token:
+        scheme = "Bearer" if provider == "github" else "token"
+        argv.extend(["-c", f"http.extraHeader=Authorization: {scheme} {token}"])
+    argv.extend(["clone", "--branch", branch, clone_url, str(dest)])
+    ran = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=180)
+    if ran.returncode != 0:
+        detail = (ran.stderr or ran.stdout).strip()[:300]
+        if token:
+            detail = detail.replace(token, "***")
+        raise ForgeError(f"git clone {clone_url} failed (exit {ran.returncode}): {detail}")
+
+
+def _git_head_sha(checkout: Path) -> str | None:
+    """Return HEAD commit SHA of *checkout* or ``None`` if unavailable."""
+    try:
+        ran = subprocess.run(
+            ["git", "-C", str(checkout), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        return ran.stdout.strip() if ran.returncode == 0 else None
+    except Exception:
+        return None
+
+
 def _git_push(checkout: Path, remote: str, branch: str) -> None:
     """Push ``branch`` to ``remote`` from ``checkout`` without interactive prompts."""
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
@@ -580,36 +751,131 @@ class ForgeSync(Plugin[ForgeConfig]):
 
     async def mount(self, ctx: Context) -> None:
         default_token = self.config.resolve_token(ctx.root)
+        profiles = self.config.effective_profiles()
+        static_project_ids = set(self.config.projects)
+        endpoints: dict[str, tuple[ForgeProvider, str]] = {}
+        clients: dict[str, ForgeAdapter] = {}
         if self.config.projects:
-            endpoints: dict[str, tuple[ForgeProvider, str]] = {}
-            clients: dict[str, ForgeAdapter] = {}
             for project_id, cfg in self.config.projects.items():
                 provider, base_url, token = self.config.resolve_project_endpoint(project_id, cfg, ctx.root, default_token)
                 endpoints[project_id] = (provider, base_url)
                 clients[project_id] = make_client(provider, base_url, token, timeout=self.config.timeout)
-        else:
-            if self.config.provider == "forgejo" and self.config.resolve_default_url() is None:
-                raise BadEntry("forge with provider 'forgejo' requires url")
-            endpoints = {}
-            clients = {}
+        elif not profiles and self.config.provider == "forgejo" and self.config.resolve_default_url() is None:
+            raise BadEntry("forge with provider 'forgejo' requires url")
 
         service = ctx.get(KnowledgeService)
         runtime = ctx.get(Runtime)
         gate = ctx.get(Gate)
         workshop_info = ctx.get(WorkshopInfo)
         last_sync: dict[str, ProjectSyncResult] = {}
+        last_makeup_sha: dict[str, str] = {}
+        registry_path = (
+            (self.config.projects_file if self.config.projects_file.is_absolute() else ctx.root / self.config.projects_file)
+            if self.config.projects_file is not None
+            else None
+        )
+        checkouts_root = (
+            self.config.checkouts_dir if self.config.checkouts_dir.is_absolute() else ctx.root / self.config.checkouts_dir
+        )
+
+        def load_registry() -> dict[str, dict[str, Any]]:
+            if registry_path is None or not registry_path.is_file():
+                return {}
+            try:
+                raw = json.loads(registry_path.read_text(encoding="utf-8"))
+                return raw if isinstance(raw, dict) else {}
+            except Exception:
+                log.warning("forge: failed to read dynamic projects registry %s", registry_path, exc_info=True)
+                return {}
+
+        def save_registry(records: dict[str, dict[str, Any]]) -> None:
+            if registry_path is None:
+                return
+            registry_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_file = registry_path.with_suffix(".tmp")
+            tmp_file.write_text(json.dumps(records, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            tmp_file.replace(registry_path)
+
+        def register_dynamic_record(project_id: str, record: dict[str, Any]) -> None:
+            repo_section = record.get("repository")
+            if isinstance(repo_section, dict) and repo_section.get("checkout"):
+                workshop_info.register_repository(
+                    project_id,
+                    Repository(
+                        path=str(repo_section["checkout"]),
+                        branch=str(repo_section.get("branch") or "main"),
+                        image=repo_section.get("image") or None,
+                        check=repo_section.get("check") or None,
+                        scoped_check=repo_section.get("scoped_check") or None,
+                        fast_check=repo_section.get("fast_check") or None,
+                    ),
+                )
+            forge_section = record.get("forge")
+            if isinstance(forge_section, dict) and forge_section.get("repo"):
+                profile_id = forge_section.get("profile")
+                profile = profiles.get(profile_id) if isinstance(profile_id, str) else None
+                if profile is not None:
+                    provider = profile.provider
+                    base_url = profile.resolve_url()
+                    token = profile.resolve_token(ctx.root, label=f"forge profile '{profile_id}'")
+                else:
+                    provider = forge_section.get("provider") or self.config.provider
+                    base_url = str(forge_section.get("url") or self.config.resolve_default_url() or GITHUB_API_URL)
+                    token = default_token if provider == self.config.provider and base_url == self.config.resolve_default_url() else None
+                cfg = ForgeProjectConfig(
+                    name=str(record.get("name") or project_id),
+                    repo=str(forge_section["repo"]),
+                    provider=provider,
+                    url=base_url,
+                    branch=str(forge_section.get("branch") or "main"),
+                    remote=str(forge_section.get("remote") or "origin"),
+                    checkout=Path(repo_section["checkout"]) if isinstance(repo_section, dict) and repo_section.get("checkout") else None,
+                    grants=tuple(forge_section.get("grants") or ("comment", "push", "pr")),
+                    auto_triage=bool(forge_section.get("auto_triage", True)),
+                    pr_on=forge_section.get("pr_on") or "merged",
+                )
+                self.config.projects[project_id] = cfg
+                endpoints[project_id] = (provider, base_url)
+                clients[project_id] = make_client(provider, base_url, token, timeout=self.config.timeout)
+
+        # Hydrate persisted dynamic projects on startup (static config wins on conflict).
+        for dyn_pid, dyn_rec in load_registry().items():
+            if dyn_pid in static_project_ids or not isinstance(dyn_rec, dict):
+                continue
+            try:
+                register_dynamic_record(dyn_pid, dyn_rec)
+            except Exception:
+                log.warning("forge: skipping invalid dynamic project '%s' from %s", dyn_pid, registry_path, exc_info=True)
 
         await ctx.enter(gate.own(OWNER, ["sync"]))
 
         def checkout_of(project_id: str) -> Path | None:
-            cfg = self.config.projects[project_id]
-            if cfg.checkout is not None:
+            cfg = self.config.projects.get(project_id)
+            if cfg is not None and cfg.checkout is not None:
                 return cfg.checkout if cfg.checkout.is_absolute() else ctx.root / cfg.checkout
             repo_cfg = workshop_info.repositories.get(project_id)
             if repo_cfg is not None:
                 path = Path(repo_cfg.path)
                 return path if path.is_absolute() else ctx.root / path
             return None
+
+        async def maybe_sync_makeup(project_id: str, name: str, checkout: Path | None, *, force: bool = False) -> dict[str, int] | None:
+            if checkout is None or not checkout.is_dir():
+                return None
+            makeup_file = find_makeup_file(checkout)
+            if makeup_file is None:
+                return None
+            head_sha = await asyncio.to_thread(_git_head_sha, checkout)
+            cache_key = f"{head_sha}:{makeup_file.stat().st_mtime_ns}"
+            if not force and last_makeup_sha.get(project_id) == cache_key:
+                return None
+            try:
+                counts = await sync_makeup_to_knowledge(service.knowledge, makeup_file, project_id, name, root=checkout)
+                last_makeup_sha[project_id] = cache_key
+                return counts
+            except Exception:
+                log.warning("forge: primitives.yaml sync failed for %s (%s)", project_id, makeup_file, exc_info=True)
+                return None
 
         async def ensure_projects() -> None:
             view = await service.for_role(self.config.as_role)
@@ -627,6 +893,7 @@ class ForgeSync(Plugin[ForgeConfig]):
                 if checkout is not None:
                     props["checkout"] = str(checkout)
                 await view.put("Project", props)
+                await maybe_sync_makeup(project_id, cfg.name, checkout)
 
         async def sync_project(project_id: str) -> ProjectSyncResult:
             if project_id not in self.config.projects:
@@ -882,6 +1149,167 @@ class ForgeSync(Plugin[ForgeConfig]):
                 )
                 for pid, cfg in self.config.projects.items()
             ]
+
+        @router.get("/forge/profiles", dependencies=[Depends(can_read)])
+        async def list_profiles() -> ForgeProfilesResponse:
+            """List configured host-side forge profiles (token-free) and available container images."""
+            summaries: list[ForgeProfileSummary] = []
+            for pid, pcfg in profiles.items():
+                resolved_url = pcfg.resolve_url()
+                try:
+                    tok = pcfg.resolve_token(ctx.root, label=f"forge profile '{pid}'")
+                    configured = bool(tok)
+                except Exception:
+                    configured = False
+                summaries.append(
+                    ForgeProfileSummary(
+                        id=pid,
+                        provider=pcfg.provider,
+                        url=resolved_url,
+                        configured=configured,
+                    )
+                )
+            images = sorted(
+                {
+                    img
+                    for img in (
+                        workshop_info.default_image,
+                        *(r.image for r in workshop_info.repositories.values()),
+                        *workshop_info.image_tools.keys(),
+                    )
+                    if img
+                }
+            )
+            return ForgeProfilesResponse(profiles=summaries, default_image=workshop_info.default_image, images=images)
+
+        @router.post("/projects/onboard", dependencies=[Depends(can_write)])
+        async def onboard_project(body: OnboardProjectRequest) -> OnboardProjectResult:
+            """Dynamically onboard a project into Workshop, ForgeSync, and the Knowledge Base."""
+            pid = body.project_id
+            profile: ForgeProfileConfig | None = None
+            provider: ForgeProvider | None = None
+            base_url: str | None = None
+            token: str | None = None
+
+            if body.forge_profile:
+                if body.forge_profile not in profiles:
+                    raise HTTPException(status_code=400, detail=f"unknown forge profile '{body.forge_profile}'")
+                if not body.repo:
+                    raise HTTPException(status_code=400, detail="'repo' (owner/name) is required when a forge_profile is selected")
+                profile = profiles[body.forge_profile]
+                provider = profile.provider
+                base_url = profile.resolve_url()
+                token = profile.resolve_token(ctx.root, label=f"forge profile '{body.forge_profile}'")
+
+            checkout_path: Path | None = None
+            cloned = False
+            if body.auto_clone:
+                if profile is None or provider is None or base_url is None or not body.repo:
+                    raise HTTPException(status_code=400, detail="auto_clone requires both forge_profile and repo")
+                dest = (checkouts_root / pid).resolve()
+                if checkouts_root.resolve() not in dest.parents:
+                    raise HTTPException(status_code=400, detail="invalid checkout destination")
+                if not dest.exists():
+                    clone_url = _clone_url_for(provider, base_url, body.repo)
+                    try:
+                        await asyncio.to_thread(_git_clone, clone_url, dest, body.branch, provider=provider, token=token)
+                    except ForgeError as error:
+                        raise HTTPException(status_code=502, detail=str(error)) from None
+                    cloned = True
+                checkout_path = dest
+            elif body.checkout and body.checkout.strip():
+                raw_co = Path(body.checkout.strip()).expanduser()
+                checkout_path = raw_co if raw_co.is_absolute() else (ctx.root / raw_co).resolve()
+                if not checkout_path.is_dir():
+                    raise HTTPException(status_code=400, detail=f"checkout directory does not exist: {checkout_path}")
+
+            record: dict[str, Any] = {
+                "project_id": pid,
+                "name": body.name.strip() or pid,
+                "forge": (
+                    {
+                        "profile": body.forge_profile,
+                        "provider": provider,
+                        "url": base_url,
+                        "repo": body.repo,
+                        "branch": body.branch,
+                        "remote": body.remote,
+                        "grants": list(body.grants),
+                        "auto_triage": body.auto_triage,
+                        "pr_on": body.pr_on,
+                    }
+                    if body.repo and profile is not None
+                    else None
+                ),
+                "repository": (
+                    {
+                        "checkout": str(checkout_path),
+                        "branch": body.branch,
+                        "image": body.image.strip() if body.image and body.image.strip() else None,
+                        "check": body.check.strip() if body.check and body.check.strip() else None,
+                        "scoped_check": body.scoped_check.strip() if body.scoped_check and body.scoped_check.strip() else None,
+                        "fast_check": body.fast_check.strip() if body.fast_check and body.fast_check.strip() else None,
+                    }
+                    if checkout_path is not None
+                    else None
+                ),
+            }
+
+            register_dynamic_record(pid, record)
+            records = load_registry()
+            records[pid] = record
+            save_registry(records)
+
+            kb_props: dict[str, Any] = {
+                "project_id": pid,
+                "name": record["name"],
+                "branch": body.branch,
+            }
+            if base_url:
+                kb_props["forge_url"] = base_url
+            if body.repo:
+                kb_props["forge_repo"] = body.repo
+                kb_props["grants"] = list(body.grants)
+            if checkout_path is not None:
+                kb_props["checkout"] = str(checkout_path)
+            await service.knowledge.put("Project", kb_props)
+
+            makeup_counts: dict[str, int] | None = None
+            if body.sync_makeup and checkout_path is not None:
+                makeup_counts = await maybe_sync_makeup(pid, record["name"], checkout_path, force=True)
+
+            return OnboardProjectResult(
+                project_id=pid,
+                name=record["name"],
+                forge_profile=body.forge_profile,
+                provider=provider,
+                forge_url=base_url,
+                repo=body.repo,
+                branch=body.branch,
+                checkout=str(checkout_path) if checkout_path is not None else None,
+                cloned=cloned,
+                makeup_synced=makeup_counts is not None,
+                makeup_components=(makeup_counts or {}).get("components", 0),
+                makeup_documents=(makeup_counts or {}).get("documents", 0),
+                makeup_sections=(makeup_counts or {}).get("sections", 0),
+            )
+
+        @router.delete("/projects/{project_id}/onboard", status_code=204, dependencies=[Depends(can_write)])
+        async def offboard_project(project_id: str) -> None:
+            """Unregister a dynamically onboarded project (leaves local git checkouts untouched)."""
+            if project_id in static_project_ids:
+                raise HTTPException(status_code=409, detail=f"project '{project_id}' is statically defined in deployment config")
+            records = load_registry()
+            if project_id not in records and project_id not in self.config.projects:
+                raise HTTPException(status_code=404, detail=f"no dynamically onboarded project '{project_id}'")
+            records.pop(project_id, None)
+            save_registry(records)
+            self.config.projects.pop(project_id, None)
+            endpoints.pop(project_id, None)
+            clients.pop(project_id, None)
+            last_sync.pop(project_id, None)
+            last_makeup_sha.pop(project_id, None)
+            workshop_info.unregister_repository(project_id)
 
         @router.post("/forge/sync", dependencies=[Depends(can_write)])
         async def trigger_sync(project: Annotated[str | None, Query(description="Optional single project ID to reconcile.")] = None) -> SyncReport:

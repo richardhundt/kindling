@@ -11,8 +11,10 @@ import {
   type Consumer,
   type EndpointHealth,
   type Entity,
+  type ForgeProfilesResponse,
   type ForgeProjectStatus,
   type Me,
+  type OnboardProjectRequest,
   type Parked,
   type QueueSnapshot,
   type Ref,
@@ -76,6 +78,8 @@ export class KindlingApp extends LitElement {
   @state() me: Me | null = null;
   @state() projects: Entity[] = [];
   @state() forgeProjects: ForgeProjectStatus[] = [];
+  @state() forgeProfiles: ForgeProfilesResponse | null = null;
+  @state() onboarding = false;
   @state() models: EndpointHealth[] = [];
   @state() queue: QueueSnapshot | null = null;
   @state() flushing = false;
@@ -104,6 +108,20 @@ export class KindlingApp extends LitElement {
     fix: "",
     triageNote: "",
     project: "",
+    projectId: "",
+    forgeProfile: "",
+    forgeRepo: "",
+    branch: "main",
+    checkoutMode: "local" as "local" | "clone",
+    checkout: "",
+    image: "",
+    checkCmd: "",
+    scopedCheck: "",
+    fastCheck: "",
+    grants: ["comment", "push", "pr"] as string[],
+    autoTriage: true,
+    prOn: "merged" as "merged" | "sealed" | "manual",
+    syncMakeup: true,
     after: "",
     taskTitle: "",
     taskBrief: "",
@@ -232,6 +250,7 @@ export class KindlingApp extends LitElement {
     // Optional plugin routes (gracefully skipped on 403/404)
     this.models = await api.healthModels().catch(() => []);
     this.forgeProjects = await api.forgeProjects().catch(() => []);
+    this.forgeProfiles = await api.forgeProfiles().catch(() => null);
     this.queue = await api.integrateQueue(this.project || undefined).catch(() => null);
 
     try {
@@ -339,15 +358,76 @@ export class KindlingApp extends LitElement {
 
   // -- Actions ------------------------------------------------------------------------
 
-  private addProject(): Promise<void> {
+  private openOnboardDrawer(): void {
+    const defaultProfile = this.forgeProfiles?.profiles[0]?.id ?? "";
+    const defaultImage = this.forgeProfiles?.default_image ?? "";
+    this.draft = {
+      ...this.draft,
+      project: "",
+      projectId: "",
+      forgeProfile: defaultProfile,
+      forgeRepo: "",
+      branch: "main",
+      checkoutMode: defaultProfile ? "clone" : "local",
+      checkout: "",
+      image: defaultImage,
+      checkCmd: "",
+      scopedCheck: "",
+      fastCheck: "",
+      grants: ["labels", "comment", "push", "pr"],
+      autoTriage: true,
+      prOn: "merged",
+      syncMakeup: true,
+    };
+    this.showNewProject = true;
+  }
+
+  private async addProject(event?: SubmitEvent): Promise<void> {
+    event?.preventDefault();
     const name = this.draft.project.trim();
-    const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "p-" + Date.now().toString(36);
-    return this.act(async () => {
-      await api.put("Project", id, { project_id: id, name });
-      this.project = id;
-      this.draft = { ...this.draft, project: "" };
-      this.showNewProject = false;
-    }, `Added project ${name}.`);
+    if (!name) return;
+    const rawId = this.draft.projectId.trim() || name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    const id = rawId || "p-" + Date.now().toString(36);
+    const hasForge = this.draft.forgeProfile !== "" && this.draft.forgeRepo.trim() !== "";
+    this.onboarding = true;
+    try {
+      await this.act(async () => {
+        if (this.forgeProfiles !== null) {
+          const payload: OnboardProjectRequest = {
+            project_id: id,
+            name,
+            forge_profile: hasForge ? this.draft.forgeProfile : null,
+            repo: hasForge ? this.draft.forgeRepo.trim() : null,
+            branch: this.draft.branch.trim() || "main",
+            grants: hasForge ? [...this.draft.grants] : [],
+            auto_triage: this.draft.autoTriage,
+            pr_on: this.draft.prOn,
+            auto_clone: hasForge && this.draft.checkoutMode === "clone",
+            checkout: this.draft.checkoutMode === "local" && this.draft.checkout.trim() ? this.draft.checkout.trim() : null,
+            image: this.draft.image.trim() || null,
+            check: this.draft.checkCmd.trim() || null,
+            scoped_check: this.draft.scopedCheck.trim() || null,
+            fast_check: this.draft.fastCheck.trim() || null,
+            sync_makeup: this.draft.syncMakeup,
+          };
+          const res = await api.onboardProject(payload);
+          this.project = res.project_id;
+          this.makeup = null;
+          this.showNewProject = false;
+          const extras: string[] = [];
+          if (res.cloned) extras.push("cloned repo");
+          if (res.makeup_synced) extras.push(`synced ${res.makeup_components} components from primitives.yaml`);
+          this.flashNotice(extras.length > 0 ? `Onboarded ${res.name} (${extras.join(", ")}).` : `Onboarded ${res.name}.`);
+        } else {
+          await api.put("Project", id, { project_id: id, name });
+          this.project = id;
+          this.showNewProject = false;
+          this.flashNotice(`Added project ${name}.`);
+        }
+      });
+    } finally {
+      this.onboarding = false;
+    }
   }
 
   private createTask(submitTriage: boolean): Promise<void> {
@@ -1229,8 +1309,8 @@ export class KindlingApp extends LitElement {
                 ${this.syncing ? "Syncing…" : "Sync forge"}
               </wa-button>`
             : nothing}
-          ${this.hasRole(LEAD)
-            ? html`<wa-button size="small" appearance="outlined" @click=${() => (this.showNewProject = !this.showNewProject)}>
+          ${this.hasRole(LEAD) || this.hasRole(OPERATOR)
+            ? html`<wa-button size="small" appearance="outlined" @click=${() => this.openOnboardDrawer()}>
                 <wa-icon slot="start" name="plus"></wa-icon>
                 Add project
               </wa-button>`
@@ -1238,18 +1318,7 @@ export class KindlingApp extends LitElement {
         </div>
       </div>
 
-      ${this.showNewProject
-        ? html`<div class="inspector-card wa-cluster wa-gap-s wa-align-items-end">
-            <wa-input
-              size="small"
-              label="Project name"
-              .value=${this.draft.project}
-              @input=${(e: Event) => (this.draft = { ...this.draft, project: valueOf(e) })}
-            ></wa-input>
-            <wa-button size="small" variant="brand" ?disabled=${this.draft.project.trim() === ""} @click=${() => this.addProject()}>Create</wa-button>
-            <wa-button size="small" appearance="plain" @click=${() => (this.showNewProject = false)}>Cancel</wa-button>
-          </div>`
-        : nothing}
+      ${this.renderOnboardProjectDrawer()}
 
       <div class="data-panel">
         ${this.projects.length === 0
@@ -1306,6 +1375,211 @@ export class KindlingApp extends LitElement {
               </tbody>
             </table>`}
       </div>
+    `;
+  }
+
+  private toggleDraftGrant(grant: string, enabled: boolean): void {
+    const current = new Set(this.draft.grants);
+    if (enabled) current.add(grant);
+    else current.delete(grant);
+    this.draft = { ...this.draft, grants: [...current] };
+  }
+
+  private renderOnboardProjectDrawer(): TemplateResult {
+    const profiles = this.forgeProfiles?.profiles ?? [];
+    const hasProfile = this.draft.forgeProfile !== "";
+    const suggestedId =
+      this.draft.projectId.trim() ||
+      this.draft.project
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "");
+
+    return html`
+      <wa-drawer
+        class="detail-drawer"
+        placement="end"
+        light-dismiss
+        label="Onboard project"
+        ?open=${this.showNewProject}
+        @wa-after-hide=${(event: Event) => {
+          if (event.target === event.currentTarget && !this.onboarding) this.showNewProject = false;
+        }}
+      >
+        <form class="wa-stack wa-gap-m" @submit=${(event: SubmitEvent) => void this.addProject(event)}>
+          <p class="muted">
+            Register a repository with Kindling's Workshop, ForgeSync, and Knowledge Base. Host-side forge credentials stay on the server.
+          </p>
+
+          <wa-input
+            label="Project name *"
+            placeholder="Kindling"
+            required
+            .value=${this.draft.project}
+            @input=${(e: Event) => (this.draft = { ...this.draft, project: valueOf(e) })}
+          ></wa-input>
+
+          <wa-input
+            label="Project ID"
+            placeholder=${suggestedId || "kindling"}
+            hint="Slug used for branches, workspaces, and KB entity IDs."
+            .value=${this.draft.projectId}
+            @input=${(e: Event) => (this.draft = { ...this.draft, projectId: valueOf(e) })}
+          ></wa-input>
+
+          ${this.forgeProfiles !== null
+            ? html`
+                <wa-divider></wa-divider>
+                <h3 class="section-heading">Forge connection</h3>
+                <wa-select
+                  label="Forge profile"
+                  .value=${this.draft.forgeProfile}
+                  @change=${(e: Event) => {
+                    const next = valueOf(e);
+                    this.draft = {
+                      ...this.draft,
+                      forgeProfile: next,
+                      checkoutMode: next ? this.draft.checkoutMode : "local",
+                    };
+                  }}
+                >
+                  <wa-option value="">None (local checkout only)</wa-option>
+                  ${profiles.map(
+                    (p) =>
+                      html`<wa-option value=${p.id}>
+                        ${p.id} (${p.provider} · ${p.url}${p.configured ? "" : " · no token"})
+                      </wa-option>`,
+                  )}
+                </wa-select>
+
+                ${hasProfile
+                  ? html`
+                      <wa-input
+                        label="Repository (owner/name) *"
+                        placeholder="owner/kindling"
+                        required
+                        .value=${this.draft.forgeRepo}
+                        @input=${(e: Event) => (this.draft = { ...this.draft, forgeRepo: valueOf(e) })}
+                      ></wa-input>
+
+                      <div class="wa-cluster wa-gap-m">
+                        <wa-input
+                          label="Base branch"
+                          .value=${this.draft.branch}
+                          @input=${(e: Event) => (this.draft = { ...this.draft, branch: valueOf(e) })}
+                        ></wa-input>
+                        <wa-select
+                          label="Auto-PR trigger"
+                          .value=${this.draft.prOn}
+                          @change=${(e: Event) =>
+                            (this.draft = { ...this.draft, prOn: (valueOf(e) as "merged" | "sealed" | "manual") || "merged" })}
+                        >
+                          <wa-option value="merged">On merged</wa-option>
+                          <wa-option value="sealed">On sealed</wa-option>
+                          <wa-option value="manual">Manual only</wa-option>
+                        </wa-select>
+                      </div>
+
+                      <div class="wa-stack wa-gap-xs">
+                        <span class="kb-rail-heading">Forge grants</span>
+                        <div class="wa-cluster wa-gap-m">
+                          ${(["labels", "comment", "push", "pr"] as const).map(
+                            (g) => html`
+                              <wa-switch
+                                ?checked=${this.draft.grants.includes(g)}
+                                @change=${(e: Event) => this.toggleDraftGrant(g, Boolean((e.target as HTMLInputElement).checked))}
+                              >
+                                ${g}
+                              </wa-switch>
+                            `,
+                          )}
+                        </div>
+                      </div>
+
+                      <wa-switch
+                        ?checked=${this.draft.autoTriage}
+                        @change=${(e: Event) => (this.draft = { ...this.draft, autoTriage: Boolean((e.target as HTMLInputElement).checked) })}
+                      >
+                        Auto-triage imported forge issues
+                      </wa-switch>
+                    `
+                  : nothing}
+
+                <wa-divider></wa-divider>
+                <h3 class="section-heading">Checkout & execution sandbox</h3>
+
+                ${hasProfile
+                  ? html`
+                      <wa-select
+                        label="Checkout source"
+                        .value=${this.draft.checkoutMode}
+                        @change=${(e: Event) =>
+                          (this.draft = { ...this.draft, checkoutMode: valueOf(e) === "clone" ? "clone" : "local" })}
+                      >
+                        <wa-option value="clone">Auto-clone into managed checkouts directory</wa-option>
+                        <wa-option value="local">Existing local checkout path</wa-option>
+                      </wa-select>
+                    `
+                  : nothing}
+
+                ${!hasProfile || this.draft.checkoutMode === "local"
+                  ? html`
+                      <wa-input
+                        label="Local checkout path"
+                        placeholder="/path/to/repo"
+                        hint="Existing git checkout directory on the host."
+                        .value=${this.draft.checkout}
+                        @input=${(e: Event) => (this.draft = { ...this.draft, checkout: valueOf(e) })}
+                      ></wa-input>
+                    `
+                  : nothing}
+
+                <wa-input
+                  label="Container image"
+                  placeholder=${this.forgeProfiles.default_image ?? "kindling-python:3.13"}
+                  hint=${this.forgeProfiles.images.length > 0 ? `Detected images: ${this.forgeProfiles.images.join(", ")}` : "Docker image for worker/check containers."}
+                  .value=${this.draft.image}
+                  @input=${(e: Event) => (this.draft = { ...this.draft, image: valueOf(e) })}
+                ></wa-input>
+
+                <wa-input
+                  label="Authoritative check command"
+                  placeholder="python -m pytest -q"
+                  .value=${this.draft.checkCmd}
+                  @input=${(e: Event) => (this.draft = { ...this.draft, checkCmd: valueOf(e) })}
+                ></wa-input>
+
+                <wa-input
+                  label="Diff-scoped check (optional)"
+                  placeholder="python -m pytest -q {test_files}"
+                  .value=${this.draft.scopedCheck}
+                  @input=${(e: Event) => (this.draft = { ...this.draft, scopedCheck: valueOf(e) })}
+                ></wa-input>
+
+                <wa-switch
+                  ?checked=${this.draft.syncMakeup}
+                  @change=${(e: Event) => (this.draft = { ...this.draft, syncMakeup: Boolean((e.target as HTMLInputElement).checked) })}
+                >
+                  Auto-import primitives.yaml into Knowledge Base if present
+                </wa-switch>
+              `
+            : nothing}
+
+          <div class="wa-cluster wa-gap-xs">
+            <wa-button
+              type="submit"
+              variant="brand"
+              ?disabled=${this.onboarding || this.draft.project.trim() === "" || (hasProfile && this.draft.forgeRepo.trim() === "")}
+            >
+              ${this.onboarding ? "Onboarding…" : "Onboard project"}
+            </wa-button>
+            <wa-button type="button" appearance="outlined" ?disabled=${this.onboarding} @click=${() => (this.showNewProject = false)}>
+              Cancel
+            </wa-button>
+          </div>
+        </form>
+      </wa-drawer>
     `;
   }
 

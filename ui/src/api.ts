@@ -208,6 +208,54 @@ export interface ForgeProjectStatus {
   last_sync: ProjectSyncResult | null;
 }
 
+export interface ForgeProfileSummary {
+  id: string;
+  provider: "forgejo" | "github";
+  url: string;
+  configured: boolean;
+}
+
+export interface ForgeProfilesResponse {
+  profiles: ForgeProfileSummary[];
+  default_image: string | null;
+  images: string[];
+}
+
+export interface OnboardProjectRequest {
+  project_id: string;
+  name: string;
+  forge_profile?: string | null;
+  repo?: string | null;
+  branch?: string;
+  remote?: string;
+  grants?: string[];
+  auto_triage?: boolean;
+  pr_on?: "merged" | "sealed" | "manual";
+  checkout?: string | null;
+  auto_clone?: boolean;
+  image?: string | null;
+  check?: string | null;
+  scoped_check?: string | null;
+  fast_check?: string | null;
+  sync_makeup?: boolean;
+}
+
+export interface OnboardProjectResult {
+  project_id: string;
+  name: string;
+  forge_profile: string | null;
+  provider: "forgejo" | "github" | null;
+  forge_url: string | null;
+  repo: string | null;
+  branch: string;
+  checkout: string | null;
+  cloned: boolean;
+  makeup_synced: boolean;
+  makeup_components: number;
+  makeup_documents: number;
+  makeup_sections: number;
+}
+
 export interface PullRequestResult {
   task_id: string;
   project: string;
@@ -354,6 +402,9 @@ export const api = {
   probeModels: () => call<EndpointHealth[]>("POST", "/health/models/probe"),
 
   forgeProjects: () => call<ForgeProjectStatus[]>("GET", "/forge/projects"),
+  forgeProfiles: () => call<ForgeProfilesResponse>("GET", "/forge/profiles"),
+  onboardProject: (body: OnboardProjectRequest) => call<OnboardProjectResult>("POST", "/projects/onboard", body),
+  offboardProject: (project: string) => call<void>("DELETE", `/projects/${encodeURIComponent(project)}/onboard`),
   forgeSync: (project?: string) => call<SyncReport>("POST", "/forge/sync" + (project ? query({ project }) : "")),
   forgePr: (task: string) => call<PullRequestResult>("POST", `/forge/pr/${encodeURIComponent(task)}`),
 

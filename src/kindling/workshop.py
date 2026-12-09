@@ -130,6 +130,14 @@ class WorkshopInfo:
     passes: int = 3
     image_tools: dict[str, list[str]] = field(default_factory=dict)
 
+    def register_repository(self, project: str, repository: Repository) -> None:
+        """Hot-register or update *project*'s repository config across Workshop and SliceBench."""
+        self.repositories[project] = repository
+
+    def unregister_repository(self, project: str) -> None:
+        """Remove a dynamically registered repository for *project*."""
+        self.repositories.pop(project, None)
+
     def container_spec(self, project: str) -> tuple[str | None, Rules | None, dict[str, str], tuple[str, ...]]:
         """Return ``(image, rules_override, extra_env, setup_commands)`` for *project*."""
         repo = self.repositories.get(project)
@@ -554,7 +562,7 @@ class Workshop(RoleActor[WorkshopConfig]):
             WorkshopInfo(
                 directory=bench.directory.root,
                 docker=self.config.docker,
-                repositories=dict(self.config.repositories),
+                repositories=self.config.repositories,
                 root=ctx.root,
                 containers=bench.containers,
                 slots=self.slots,
