@@ -1,6 +1,6 @@
 {
   "head": {
-    "hash": "sha256:f2099f54d80455c38461bf7cbaddc3db0ced9639de52bd10d983ec9c6007e792",
+    "hash": "sha256:da05698acaa5091525bbe6b16898398aefbc0aa9b3921d259fe583dc7e693404",
     "instructions": {
       "AssignSlice": "Assign a specify pass (`round == -1`), execution slice (`round == 0`), or reduce round (`round >= 1`).",
       "Unavailable": "Slice workspace could not be created: ends immediately as failed.",
@@ -23,7 +23,7 @@
     },
     "verdicts": [
       {
-        "protocol": "sha256:f2099f54d80455c38461bf7cbaddc3db0ced9639de52bd10d983ec9c6007e792",
+        "protocol": "sha256:da05698acaa5091525bbe6b16898398aefbc0aa9b3921d259fe583dc7e693404",
         "verifier": "charter-reference/0.1",
         "budget": 3000,
         "safe": {
@@ -89,15 +89,6 @@
           ]
         },
         "private": true
-      },
-      {
-        "name": "checkCmd",
-        "is": "out",
-        "key": false,
-        "type": {
-          "type": "scalar",
-          "name": "String"
-        }
       },
       {
         "name": "childResults",
@@ -214,13 +205,6 @@
           "item": {
             "type": "struct",
             "fields": [
-              {
-                "name": "checkCmd",
-                "type": {
-                  "type": "scalar",
-                  "name": "String"
-                }
-              },
               {
                 "name": "contract",
                 "type": {
@@ -374,13 +358,6 @@
           "type": "struct",
           "fields": [
             {
-              "name": "checkCmd",
-              "type": {
-                "type": "scalar",
-                "name": "String"
-              }
-            },
-            {
               "name": "fix",
               "type": {
                 "type": "scalar",
@@ -506,7 +483,6 @@
         "in": [],
         "out": [
           "baseCommit",
-          "checkCmd",
           "contract",
           "depth",
           "goal",
@@ -617,7 +593,6 @@
         "receiver": "worker",
         "in": [
           "baseCommit",
-          "checkCmd",
           "contract",
           "depth",
           "goal",
@@ -644,7 +619,6 @@
         "receiver": "reducer",
         "in": [
           "baseCommit",
-          "checkCmd",
           "contract",
           "depth",
           "goal",
@@ -675,7 +649,6 @@
         "receiver": "specifier",
         "in": [
           "baseCommit",
-          "checkCmd",
           "contract",
           "depth",
           "goal",

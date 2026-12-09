@@ -26,6 +26,7 @@ from kindling.slice import (
     SliceDepthCapability,
     SliceInfo,
     parse_and_validate_dag,
+    resolve_mechanical_check,
     root_slice_id,
     spec_slice_id,
 )
@@ -333,7 +334,6 @@ def _assign_root(runtime: Runtime, task_id: str, base_commit: str, goal: str, *,
             "baseCommit": base_commit,
             "goal": goal,
             "targetFiles": [],
-            "checkCmd": "",
             "contract": "",
             "priorContext": "",
             "parentSpec": "",
@@ -363,9 +363,9 @@ async def test_slice_upfront_dag_parallel_siblings_and_dependent_fusion(tmp_path
         tree = Path(Directory(workspaces).open(slice_workspace_id(sid)).tree)
         if sid == "T-DAG.s0":
             dag = [
-                {"id": "a", "goal": "Write a.txt", "targetFiles": ["a.txt"], "checkCmd": "", "contract": "", "dependsOn": []},
-                {"id": "b", "goal": "Write b.txt", "targetFiles": ["b.txt"], "checkCmd": "", "contract": "", "dependsOn": []},
-                {"id": "c", "goal": "Write c.txt using a and b", "targetFiles": ["c.txt"], "checkCmd": "", "contract": "", "dependsOn": ["a", "b"]},
+                {"id": "a", "goal": "Write a.txt", "targetFiles": ["a.txt"], "contract": "", "dependsOn": []},
+                {"id": "b", "goal": "Write b.txt", "targetFiles": ["b.txt"], "contract": "", "dependsOn": []},
+                {"id": "c", "goal": "Write c.txt using a and b", "targetFiles": ["c.txt"], "contract": "", "dependsOn": ["a", "b"]},
             ]
             return Engine.fill(by["Decompose"], {"dag": dag})
         if sid.endswith(".a"):
@@ -425,8 +425,8 @@ async def test_slice_dynamic_recursive_depth_2_fanout_and_reduce(tmp_path: Path)
                 by["Decompose"],
                 {
                     "dag": [
-                        {"id": "sub", "goal": "Complex subsystem", "targetFiles": ["p1.txt", "p2.txt"], "checkCmd": "", "contract": "", "dependsOn": []},
-                        {"id": "doc", "goal": "Document subsystem", "targetFiles": ["doc.txt"], "checkCmd": "", "contract": "", "dependsOn": ["sub"]},
+                        {"id": "sub", "goal": "Complex subsystem", "targetFiles": ["p1.txt", "p2.txt"], "contract": "", "dependsOn": []},
+                        {"id": "doc", "goal": "Document subsystem", "targetFiles": ["doc.txt"], "contract": "", "dependsOn": ["sub"]},
                     ]
                 },
             )
@@ -435,8 +435,8 @@ async def test_slice_dynamic_recursive_depth_2_fanout_and_reduce(tmp_path: Path)
                 by["Decompose"],
                 {
                     "dag": [
-                        {"id": "p1", "goal": "Write p1", "targetFiles": ["p1.txt"], "checkCmd": "", "contract": "", "dependsOn": []},
-                        {"id": "p2", "goal": "Write p2", "targetFiles": ["p2.txt"], "checkCmd": "", "contract": "", "dependsOn": []},
+                        {"id": "p1", "goal": "Write p1", "targetFiles": ["p1.txt"], "contract": "", "dependsOn": []},
+                        {"id": "p2", "goal": "Write p2", "targetFiles": ["p2.txt"], "contract": "", "dependsOn": []},
                     ]
                 },
             )
@@ -495,7 +495,7 @@ async def test_slice_reducer_repair_loop_fixes_seam_and_seals_on_round_2(tmp_pat
         if sid == "T-REP.s0":
             return Engine.fill(
                 by["Decompose"],
-                {"dag": [{"id": "impl", "goal": "Write status.txt", "targetFiles": ["status.txt"], "checkCmd": "", "contract": "", "dependsOn": []}]},
+                {"dag": [{"id": "impl", "goal": "Write status.txt", "targetFiles": ["status.txt"], "contract": "", "dependsOn": []}]},
             )
         if sid == "T-REP.s0.impl":
             (tree / "status.txt").write_text("broken\n", encoding="utf-8")
@@ -515,7 +515,7 @@ async def test_slice_reducer_repair_loop_fixes_seam_and_seals_on_round_2(tmp_pat
         if content != "fixed":
             return Engine.fill(
                 by["RepairSlice"],
-                {"repair": {"goal": "Fix status.txt", "fix": "Change broken to fixed", "targetFiles": ["status.txt"], "checkCmd": ""}},
+                {"repair": {"goal": "Fix status.txt", "fix": "Change broken to fixed", "targetFiles": ["status.txt"]}},
             )
         return Engine.fill(by["SealSlice"], {"sealSummary": f"Verified fixed status.txt in {sid}"})
 
@@ -554,14 +554,14 @@ async def test_slice_repair_budget_exhaustion_ends_failed(tmp_path: Path) -> Non
         if sid == "T-EXH.s0":
             return Engine.fill(
                 by["Decompose"],
-                {"dag": [{"id": "only", "goal": "Write x.txt", "targetFiles": ["x.txt"], "checkCmd": "", "contract": "", "dependsOn": []}]},
+                {"dag": [{"id": "only", "goal": "Write x.txt", "targetFiles": ["x.txt"], "contract": "", "dependsOn": []}]},
             )
         (tree / "x.txt").write_text("bad\n", encoding="utf-8")
         return Engine.fill(by["Implemented"], {"implSummary": "wrote x.txt"})
 
     def reducer(turn: Any) -> Any:
         by = {t["message"]: t for t in turn["templates"]}
-        return Engine.fill(by["RepairSlice"], {"repair": {"goal": "Fix x", "fix": "still broken", "targetFiles": ["x.txt"], "checkCmd": ""}})
+        return Engine.fill(by["RepairSlice"], {"repair": {"goal": "Fix x", "fix": "still broken", "targetFiles": ["x.txt"]}})
 
     kernel = _build_kernel(tmp_path, repo, max_depth=1, max_repairs=0)
     await kernel.start(strict=True)
@@ -605,8 +605,8 @@ async def test_slice_repair_preserves_partial_commit_and_unblocks_dependents(tmp
                 by["Decompose"],
                 {
                     "dag": [
-                        {"id": "core", "goal": "Write core.py", "targetFiles": ["core.py"], "checkCmd": "", "contract": "", "dependsOn": []},
-                        {"id": "tests", "goal": "Write test_core.py", "targetFiles": ["test_core.py"], "checkCmd": "", "contract": "", "dependsOn": ["core"]},
+                        {"id": "core", "goal": "Write core.py", "targetFiles": ["core.py"], "contract": "", "dependsOn": []},
+                        {"id": "tests", "goal": "Write test_core.py", "targetFiles": ["test_core.py"], "contract": "", "dependsOn": ["core"]},
                     ]
                 },
             )
@@ -639,7 +639,7 @@ async def test_slice_repair_preserves_partial_commit_and_unblocks_dependents(tmp
         if sid == "T-UNB.s0.r1":
             return Engine.fill(
                 by["RepairSlice"],
-                {"repair": {"goal": "Fix core.py", "fix": "Set VALUE='fixed'", "targetFiles": ["core.py"], "checkCmd": ""}},
+                {"repair": {"goal": "Fix core.py", "fix": "Set VALUE='fixed'", "targetFiles": ["core.py"]}},
             )
         return Engine.fill(by["SealSlice"], {"sealSummary": "All repaired and tested"})
 
@@ -755,7 +755,6 @@ async def test_slice_specify_then_decompose_threads_parent_spec_to_children_and_
                             "id": "impl",
                             "goal": "Implement hello.txt",
                             "targetFiles": ["hello.txt"],
-                            "checkCmd": "",
                             "contract": "Follow parentSpec",
                             "dependsOn": [],
                         }
@@ -799,3 +798,52 @@ async def test_slice_specify_then_decompose_threads_parent_spec_to_children_and_
         "T-SPEC.s0.r1": "PINNED SPEC: create hello.txt with 'world'",
     }
     assert (repo / "hello.txt").read_text(encoding="utf-8") == "world\n"
+
+
+def test_resolve_mechanical_check_and_polyglot_sandbox_summary(tmp_path: Path) -> None:
+    """Operator-configured 3-tier mechanical checks (root / internal_reduce / leaf)
+    and polyglot Repository container specs + sandbox summaries work cleanly."""
+    from kindling.workshop import Repository, WorkshopInfo
+
+    py_repo = Repository(
+        path="py",
+        image="kindling-python:3.13",
+        check="python -m pytest -q",
+        fast_check="python -m compileall -q src",
+        scoped_check="python -m pytest -q {test_files}",
+        tools=["pytest", "ruff"],
+        env={"PYTHONDONTWRITEBYTECODE": "1"},
+        memory="2g",
+        processes=512,
+        setup=["true"],
+    )
+    assert resolve_mechanical_check(py_repo, tier="root") == "python -m pytest -q"
+    assert resolve_mechanical_check(py_repo, tier="leaf") == "python -m compileall -q src"
+    assert (
+        resolve_mechanical_check(py_repo, tier="internal_reduce", changed_files=["src/a.py", "tests/test_a.py"])
+        == "python -m pytest -q tests/test_a.py"
+    )
+    # No test files touched -> falls back to fast_check instead of empty pytest invocation.
+    assert (
+        resolve_mechanical_check(py_repo, tier="internal_reduce", changed_files=["src/a.py", "README.md"])
+        == "python -m compileall -q src"
+    )
+    assert resolve_mechanical_check(None, tier="root") is None
+
+    info = WorkshopInfo(
+        directory=tmp_path,
+        docker="docker",
+        repositories={"py": py_repo},
+        default_image="kindling-python:3.13",
+        image_tools={"kindling-python:3.13": ["python3", "pytest", "pyright"]},
+    )
+    image, rules, extra_env, setup = info.container_spec("py")
+    assert image == "kindling-python:3.13"
+    assert rules is not None and rules.memory == "2g" and rules.processes == 512
+    assert extra_env == {"PYTHONDONTWRITEBYTECODE": "1"}
+    assert setup == ("true",)
+    summary = info.sandbox_summary("py")
+    assert summary is not None
+    assert "image=kindling-python:3.13" in summary
+    assert "tools=python3, pytest, pyright, ruff" in summary
+    assert "repo_check=python -m pytest -q" in summary

@@ -39,6 +39,7 @@ import os
 import re
 import shutil
 import subprocess
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -48,6 +49,8 @@ DOCKER = "docker"
 """Default Docker CLI binary name (resolved on ``PATH`` unless overridden)."""
 LABEL = "kindling.deployment"
 """Docker label identifying containers owned by a Kindling deployment."""
+TOOLS_LABEL = "kindling.tools"
+"""Optional Docker image label listing preinstalled toolchain commands (space- or comma-separated)."""
 SHELL = "/bin/sh"
 LOCALE = "C.UTF-8"
 SCRATCH = "128m"
@@ -313,6 +316,7 @@ class Containers:
         self.program = os.path.expanduser(program)
         self.rules = rules.checked()
         self.cap = cap
+        self._tools_cache: dict[str, list[str]] = {}
 
     # -- availability checks ----------------------------------------------------------
 
@@ -338,6 +342,29 @@ class Containers:
         assert program is not None, "has is asked after available"
         return subprocess.run([program, "image", "inspect", "--format", "{{.Id}}", image], capture_output=True, timeout=CALL, stdin=subprocess.DEVNULL).returncode == 0
 
+    def image_tools(self, image: str) -> list[str]:
+        """Return preinstalled tool names declared via ``LABEL kindling.tools=...`` on *image* (cached)."""
+        if image in self._tools_cache:
+            return list(self._tools_cache[image])
+        program = self.found()
+        if program is None:
+            return []
+        fmt = f'{{{{index .Config.Labels "{TOOLS_LABEL}"}}}}'
+        done = subprocess.run(
+            [program, "image", "inspect", "--format", fmt, image],
+            capture_output=True,
+            text=True,
+            timeout=CALL,
+            stdin=subprocess.DEVNULL,
+        )
+        raw = done.stdout.strip() if done.returncode == 0 else ""
+        if not raw or raw == "<no value>":
+            tools: list[str] = []
+        else:
+            tools = [tok for tok in re.split(r"[\s,]+", raw) if tok]
+        self._tools_cache[image] = tools
+        return list(tools)
+
     # -- container naming -------------------------------------------------------------
 
     def name(self, kind: str, task: str) -> str:
@@ -349,18 +376,19 @@ class Containers:
 
     # -- confinement flags ------------------------------------------------------------
 
-    def limits(self) -> list[str]:
+    def limits(self, rules: Rules | None = None) -> list[str]:
         """Return memory, swap, PID, and CPU limit flags."""
-        rules = self.rules
-        return ["--memory", rules.memory, "--memory-swap", rules.memory, "--pids-limit", str(rules.processes), "--cpus", f"{rules.processors:g}"]
+        eff = (rules or self.rules).checked()
+        return ["--memory", eff.memory, "--memory-swap", eff.memory, "--pids-limit", str(eff.processes), "--cpus", f"{eff.processors:g}"]
 
     def network(self) -> list[str]:
         """Return flags disabling container networking."""
         return ["--network", "none"]
 
-    def filesystem(self) -> list[str]:
+    def filesystem(self, rules: Rules | None = None) -> list[str]:
         """Return flags for a read-only root filesystem and size-capped ``/tmp`` tmpfs."""
-        return ["--read-only", "--tmpfs", f"/tmp:rw,nosuid,nodev,size={self.rules.scratch},mode=1777"]
+        eff = (rules or self.rules).checked()
+        return ["--read-only", "--tmpfs", f"/tmp:rw,nosuid,nodev,size={eff.scratch},mode=1777"]
 
     def mounts(self, place: Place) -> list[str]:
         """Return bind-mount flags for the workspace (rw), ``.git`` pointer (ro), and base repo (ro)."""
@@ -375,17 +403,27 @@ class Containers:
         """Return flags dropping all capabilities, blocking privilege escalation, and running as host UID:GID."""
         return ["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", f"{os.getuid()}:{os.getgid()}"]
 
-    def environment(self) -> list[str]:
-        """Return container environment flags for ``HOME``, ``TMPDIR``, and ``C.UTF-8`` locale."""
-        given = {"HOME": "/tmp", "TMPDIR": "/tmp", "LANG": LOCALE, "LC_ALL": LOCALE}
+    def environment(self, extra_env: Mapping[str, str] | None = None) -> list[str]:
+        """Return container environment flags for ``HOME``, ``TMPDIR``, ``C.UTF-8`` locale, and per-repo overrides."""
+        given: dict[str, str] = {"HOME": "/tmp", "TMPDIR": "/tmp", "LANG": LOCALE, "LC_ALL": LOCALE}
+        if extra_env:
+            given.update({str(k): str(v) for k, v in extra_env.items()})
         return [argument for name, value in given.items() for argument in ("--env", f"{name}={value}")]
 
-    def argv(self, name: str, image: str, place: Place) -> list[str]:
+    def argv(
+        self,
+        name: str,
+        image: str,
+        place: Place,
+        *,
+        rules: Rules | None = None,
+        extra_env: Mapping[str, str] | None = None,
+    ) -> list[str]:
         """Build the ``docker run`` argument vector for container *name*."""
         place = place.resolved()
         return [
             "run", "--detach", "--pull", "never", "--name", name, *self.labels(),
-            *self.limits(), *self.network(), *self.filesystem(), *self.mounts(place), *self.privileges(), *self.environment(),
+            *self.limits(rules), *self.network(), *self.filesystem(rules), *self.mounts(place), *self.privileges(), *self.environment(extra_env),
             "--workdir", str(place.workspace), image, SHELL, "-c", FIRST,
         ]  # fmt: skip
 
@@ -412,11 +450,29 @@ class Containers:
         assert process.returncode is not None
         return Called(process.returncode, out.decode("utf-8", errors="replace"), err.decode("utf-8", errors="replace"))
 
-    async def start(self, name: str, image: str, place: Place) -> None:
-        """Start container *name* from *image*, raising ``ContainerNotStarted`` on failure."""
-        called = await self.call(*self.argv(name, image, place))
+    async def start(
+        self,
+        name: str,
+        image: str,
+        place: Place,
+        *,
+        rules: Rules | None = None,
+        extra_env: Mapping[str, str] | None = None,
+        setup: Sequence[str] = (),
+    ) -> None:
+        """Start container *name* from *image*, run optional offline *setup* commands,
+        and raise ``ContainerNotStarted`` on failure."""
+        called = await self.call(*self.argv(name, image, place, rules=rules, extra_env=extra_env))
         if called.status != 0:
             raise ContainerNotStarted(f"docker did not start the container {name}: {called.err.strip() or called.out.strip()}")
+        for step in setup:
+            cmd = step.strip()
+            if not cmd:
+                continue
+            ran = await self.run(name, cmd, place.resolved().workspace, CALL)
+            if ran.status != 0:
+                await self.remove(name)
+                raise ContainerNotStarted(f"container setup step failed in {name} ({cmd!r}): {ran.said()}")
 
     async def remove(self, name: str) -> None:
         """Force-remove container *name* if it exists and carries this deployment's

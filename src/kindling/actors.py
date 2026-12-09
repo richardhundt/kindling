@@ -271,6 +271,7 @@ class SliceAwareAgentRole(SkillAwareAgentRole):
         toolsets = ctx.get(Toolsets)
         catalog = ctx.get(SkillCatalog)
         knowledge = ctx.get(KnowledgeService)
+        workshop = ctx.get(WorkshopInfo)
         slice_info = ctx.get(SliceInfo)
         prompts = self.prompts(ctx.root)
         effective_settings = dict(config.settings)
@@ -279,7 +280,7 @@ class SliceAwareAgentRole(SkillAwareAgentRole):
         caps = [
             *self.capabilities(ctx),
             KbHydrationCapability(knowledge),
-            SliceDepthCapability(slice_info, catalog=catalog, role=config.role),
+            SliceDepthCapability(slice_info, catalog=catalog, role=config.role, workshop=workshop),
         ]
         return self.kind(
             protocol,

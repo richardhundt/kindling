@@ -69,6 +69,10 @@ class BenchmarkTask(BaseModel):
     brief: str
     test_files: list[str]
     test_cmd: str
+    image: str | None = None
+    repo_check: str | None = None
+    fast_check: str | None = None
+    scoped_check: str | None = None
 
 
 class Corpus(BaseModel):
@@ -740,7 +744,22 @@ async def run_eval_with_slice(
             clone_dir = repos_dir / task.id
             _checkout_archive(source_repo, task.base_commit, clone_dir)
             base_sha = _git(clone_dir, "rev-parse", "HEAD").stdout.strip()
-            repo_map = {task.id: {"path": str(clone_dir), "branch": "eval"}}
+            repo_entry: dict[str, Any] = {"path": str(clone_dir), "branch": "eval"}
+            if task.image:
+                repo_entry["image"] = task.image
+            if task.repo_check:
+                repo_entry["check"] = task.repo_check
+            elif (clone_dir / "pyproject.toml").is_file() and (clone_dir / "tests").is_dir():
+                repo_entry["check"] = "python -m pytest -q -m 'not slow'"
+            elif (clone_dir / "Cargo.toml").is_file():
+                repo_entry["check"] = "cargo test --offline"
+            if task.scoped_check:
+                repo_entry["scoped_check"] = task.scoped_check
+            elif (clone_dir / "pyproject.toml").is_file() and (clone_dir / "tests").is_dir():
+                repo_entry["scoped_check"] = "python -m pytest -q {test_files}"
+            if task.fast_check:
+                repo_entry["fast_check"] = task.fast_check
+            repo_map = {task.id: repo_entry}
 
             task_root = run_root / "tasks" / task.id
             data_dir = task_root / "data"
@@ -860,7 +879,6 @@ async def run_eval_with_slice(
                         "baseCommit": base_sha,
                         "goal": f"{task.title}\n\n{task.brief}",
                         "targetFiles": [],
-                        "checkCmd": "",
                         "contract": "",
                         "priorContext": "",
                         "parentSpec": "",

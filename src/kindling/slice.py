@@ -25,11 +25,12 @@ import asyncio
 import json
 import logging
 import re
+import shlex
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from charter.engine import Engine
 from charter.engine.types import Template
@@ -47,7 +48,7 @@ from tinderbox.runtime import DispatchFinished, Dispatching, RoleActor, RoleConf
 from kindling.capabilities import _narrow_tools
 from kindling.sandbox import HEAD_CAP, Place
 from kindling.skills import SkillCatalog
-from kindling.workshop import Checked, WorkshopInfo
+from kindling.workshop import Checked, Repository, WorkshopInfo
 from kindling.workspace import (
     Directory,
     Git,
@@ -117,20 +118,62 @@ class ChildSliceSpec(BaseModel):
     id: str
     goal: str
     target_files: list[str] = Field(default_factory=list, alias="targetFiles")
-    check_cmd: str = Field(default="", alias="checkCmd")
     contract: str = ""
     depends_on: list[str] = Field(default_factory=list, alias="dependsOn")
 
 
 class RepairSpec(BaseModel):
-    """Surgical repair request emitted in ``RepairSlice.repairJson``."""
+    """Surgical repair request emitted in ``RepairSlice.repair``."""
 
     model_config = ConfigDict(populate_by_name=True)
 
     fix: str
     goal: str = ""
     target_files: list[str] = Field(default_factory=list, alias="targetFiles")
-    check_cmd: str = Field(default="", alias="checkCmd")
+
+
+def _is_test_path(path: str) -> bool:
+    p = Path(path.strip("/"))
+    parts = set(p.parts)
+    if parts & {"tests", "test", "__tests__"}:
+        return True
+    name = p.name
+    return name.startswith("test_") or name.endswith(
+        ("_test.py", "_test.go", "_test.rs", ".test.ts", ".test.tsx", ".test.js", ".spec.ts", ".spec.tsx", ".spec.js")
+    )
+
+
+def resolve_mechanical_check(
+    repo: Repository | None,
+    *,
+    tier: Literal["leaf", "internal_reduce", "root"],
+    changed_files: Sequence[str] = (),
+) -> str | None:
+    """Resolve the strictly operator-configured mechanical check for a slice tier.
+
+    The coordinator never executes LLM-authored shell commands as pass/fail gates:
+    - ``root``: authoritative ``repo.check`` (root reduce or flat root leaf).
+    - ``internal_reduce``: ``repo.scoped_check`` with shell-quoted ``{test_files}`` /
+      ``{files}`` from ``git diff --name-only`` when matching files changed, else ``repo.fast_check``.
+    - ``leaf``: optional ``repo.fast_check`` (fast compile/syntax check), else ``None``.
+    """
+    if repo is None:
+        return None
+    if tier == "root":
+        return repo.check
+    if tier == "internal_reduce":
+        if repo.scoped_check:
+            files = [f for f in changed_files if f]
+            test_files = [f for f in files if _is_test_path(f)]
+            needs_tests = "{test_files}" in repo.scoped_check
+            needs_files = "{files}" in repo.scoped_check
+            if (not needs_tests or test_files) and (not needs_files or files):
+                return repo.scoped_check.format(
+                    test_files=" ".join(shlex.quote(f) for f in test_files),
+                    files=" ".join(shlex.quote(f) for f in files),
+                )
+        return repo.fast_check
+    return repo.fast_check
 
 
 class DagValidationError(ValueError):
@@ -280,7 +323,6 @@ class ChildState:
     full_slice_id: str
     goal: str
     target_files: list[str]
-    check_cmd: str
     contract: str
     depends_on: list[str]
     status: str = "pending"  # pending | dispatched | sealed | failed
@@ -300,7 +342,6 @@ class SliceTreeState:
     base_commit: str
     goal: str
     target_files: list[str]
-    check_cmd: str
     contract: str
     parent_spec: str = ""
     children: list[ChildState] = field(default_factory=list)
@@ -319,8 +360,11 @@ class SliceTreeState:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SliceTreeState:
-        raw_children = [ChildState(**c) for c in data.get("children", [])]
-        return cls(**{**data, "children": raw_children})
+        child_fields = set(ChildState.__dataclass_fields__)
+        tree_fields = set(cls.__dataclass_fields__)
+        raw_children = [ChildState(**{k: v for k, v in c.items() if k in child_fields}) for c in data.get("children", [])]
+        cleaned = {k: v for k, v in data.items() if k in tree_fields and k != "children"}
+        return cls(**cleaned, children=raw_children)
 
 
 class SliceStore:
@@ -538,8 +582,11 @@ class SliceBench:
         ws_key = slice_workspace_id(sid)
         workspace = self.directory.open(ws_key)
         commit = await asyncio.to_thread(self._commit_tree, workspace, f"Slice {sid}")
-        # Check command comes from the turn record's checkCmd (stored in workspace check metadata or repo check).
-        check_cmd = self._effective_check_cmd(workspace, parent_id == "", done_tpl)
+        # Strictly operator-configured mechanical check: full repo.check on flat root leaf,
+        # optional fast_check on internal child leaves (never LLM-authored commands).
+        repo_cfg = self.info.repositories.get(workspace.project)
+        tier: Literal["leaf", "root"] = "root" if parent_id == "" else "leaf"
+        check_cmd = resolve_mechanical_check(repo_cfg, tier=tier)
         check_result = await self._run_check(workspace, commit, check_cmd)
         outcome = "failed" if check_result == "failed" else "sealed"
         if outcome == "sealed" and not parent_id and self.merge_root_to_target:
@@ -589,7 +636,6 @@ class SliceBench:
                 full_slice_id=child_slice_id(sid, s.id),
                 goal=s.goal,
                 target_files=list(s.target_files),
-                check_cmd=s.check_cmd,
                 contract=s.contract,
                 depends_on=list(s.depends_on),
             )
@@ -606,7 +652,6 @@ class SliceBench:
             base_commit=base_head,
             goal=meta.get("goal", ""),
             target_files=list(meta.get("targetFiles") or []),
-            check_cmd=meta.get("checkCmd", ""),
             contract=meta.get("contract", ""),
             parent_spec=meta.get("parentSpec", ""),
             children=children,
@@ -740,16 +785,11 @@ class SliceBench:
             return
         repo.merge(commit, message)
 
-    def _effective_check_cmd(self, workspace: Workspace, is_root: bool, tpl: Template) -> str | None:
-        sid = tpl["keys"]["sliceId"]
-        meta = self._read_slice_meta(sid)
-        cmd = str(meta.get("checkCmd") or "").strip()
-        if cmd:
-            return cmd
-        if is_root:
-            repo_cfg = self.info.repositories.get(workspace.project)
-            return repo_cfg.check if repo_cfg is not None else None
-        return None
+    def changed_files(self, workspace: Workspace, base_commit: str, head_commit: str) -> list[str]:
+        if not base_commit or not head_commit or base_commit == head_commit:
+            return []
+        git = Git(Path(workspace.repository))
+        return git.out("diff", "--name-only", base_commit, head_commit).split()
 
     def _keep_check(self, task_key: str, done: Checked) -> None:
         file = self.directory.checks(task_key) / f"{done.commit}.json"
@@ -772,15 +812,14 @@ class SliceBench:
             return "none"
         if not self.info.contained or self.info.containers is None or self.info.slots is None:
             return "none"
-        repo_cfg = self.info.repositories.get(workspace.project)
-        image = (repo_cfg.image if repo_cfg is not None else None) or self.info.default_image
+        image, rules, extra_env, setup_cmds = self.info.container_spec(workspace.project)
         if image is None:
             return "none"
         place = Place(workspace=Path(workspace.tree), repository=Path(workspace.repository))
         cname = self.info.containers.name("slice-check", workspace.task)
         await self.info.slots.acquire()
         try:
-            await self.info.containers.start(cname, image, place)
+            await self.info.containers.start(cname, image, place, rules=rules, extra_env=extra_env, setup=setup_cmds)
             ran = await self.info.containers.run(cname, check_cmd, place.workspace, self.info.limit, head_bytes=HEAD_CAP)
             result = "passed" if ran.status == 0 else "failed"
             done = Checked(
@@ -910,13 +949,19 @@ class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
             ws_key = slice_workspace_id(sid)
             workspace = directory.open(ws_key)
             await asyncio.to_thread(Git(Path(workspace.tree)).reset)
-            repo_cfg = info.repositories.get(workspace.project)
-            image = (repo_cfg.image if repo_cfg is not None else None) or info.default_image
+            image, rules, extra_env, setup_cmds = info.container_spec(workspace.project)
             if info.contained and image is not None and info.containers is not None and info.slots is not None:
                 cname = info.containers.name("slice", workspace.task)
                 await info.slots.acquire()
                 try:
-                    await info.containers.start(cname, image, Place(Path(workspace.tree), Path(workspace.repository)))
+                    await info.containers.start(
+                        cname,
+                        image,
+                        Place(Path(workspace.tree), Path(workspace.repository)),
+                        rules=rules,
+                        extra_env=extra_env,
+                        setup=setup_cmds,
+                    )
                     return await next()
                 finally:
                     await info.containers.remove(cname)
@@ -962,7 +1007,6 @@ class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
                 base_commit=str(meta.get("baseCommit") or ""),
                 goal=str(meta.get("goal") or ""),
                 target_files=list(meta.get("targetFiles") or []),
-                check_cmd=str(meta.get("checkCmd") or ""),
                 contract=str(meta.get("contract") or ""),
                 prior_context=str(meta.get("priorContext") or ""),
                 parent_spec=str(vals.get("spec") or ""),
@@ -1004,7 +1048,6 @@ class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
                 base_commit=state.combined_commit,
                 goal=spec.goal or f"Surgical repair for {parent_logical}: {spec.fix}",
                 target_files=list(spec.target_files),
-                check_cmd=spec.check_cmd or state.check_cmd,
                 contract=state.contract,
                 prior_context=spec.fix,
                 parent_spec=state.parent_spec,
@@ -1075,19 +1118,25 @@ class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
                     parent_ws = self._bench.directory.get(slice_workspace_id(parent_logical))
                     if merge_err:
                         state.combined_check = "failed"
-                    elif parent_ws is not None and not parent_ws.ended and state.check_cmd:
-                        state.combined_check = await self._bench._run_check(
-                            parent_ws, state.combined_commit, state.check_cmd
+                    elif parent_ws is not None and not parent_ws.ended:
+                        repo_cfg = self._bench.info.repositories.get(state.project_id)
+                        tier: Literal["root", "internal_reduce"] = "root" if state.depth == 0 else "internal_reduce"
+                        touched = await asyncio.to_thread(
+                            self._bench.changed_files, parent_ws, state.base_commit, state.combined_commit
                         )
+                        mech_cmd = resolve_mechanical_check(repo_cfg, tier=tier, changed_files=touched)
+                        state.combined_check = await self._bench._run_check(parent_ws, state.combined_commit, mech_cmd)
+                        if state.combined_check == "none":
+                            if commit:
+                                await asyncio.to_thread(
+                                    self._bench.copy_check,
+                                    slice_workspace_id(child_logical),
+                                    commit,
+                                    parent_ws.task,
+                                    state.combined_commit,
+                                )
+                            state.combined_check = check if check != "none" else ("passed" if outcome == "sealed" else "failed")
                     else:
-                        if commit and parent_ws is not None:
-                            await asyncio.to_thread(
-                                self._bench.copy_check,
-                                slice_workspace_id(child_logical),
-                                commit,
-                                parent_ws.task,
-                                state.combined_commit,
-                            )
                         state.combined_check = check if check != "none" else ("passed" if outcome == "sealed" else "failed")
                     state.active_round += 1
                     state.status = "reducing"
@@ -1103,7 +1152,6 @@ class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
                         base_commit=state.base_commit,
                         goal=state.goal,
                         target_files=list(state.target_files),
-                        check_cmd=state.check_cmd,
                         contract=state.contract,
                         prior_context=json.dumps(state.repair_history[-1]),
                         parent_spec=state.parent_spec,
@@ -1165,7 +1213,6 @@ class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
                         base_commit=state.combined_commit,
                         goal=c.goal,
                         target_files=list(c.target_files),
-                        check_cmd=c.check_cmd,
                         contract=c.contract or state.contract,
                         prior_context="",
                         parent_spec=state.parent_spec,
@@ -1187,12 +1234,13 @@ class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
                                 state.combined_commit,
                             )
                 elif parent_ws is not None and not parent_ws.ended:
-                    check_cmd = state.check_cmd or (
-                        self._bench.info.repositories[state.project_id].check
-                        if (state.depth == 0 and state.project_id in self._bench.info.repositories)
-                        else None
+                    repo_cfg = self._bench.info.repositories.get(state.project_id)
+                    tier_adv: Literal["root", "internal_reduce"] = "root" if state.depth == 0 else "internal_reduce"
+                    touched = await asyncio.to_thread(
+                        self._bench.changed_files, parent_ws, state.base_commit, state.combined_commit
                     )
-                    state.combined_check = await self._bench._run_check(parent_ws, state.combined_commit, check_cmd)
+                    mech_cmd = resolve_mechanical_check(repo_cfg, tier=tier_adv, changed_files=touched)
+                    state.combined_check = await self._bench._run_check(parent_ws, state.combined_commit, mech_cmd)
                     if state.combined_check == "none":
                         checked_child = next((c for c in reversed(state.children) if c.commit and c.check != "none"), None)
                         if checked_child is not None:
@@ -1218,7 +1266,6 @@ class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
                     base_commit=state.base_commit,
                     goal=state.goal,
                     target_files=list(state.target_files),
-                    check_cmd=state.check_cmd,
                     contract=state.contract,
                     prior_context=json.dumps(state.repair_history[-1]) if state.repair_history else "",
                     parent_spec=state.parent_spec,
@@ -1237,7 +1284,6 @@ class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
         base_commit: str,
         goal: str,
         target_files: list[str],
-        check_cmd: str,
         contract: str,
         prior_context: str,
         parent_spec: str = "",
@@ -1261,7 +1307,6 @@ class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
                 "baseCommit": base_commit,
                 "goal": goal,
                 "targetFiles": target_files,
-                "checkCmd": check_cmd,
                 "contract": contract,
                 "priorContext": prior_context,
                 "parentSpec": parent_spec,
@@ -1281,8 +1326,8 @@ def _slice_turn_values(turn: dict[str, Any]) -> dict[str, Any]:
 
 
 class SliceDepthCapability(AbstractCapability[Any]):
-    """Guide ``Slice/worker`` and ``Slice/reducer`` on recursion depth, repair bounds,
-    and deterministically push phase-matched procedural skills (``SKILL.md``)."""
+    """Guide ``Slice/specifier``, ``Slice/worker``, and ``Slice/reducer`` on recursion depth,
+    repair bounds, sandbox toolchain, and phase-matched procedural skills (``SKILL.md``)."""
 
     def __init__(
         self,
@@ -1290,10 +1335,27 @@ class SliceDepthCapability(AbstractCapability[Any]):
         *,
         catalog: SkillCatalog | None = None,
         role: str = "",
+        workshop: WorkshopInfo | None = None,
     ) -> None:
         self.info = info
         self.catalog = catalog
         self.role = role
+        self.workshop = workshop
+
+    def _sandbox_notice(self, turn: dict[str, Any], vals: dict[str, Any]) -> str | None:
+        if self.workshop is None:
+            return None
+        project = str(vals.get("projectId") or "")
+        if not project:
+            sid = str((turn.get("keys") or {}).get("sliceId") or vals.get("sliceId") or "")
+            if sid:
+                ws = Directory(self.workshop.directory).get(slice_workspace_id(base_slice_id(sid)))
+                if ws is not None:
+                    project = ws.project
+        if not project:
+            project = str(vals.get("taskId") or "")
+        summary = self.workshop.sandbox_summary(project)
+        return f"[SANDBOX ENVIRONMENT: {summary}]" if summary else None
 
     async def before_model_request(
         self,
@@ -1414,10 +1476,14 @@ class SliceDepthCapability(AbstractCapability[Any]):
                     "to fuse upward, `RepairSlice` for a surgical fix leaf, or `FailSlice` if infeasible.]"
                 )
 
-        # Deterministically push phase-matched skills on work request 0 (push, don't pull!).
-        if not is_decide and phase and self.catalog is not None and self.role:
-            for skill in self.catalog.pushed_for(self.role, phases=(phase,)):
-                notices.append(f"## Active Skill: {skill.name}\n\n{skill.body}")
+        # Deterministically push sandbox toolchain & phase-matched skills on work request 0 (push, don't pull!).
+        if not is_decide:
+            sandbox_line = self._sandbox_notice(turn, vals)
+            if sandbox_line:
+                notices.append(sandbox_line)
+            if phase and self.catalog is not None and self.role:
+                for skill in self.catalog.pushed_for(self.role, phases=(phase,)):
+                    notices.append(f"## Active Skill: {skill.name}\n\n{skill.body}")
 
         if not notices:
             return request_context

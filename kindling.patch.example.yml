@@ -116,12 +116,35 @@
 - id: workshop
   config:
     docker: docker
-    image: python:3.13-slim
+    image: kindling-python:3.13          # build via docker/python.Dockerfile (or rust/typescript)
     repositories:
       demo:
-        path: /path/to/your/repo
+        path: /path/to/your/python-repo
         branch: main
-        check: "python3 -m pytest -q"
+        image: kindling-python:3.13
+        check: "python -m pytest -q"
+        scoped_check: "python -m pytest -q {test_files}"
+        fast_check: "python -m compileall -q src"
+        # tools: [pytest, ruff, mypy, pyright]    # merged with image LABEL kindling.tools
+        # env: {PYTHONDONTWRITEBYTECODE: "1"}
+        # setup: []                               # optional offline startup commands per container
+      # rust-demo:
+      #   path: /path/to/your/rust-repo
+      #   branch: main
+      #   image: kindling-rust:1.85               # build via docker/rust.Dockerfile
+      #   memory: 2g
+      #   processes: 512
+      #   check: "cargo test --offline"
+      #   fast_check: "cargo check --tests --offline"
+      # ts-demo:
+      #   path: /path/to/your/ts-repo
+      #   branch: main
+      #   image: kindling-ts:22                   # build via docker/typescript.Dockerfile
+      #   memory: 2g
+      #   env: {NODE_ENV: test}
+      #   check: "npm test"
+      #   scoped_check: "npx vitest run {test_files}"
+      #   fast_check: "npx tsc --noEmit"
 
 # -- Optional: GitHub or Forgejo issue intake & PR publishing --------------------
 # - id: forge

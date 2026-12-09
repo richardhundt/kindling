@@ -1,6 +1,6 @@
 ---
 name: implement-and-verify
-description: Apply edits surgically from an implementation spec, run targeted pytest checks, and verify the diff.
+description: Apply edits surgically from an implementation spec, run targeted verification checks, and verify the diff.
 roles: [Work/worker, Slice/worker]
 tags: [implementation, testing]
 when: [leaf]
@@ -20,5 +20,5 @@ Execute your specification (`spec` / `parentSpec`) and slice scope (`goal`, `tar
 
 1. Read only the exact line ranges you are about to modify (`shell_read_file(path, start_line=..., end_line=...)`).
 2. Apply each change with `shell_edit_file` (or `shell_write_file` for new files), including any required doc/rule updates and tests.
-3. Run the targeted test command via `shell_run` (e.g. `pytest -q tests/...`) as soon as your edits are on disk — do not keep exploring first. If a test fails, fix and re-run until green. In the last few steps of the turn the harness withholds the read/grep/list tools while your edits are unverified, so the test run always happens.
-4. Run `shell_changes` to confirm the diff is clean and complete, then finish with a brief summary (no tool call).
+3. Run targeted verification commands via `shell_run` using the tools in `[SANDBOX ENVIRONMENT]` (e.g. `pytest`, `ruff`, `mypy`, `pyright`, `cargo test`, `tsc`, `vitest`) as soon as your edits are on disk — do not keep exploring first. If a check fails, fix and re-run until green. In the last few steps of the turn the harness withholds read/grep/list tools while your edits are unverified, so the test run always happens.
+4. Run `shell_changes` to confirm the diff is clean and complete, then finish with a brief summary (no tool call) reporting the exact checks you ran and their results.

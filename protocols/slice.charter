@@ -6,7 +6,6 @@ type ChildSlice = {
   id: String;
   goal: String;
   targetFiles: String[];
-  checkCmd: String;
   contract: String;
   dependsOn: String[];
 };
@@ -16,7 +15,6 @@ type RepairSpec = {
   goal: String;
   fix: String;
   targetFiles: String[];
-  checkCmd: String;
 };
 
 /// Compact summary of one child slice (or repair leaf) handed to the parent reducer.
@@ -84,7 +82,6 @@ protocol Slice {
     baseCommit: String;
     goal: String;
     targetFiles: String[];
-    checkCmd: String;
     contract: String;
     priorContext: String;
     parentSpec: String;
@@ -118,7 +115,6 @@ protocol Slice {
       out baseCommit;
       out goal;
       out targetFiles;
-      out checkCmd;
       out contract;
       out priorContext;
       out parentSpec;
@@ -146,7 +142,6 @@ protocol Slice {
       in baseCommit;
       in goal;
       in targetFiles;
-      in checkCmd;
       in contract;
       in priorContext;
       out specWorkspace;
@@ -185,7 +180,6 @@ protocol Slice {
       in baseCommit;
       in goal;
       in targetFiles;
-      in checkCmd;
       in contract;
       in priorContext;
       in parentSpec;
@@ -205,7 +199,6 @@ protocol Slice {
       in baseCommit;
       in goal;
       in targetFiles;
-      in checkCmd;
       in contract;
       in priorContext;
       in parentSpec;

@@ -41,7 +41,7 @@ HTTP routes (accessible to ``Work`` roles participating in the task):
 # Omit ``from __future__ import annotations`` so FastAPI evaluates route annotations at runtime.
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import logging
 import re
@@ -90,9 +90,25 @@ class Repository(BaseModel):
     branch: str = "main"
     """Target branch for merges (must be checked out in the repository)."""
     check: str | None = None
-    """Optional shell command run on every sealed commit inside a container."""
+    """Authoritative shell check run on sealed commits and root slice reduces inside a container."""
+    fast_check: str | None = None
+    """Optional fast mechanical syntax/compile check for internal slices (e.g. ``cargo check --tests --offline``)."""
+    scoped_check: str | None = None
+    """Optional mechanical diff-scoped test template using ``{test_files}`` / ``{files}`` for internal reduces."""
     image: str | None = None
     """Docker image for this project's containers (falls back to ``WorkshopConfig.image``)."""
+    tools: list[str] = Field(default_factory=list)
+    """Optional preinstalled toolchain commands declared for this project (merged with image ``kindling.tools`` label)."""
+    env: dict[str, str] = Field(default_factory=dict)
+    """Optional per-project container environment variables."""
+    setup: list[str] = Field(default_factory=list)
+    """Optional offline startup commands run inside fresh containers before agent/check commands."""
+    memory: str | None = None
+    """Optional per-project container memory limit override (e.g. ``2g``)."""
+    processes: int | None = Field(default=None, ge=1)
+    """Optional per-project container PID limit override."""
+    processors: float | None = Field(default=None, gt=0)
+    """Optional per-project container CPU limit override."""
 
 
 @dataclass(frozen=True)
@@ -112,6 +128,38 @@ class WorkshopInfo:
     limit: float = 120.0
     contained: bool = False
     passes: int = 3
+    image_tools: dict[str, list[str]] = field(default_factory=dict)
+
+    def container_spec(self, project: str) -> tuple[str | None, Rules | None, dict[str, str], tuple[str, ...]]:
+        """Return ``(image, rules_override, extra_env, setup_commands)`` for *project*."""
+        repo = self.repositories.get(project)
+        image = (repo.image if repo is not None else None) or self.default_image
+        if repo is None:
+            return image, None, {}, ()
+        rules: Rules | None = None
+        if any(v is not None for v in (repo.memory, repo.processes, repo.processors)):
+            base = self.containers.rules if self.containers is not None else Rules()
+            rules = Rules(
+                memory=repo.memory or base.memory,
+                processes=repo.processes or base.processes,
+                processors=repo.processors or base.processors,
+                scratch=base.scratch,
+            ).checked()
+        return image, rules, dict(repo.env), tuple(repo.setup)
+
+    def sandbox_summary(self, project: str) -> str | None:
+        """Return a concise one-line summary of *project*'s container image and preinstalled tools."""
+        repo = self.repositories.get(project)
+        image = (repo.image if repo is not None else None) or self.default_image
+        if not image:
+            return None
+        merged: list[str] = []
+        for tok in [*(self.image_tools.get(image) or ()), *(repo.tools if repo is not None else ())]:
+            if tok and tok not in merged:
+                merged.append(tok)
+        tools_part = f" | tools={', '.join(merged)}" if merged else ""
+        check_part = f" | repo_check={repo.check}" if (repo is not None and repo.check) else ""
+        return f"image={image}{tools_part}{check_part} | network=disabled"
 
 
 class WorkshopConfig(RoleConfig):
@@ -295,8 +343,18 @@ class Bench:
             raise NoImage(f"the project {workspace.project} names a check and no image: the workshop's mount refuses that")
         place = await asyncio.to_thread(self.checkout, workspace, commit)
         name = self.containers.name("check", workspace.task)
+        repo_cfg = self.repositories[workspace.project]
+        rules: Rules | None = None
+        if any(v is not None for v in (repo_cfg.memory, repo_cfg.processes, repo_cfg.processors)):
+            base = self.containers.rules
+            rules = Rules(
+                memory=repo_cfg.memory or base.memory,
+                processes=repo_cfg.processes or base.processes,
+                processors=repo_cfg.processors or base.processors,
+                scratch=base.scratch,
+            ).checked()
         try:
-            await self.containers.start(name, image, place)
+            await self.containers.start(name, image, place, rules=rules, extra_env=repo_cfg.env, setup=repo_cfg.setup)
             ran = await self.containers.run(name, check, place.workspace, self.limit)
         finally:
             await self.containers.remove(name)
@@ -468,12 +526,18 @@ class Workshop(RoleActor[WorkshopConfig]):
         self.contained = await asyncio.to_thread(self.confined, bench.containers)
         self.slots = Slots(self.config.containers)
         bench.directory.root.mkdir(parents=True, exist_ok=True)
+        image_tools: dict[str, list[str]] = {}
         if self.contained:
             left = await bench.containers.remove_left()
             if left:
                 log.info("removed the containers that a deployment before left: %s", ", ".join(left))
             # A task that the kernel left behind may still have one.
             ctx.defer(bench.containers.remove_left)
+            all_images = sorted(
+                {img for img in (self.config.image, *(r.image for r in self.config.repositories.values())) if img}
+            )
+            for img in all_images:
+                image_tools[img] = await asyncio.to_thread(bench.containers.image_tools, img)
         else:
             log.warning("no containers: the program %r is not there or its daemon does not answer, so no command runs", self.config.docker)
         await super().mount(ctx)  # friction 031
@@ -492,6 +556,7 @@ class Workshop(RoleActor[WorkshopConfig]):
                 limit=self.config.limit,
                 contained=self.contained,
                 passes=self.config.passes,
+                image_tools=image_tools,
             ),
         )
         ctx.on(Dispatching, lambda dispatching, next: self.held(bench, dispatching, next))
@@ -667,7 +732,31 @@ class Workshop(RoleActor[WorkshopConfig]):
         await self.slots.acquire()
         try:
             if image is not None:
-                starting = asyncio.ensure_future(bench.containers.start(name, image, Place(Path(workspace.tree), Path(workspace.repository))))
+                repo_cfg = self.config.repositories.get(workspace.project)
+                rules: Rules | None = None
+                extra_env: dict[str, str] = {}
+                setup_cmds: tuple[str, ...] = ()
+                if repo_cfg is not None:
+                    extra_env = dict(repo_cfg.env)
+                    setup_cmds = tuple(repo_cfg.setup)
+                    if any(v is not None for v in (repo_cfg.memory, repo_cfg.processes, repo_cfg.processors)):
+                        base = bench.containers.rules
+                        rules = Rules(
+                            memory=repo_cfg.memory or base.memory,
+                            processes=repo_cfg.processes or base.processes,
+                            processors=repo_cfg.processors or base.processors,
+                            scratch=base.scratch,
+                        ).checked()
+                starting = asyncio.ensure_future(
+                    bench.containers.start(
+                        name,
+                        image,
+                        Place(Path(workspace.tree), Path(workspace.repository)),
+                        rules=rules,
+                        extra_env=extra_env,
+                        setup=setup_cmds,
+                    )
+                )
                 try:
                     await asyncio.shield(starting)
                 except asyncio.CancelledError:
