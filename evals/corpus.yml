@@ -24,11 +24,18 @@ tasks:
     title: Add AG-UI harness/usage telemetry and AgentConfig capabilities
     brief: >-
       Emit official AG-UI CustomEvent payloads for `harness` (per-turn canonical
-      `harness_hash` covering prompts, brief, instructions, limits, settings,
-      capabilities, and offered toolset fingerprints) and `usage` (per-step token,
-      request, and tool-call counts, even on UsageLimitExceeded). Roll `harness_hash`
-      and summed `usage` into Recorder's `Run.outcome` JSON, add `Prompts.fingerprint()`,
-      `Toolsets.offer(..., fingerprint=...)`, and `AgentConfig.capabilities`.
+      `harness_hash` formatted as `"sha256:" + 64 hex` covering prompts, brief,
+      instructions, limits, settings, capabilities, and offered toolset
+      fingerprints) and `usage` (per-step `"work"` / `"decide"` counts of
+      `requests`, `tool_calls`, and tokens emitted before `STEP_FINISHED`, even on
+      `UsageLimitExceeded`). Export `HARNESS = "harness"` and `USAGE = "usage"`
+      from `tinderbox.actors`. Roll `harness_hash` and summed `usage` into
+      Recorder's `Run.outcome` JSON. Add `Prompts.fingerprint()`,
+      `Toolsets.offer(..., fingerprint=...)`, `Toolsets.fingerprints(role)`,
+      `AgentRole.harness_metadata(toolsets, prompts)` (returning a dict containing
+      `harness_hash`, `capabilities`, and `toolsets`), and `AgentConfig.capabilities`
+      (dotted `module:attr` paths validated at mount, raising `BadEntry` containing
+      `"is not an AbstractCapability"` for non-capability entries).
     test_files:
       - tests/runtime/test_harness_telemetry.py
       - tests/actors/test_agent.py
@@ -43,8 +50,12 @@ tasks:
     title: Make Kernel.apply detect changed plugins inside nested groups and includes
     brief: >-
       Update `Kernel.apply` in `src/firebox/kernel.py` so live config updates
-      detect and replace changed plugins nested inside groups, including plugins
-      defined in included YAML files, rather than only top-level entries.
+      detect changed plugins nested inside groups (whether inline in group
+      settings, in an included YAML file, or inside a nested group). When any
+      entry inside a group changes, treat that group plugin as changed and replace
+      the top-level group plugin (tearing down and remounting it), reporting the
+      top-level group ID in `Applied(replaced=(...,))` (not slash-qualified child
+      IDs); unchanged nested definitions return `Applied()`.
     test_files:
       - tests/test_changes.py
     test_cmd: pytest -q tests/test_changes.py
@@ -57,11 +68,20 @@ tasks:
     fix_commit: 008375e
     title: Keep Kernel.run alive until explicitly stopped rather than exiting on task completion
     brief: >-
-      Change `Kernel.run` lifecycle semantics in `src/firebox/kernel.py` (and CLI
-      / supervisor integration) so a running kernel stays alive until explicitly
-      stopped via `stop()` or signal instead of exiting as soon as background
-      tasks finish.
+      Change `Kernel.run(strict=False)` lifecycle semantics in
+      `src/firebox/kernel.py` (and CLI / supervisor integration) so a running
+      kernel stays alive even when background tasks finish or no tasks remain,
+      exiting only when explicitly stopped via `kernel.finish()` /
+      `ctx.home.finish()`, `ctx.home.fail(error)` (which raises `error` out of
+      `run()`), or an OS stop signal (`SIGTERM`/`SIGINT` in `firebox run`,
+      unmounting everything and exiting `0`). Under `strict=False`, a failing
+      plugin task fails/unmounts that plugin (`State.failed` with `.error`) and
+      marks dependents `State.inactive` while `run()` keeps going; under
+      `strict=True`, an unhandled mount failure or plugin task failure stops
+      `run()` and propagates the error (unless a `PluginFailed` listener takes
+      responsibility by returning `True`).
     test_files:
+      - tests/kernel_plugins.py
       - tests/test_config.py
       - tests/test_groups.py
       - tests/test_kernel.py
@@ -78,8 +98,13 @@ tasks:
     title: Support in-place group updates and plugin self-revision in Firebox
     brief: >-
       Update Firebox (`src/firebox/kernel.py`, `group.py`, `plugin.py`, `config.py`)
-      so plugin metadata is read at each use, groups can be updated in place without
-      tearing down unaffected siblings, and a plugin can revise its own entry.
+      so plugin metadata is read at each use, groups can be updated in place via
+      `Kernel.apply` without tearing down unaffected siblings, and a plugin can
+      self-update or remove itself via `await ctx.revise(new_config)` and
+      `await ctx.disable()`. In `Kernel.apply`, report changed, added, and removed
+      nested plugins in `Applied` by their slash-qualified path (for example
+      `Applied(replaced=("included/a",))`, `Applied(replaced=("outer/nested/d",))`,
+      `Applied(added=("included/e",), removed=("included/b",))`).
     test_files:
       - tests/kernel_plugins.py
       - tests/test_changes.py
@@ -94,9 +119,11 @@ tasks:
     fix_commit: 89b84be
     title: Reject records containing a slot from another enactment (REC-11)
     brief: >-
-      Enforce rule REC-11 in the engine's record reader so passing a record
-      containing a message slot whose entry keys belong to a different enactment
-      raises an invalid-record error instead of silently accepting it.
+      Enforce rule `REC-11` in the engine's record reader (`_check_rec_11` raising
+      `InvalidRecord` with rule `"REC-11"`) so passing a record containing a
+      message slot whose entry keys disagree with the seed or an earlier slot
+      (belonging to another enactment) is refused, and document `REC-11` in
+      `docs/specification.md`.
     test_files:
       - tests/engine/test_record.py
     test_cmd: pytest -q tests/engine/test_record.py
@@ -109,9 +136,15 @@ tasks:
     fix_commit: 323e63a
     title: Enforce distinct type validation rules TYP-1 through TYP-5
     brief: >-
-      Update the model and AIL compiler so invalid parameter types report the
-      specific specification rule IDs TYP-1 through TYP-5 cleanly across model
-      construction and charter compilation.
+      Update the model, AIL compiler, and `docs/specification.md` (§6.2) so
+      invalid parameter types report the specific rule IDs `TYP-1` through
+      `TYP-5`: `TYP-2` for invalid `Decimal(precision, scale)` bounds / non-Decimal
+      digits / out-of-range whole numbers (keeping syntax errors `"takes two whole
+      numbers"` as `CONF-8`), `TYP-3` for duplicate struct fields, `TYP-4` for
+      empty enumerations or duplicate enum values (with message `"an enumeration:
+      the value '<v>' is listed twice"`), and `TYP-5` for undeclared `Ref` kinds
+      (emitted alongside `CONF-8` in charter compilation). Keep refusal vectors
+      and `COMPILER_RULES` aligned.
     test_files:
       - tests/bspl/test_param_types.py
       - tests/wire/test_charter_refusals.py
@@ -128,11 +161,20 @@ tasks:
     fix_commit: 2510fd3
     title: Represent peer records as compact cells storing each value once
     brief: >-
-      Replace per-message value duplication in peer records with compact cells
-      (`cells` list storing each parameter value once alongside the names of
-      messages referencing it), updating engine reading, application, and record
-      validation accordingly.
+      Replace per-message value duplication in peer records with compact cells as
+      drafted in `docs/record-as-cells.md`: represent each record as
+      `{"protocol": hash, "seed": seed, "entry": {...}, "cells": [...]}` where
+      `entry` holds non-external entry-key values (`{}` when entry keys are
+      external) and each cell is `{"keys": {...}, "values": {...}, "messages": [...]}`.
+      Order cells by fewer keys first then canonical JSON of `keys` (keeping
+      distinct JSON types like `1` and `True` in separate cells) and sort
+      `messages` alphabetically. Keep `Engine.apply(record, outcome)` non-mutating
+      (returning `record` itself on no-op), validate record form with rules
+      `REC-1..REC-4` and `REC-15..REC-22` (plus `REC-9`/`REC-10` in
+      `docs/specification.md`), and keep the engine module set
+      `__init__.py, cells.py, engine.py, errors.py, reading.py, rules.py, types.py`.
     test_files:
+      - tests/engine/records.py
       - tests/engine/test_record.py
       - tests/engine/test_engine.py
     test_cmd: pytest -q tests/engine/test_record.py tests/engine/test_engine.py
@@ -145,9 +187,12 @@ tasks:
     fix_commit: 7bc0bc0
     title: Rename charter.document package to charter.protocol across sources and tests
     brief: >-
-      Rename `src/charter/document/` (including `document.py`) to
-      `src/charter/protocol/` and update all internal imports, exports, examples,
-      and tests so `charter.protocol` is the single canonical package path.
+      Rename the package directory `src/charter/document/` to
+      `src/charter/protocol/` while keeping the module filenames inside it
+      unchanged (`__init__.py`, `document.py`, `loader.py`, `types.py`,
+      `verdict.py`). Export `ProtocolDocument` and `load_text` from
+      `charter.protocol`, and update all internal imports, exports, examples, and
+      tests so `charter.protocol` is the single canonical package path.
     test_files:
       - tests/wire/test_document.py
       - tests/wire/test_charter_documents.py
@@ -167,8 +212,11 @@ tasks:
       `kind: defined`) and cache them in `StateStore` (`SqliteState.FORM = 2`) so
       upgraded deployments recover prior versions of configured protocol names as
       draining protocols from state or full replay, allow empty-log/unused-protocol
-      swaps without StateMismatchError, and span active + draining versions in
-      Runtime, RoleClient, RoleActor (`versions` / `protocol_hash`), Bridge, and REST.
+      swaps without `StateMismatchError`, and span active + draining versions in
+      Host (`host.draining_protocols -> frozenset[str]`), State (`state.has_rows(protocol_hash)`),
+      Runtime (`runtime.draining()`, `runtime.versions(name)` ordered active first
+      then draining), RoleClient, RoleActor (`versions` / `protocol_hash`), Bridge,
+      and REST.
     test_files:
       - tests/host/test_host_migration.py
       - tests/runtime/test_runtime_migration.py
@@ -184,8 +232,14 @@ tasks:
     title: Add service realms to isolate plugin services across groups
     brief: >-
       Implement service realms in Firebox (`src/firebox/kernel.py`, `config.py`,
-      `plugin.py`, `group.py`) so services are shared across the kernel by default
-      and scoped to an isolated realm whenever a plugin or group entry declares one.
+      `plugin.py`, `group.py`, `__main__.py`) so services are shared across the
+      kernel by default and scoped to an isolated realm whenever a plugin or group
+      declares `isolate` (`ctx.group(..., isolate=...)` or YAML `isolate: true`
+      for all services of the group, or `{ServiceType: "realm"}` /
+      `{ServiceType: true}` for a named or private realm). Raise `Clash` matching
+      `"'<a>' and '<b>' both provide <Type>"` for conflicting providers in the
+      same realm, raise `BadEntry` matching `"under 'isolate' of the entry '<id>',
+      is not a type"` for non-type keys, and render `isolate` lines in `firebox plan`.
     test_files:
       - tests/test_realms.py
       - tests/test_groups.py
@@ -200,9 +254,14 @@ tasks:
     fix_commit: df5327d
     title: Add HMR plugin to reload changed Python source modules while the kernel runs
     brief: >-
-      Implement the `hmr` plugin (`src/firebox/hmr.py`) that watches Python source
-      files for changes while the kernel is running, reloads modified modules
-      safely, and remounts affected plugins in place.
+      Implement the `hmr` plugin (`src/firebox/hmr.py`, registered as the `hmr`
+      entry point in `pyproject.toml`) that watches Python source files while the
+      kernel runs, computes module import dependencies from source AST, reloads
+      changed modules and transitive importers safely, remounts affected plugins
+      in place (including inside groups), rolls back on swap failure, reports
+      changed external modules without reloading them, and exports `Reloader`,
+      `ModulesReloaded`, `Reloaded`, `ReloadFailed`, `ReloadRefused`, and
+      `RestartNeeded` from `firebox`.
     test_files:
       - tests/test_hmr.py
       - tests/hmr_trace.py
@@ -216,9 +275,12 @@ tasks:
     fix_commit: 11a6c1b
     title: Enforce MSG-9 requiring every message to carry every protocol entry key
     brief: >-
-      Enforce rule MSG-9 in the protocol validator so every message in a protocol
-      must declare every entry key (`@key` parameter), rejecting protocols with
-      messages missing an entry key.
+      Enforce rule `MSG-9` in the protocol model validator (checked after key
+      integrity so both `Protocol.from_body` and Charter compilation refuse
+      violating protocols with `"MSG-9"` alongside any co-occurring `MSG-4`,
+      `MSG-5`, or `MSG-8` refusals): every message in a protocol must declare
+      every entry key (`@key` parameter). Document `MSG-9` in
+      `docs/specification.md` (§5.5) and align refusal vectors.
     test_files:
       - tests/wire/test_refusals.py
       - tests/wire/test_charter_refusals.py
