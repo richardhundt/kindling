@@ -29,6 +29,43 @@ export interface Link {
   target: Ref;
 }
 
+export interface OntologyProperty {
+  name: string;
+  type: string;
+  required: boolean;
+  identity: boolean;
+  description: string | null;
+}
+
+export interface OntologyEntityType {
+  label: string;
+  description: string | null;
+  properties: OntologyProperty[];
+}
+
+export interface OntologyRelationship {
+  type: string;
+  source: string;
+  target: string;
+  description: string | null;
+}
+
+export interface OntologyEnumValue {
+  value: string;
+  description: string | null;
+}
+
+export interface Ontology {
+  entity_types: OntologyEntityType[];
+  relationships: OntologyRelationship[];
+  enumerations: Record<string, OntologyEnumValue[]>;
+}
+
+export interface SearchHit {
+  entity: Entity;
+  score: number;
+}
+
 export interface Template {
   protocol: string;
   message: string;
@@ -259,6 +296,10 @@ function query(parameters: Record<string, string>): string {
   return encoded ? "?" + encoded : "";
 }
 
+function encodeEntityPath(id: string): string {
+  return id.split("/").map(encodeURIComponent).join("/");
+}
+
 export const api = {
   signIn: (username: string, key: string, role: string) =>
     call<Me>("POST", "/session", undefined, new URLSearchParams({ username, password: key, ...(role === "" ? {} : { scope: role }) })),
@@ -266,11 +307,33 @@ export const api = {
   signOut: () => call<void>("DELETE", "/session"),
   me: () => call<Me>("GET", "/me"),
 
-  entities: (type: string, parameters: Record<string, string> = {}) => call<Entity[]>("GET", `/entities/${type}` + query(parameters)),
-  entity: (type: string, id: string) => call<Entity>("GET", `/entities/${type}/${encodeURIComponent(id)}`),
-  put: (type: string, id: string, properties: Json) => call<Entity>("PUT", `/entities/${type}/${encodeURIComponent(id)}`, properties),
+  ontology: () => call<Ontology>("GET", "/ontology"),
+  scopes: () => call<string[]>("GET", "/scopes"),
+
+  entities: (type: string, parameters: Record<string, string> = {}) =>
+    call<Entity[]>("GET", `/entities/${encodeURIComponent(type)}` + query(parameters)),
+  entity: (type: string, id: string) =>
+    call<Entity>("GET", `/entities/${encodeURIComponent(type)}/${encodeEntityPath(id)}`),
+  put: (type: string, id: string, properties: Json) =>
+    call<Entity>("PUT", `/entities/${encodeURIComponent(type)}/${encodeEntityPath(id)}`, properties),
+  patchEntity: (type: string, id: string, properties: Json) =>
+    call<Entity>("PATCH", `/entities/${encodeURIComponent(type)}/${encodeEntityPath(id)}`, properties),
+  deleteEntity: (type: string, id: string) =>
+    call<void>("DELETE", `/entities/${encodeURIComponent(type)}/${encodeEntityPath(id)}`),
   links: (parameters: Record<string, string>) => call<Link[]>("GET", "/links" + query(parameters)),
   link: (link: Link) => call<void>("PUT", "/links", link),
+  unlink: (link: Link) => call<void>("DELETE", "/links", link),
+  searchKnowledge: (q: string, options: { type?: string; limit?: number; least?: number } = {}) =>
+    call<SearchHit[]>(
+      "GET",
+      "/search" +
+        query({
+          q,
+          ...(options.type ? { type: options.type } : {}),
+          ...(options.limit !== undefined ? { limit: String(options.limit) } : {}),
+          ...(options.least !== undefined ? { least: String(options.least) } : {}),
+        }),
+    ),
 
   turns: (role?: string) => call<Turn[]>("GET", "/turns" + query({ limit: "100", ...(role ? { role } : {}) })),
   opening: (role?: string) => call<Turn>("GET", "/opening" + (role ? query({ role }) : "")),

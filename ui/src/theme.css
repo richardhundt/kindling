@@ -414,3 +414,103 @@ wa-drawer.detail-drawer::part(title) {
   color: var(--wa-color-danger-on-quiet);
 }
 
+/* Knowledge Base viewer & CRUD editor */
+.kb-layout {
+  display: grid;
+  grid-template-columns: 14rem minmax(0, 1fr);
+  gap: var(--wa-space-l);
+  align-items: start;
+}
+
+@media (max-width: 920px) {
+  .kb-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.kb-rail {
+  background-color: var(--wa-color-surface-default);
+  border: var(--wa-border-width-s) solid var(--wa-color-surface-border);
+  border-radius: var(--wa-border-radius-l);
+  padding: var(--wa-space-s);
+}
+
+.kb-rail-heading {
+  font-size: var(--wa-font-size-2xs);
+  font-weight: var(--wa-font-weight-semibold);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--wa-color-text-quiet);
+  padding-inline: var(--wa-space-xs);
+}
+
+.kb-lock-icon {
+  font-size: var(--wa-font-size-2xs);
+  color: var(--wa-color-text-quiet);
+}
+
+.kb-main {
+  min-width: 0;
+}
+
+.kb-toolbar {
+  flex-wrap: wrap;
+}
+
+.kb-search-input {
+  flex: 1 1 18rem;
+}
+
+.kb-scope-select {
+  min-width: 11rem;
+}
+
+.kb-actions-col {
+  width: 1%;
+  white-space: nowrap;
+  text-align: right;
+}
+
+.kb-code-input::part(textarea) {
+  font-family: var(--wa-font-family-code);
+  font-size: var(--wa-font-size-xs);
+}
+
+.kb-switch-row {
+  padding-block: var(--wa-space-2xs);
+}
+
+.kb-link-row {
+  background-color: var(--wa-color-surface-raised);
+  border: var(--wa-border-width-s) solid var(--wa-color-surface-border);
+  border-radius: var(--wa-border-radius-m);
+  padding: var(--wa-space-2xs) var(--wa-space-s);
+}
+
+.kb-ref-button {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--wa-color-brand-on-quiet);
+  cursor: pointer;
+  text-align: left;
+}
+
+.kb-ref-button:hover {
+  text-decoration: underline;
+}
+
+wa-dialog::part(dialog) {
+  background-color: var(--wa-color-surface-default);
+  border: var(--wa-border-width-s) solid var(--wa-color-surface-border);
+}
+
+wa-dialog::part(header) {
+  border-bottom: var(--wa-border-width-s) solid var(--wa-color-surface-border);
+}
+
+wa-dialog::part(footer) {
+  border-top: var(--wa-border-width-s) solid var(--wa-color-surface-border);
+}
+
+

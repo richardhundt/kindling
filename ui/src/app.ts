@@ -15,6 +15,7 @@ import {
   type Me,
   type Parked,
   type QueueSnapshot,
+  type Ref,
   type SyncReport,
   type Template,
   type Turn,
@@ -24,6 +25,7 @@ import { Live, type Event as Heard } from "./live";
 import { Makeup, sections, type Component, type Document, type Section } from "./makeup";
 import { PLAN_LEAD } from "./plans";
 import { Story, parsePassId, passId } from "./story";
+import "./knowledge";
 import "./parts";
 import "./patch";
 import "./plans";
@@ -41,7 +43,7 @@ const WORKER = "Work/worker";
 
 const SIGNIN_ROLES = [LEAD, PLAN_LEAD, TRIAGE_LEAD, INTEGRATE_LEAD, REVIEWER, INTEGRATE_REVIEWER, OPERATOR];
 
-type View = "board" | "triage" | "queue" | "plans" | "projects" | "models" | "architecture" | "operations";
+type View = "board" | "triage" | "queue" | "plans" | "projects" | "models" | "architecture" | "knowledge" | "operations";
 type DetailDrawer = { kind: "task"; id: string } | { kind: "batch"; id: string } | null;
 
 const STATE_VARIANT: Record<State, string> = {
@@ -85,6 +87,7 @@ export class KindlingApp extends LitElement {
   @state() heard = 0;
   @state() read = new Map<string, Section[]>();
   @state() drawer: DetailDrawer = null;
+  @state() kbFocus: Ref | null = null;
   @state() turns: Turn[] = [];
   @state() openings: Record<string, Template | null> = {};
   @state() parked: Parked[] = [];
@@ -143,6 +146,12 @@ export class KindlingApp extends LitElement {
       this.noticeBanner = "";
       this.noticeTimer = undefined;
     }, 5000);
+  }
+
+  private openInKb(type: string, id: string): void {
+    this.drawer = null;
+    this.kbFocus = { type, id };
+    this.view = "knowledge";
   }
 
   // -- Session & data loading ---------------------------------------------------------
@@ -590,6 +599,7 @@ export class KindlingApp extends LitElement {
           ${this.navButton("projects", "Projects", "code-branch")}
           ${this.navButton("models", "Models", "microchip", unhealthyModels > 0 ? unhealthyModels : undefined, "danger")}
           ${this.navButton("architecture", "Architecture", "cubes")}
+          ${this.navButton("knowledge", "Knowledge", "database")}
           ${this.navButton("operations", "Operations", "heart-pulse", opsIssues > 0 ? opsIssues : undefined, "danger")}
         </nav>
 
@@ -668,6 +678,12 @@ export class KindlingApp extends LitElement {
         return this.renderModelsView();
       case "architecture":
         return this.renderArchitectureView();
+      case "knowledge":
+        return html`<kindling-knowledge
+          .me=${this.me}
+          .focusRef=${this.kbFocus}
+          @kb-focus-consumed=${() => (this.kbFocus = null)}
+        ></kindling-knowledge>`;
       case "operations":
         return this.renderOperationsView();
     }
@@ -849,6 +865,10 @@ export class KindlingApp extends LitElement {
           ${task.merge ? html`<wa-tag size="small" variant="neutral" class="mono">merge ${task.merge.slice(0, 10)}</wa-tag>` : nothing}
           ${task.issueUrl ? html`<a class="inline-link mono" href=${task.issueUrl} target="_blank" rel="noreferrer">${task.externalRef}</a>` : nothing}
           ${task.prUrl ? html`<a class="inline-link mono" href=${task.prUrl} target="_blank" rel="noreferrer">PR #${task.prNumber}</a>` : nothing}
+          <wa-button size="small" appearance="plain" @click=${() => this.openInKb("Task", task.id)}>
+            <wa-icon slot="start" name="database"></wa-icon>
+            Open in KB
+          </wa-button>
         </div>
 
         ${task.brief ? html`<p class="muted">${task.brief}</p>` : nothing}
@@ -1362,9 +1382,15 @@ export class KindlingApp extends LitElement {
   private renderComponentCard(component: Component): TemplateResult {
     return html`
       <div class="inspector-card wa-stack wa-gap-s">
-        <div class="wa-cluster wa-gap-xs wa-align-items-center">
-          <h3 class="section-heading">${component.name}</h3>
-          ${component.group ? html`<wa-tag size="small" variant="neutral">${component.group}</wa-tag>` : nothing}
+        <div class="wa-split wa-align-items-center wa-gap-s">
+          <div class="wa-cluster wa-gap-xs wa-align-items-center">
+            <h3 class="section-heading">${component.name}</h3>
+            ${component.group ? html`<wa-tag size="small" variant="neutral">${component.group}</wa-tag>` : nothing}
+          </div>
+          <wa-button size="small" appearance="plain" @click=${() => this.openInKb("Component", component.id)}>
+            <wa-icon slot="start" name="database"></wa-icon>
+            Open in KB
+          </wa-button>
         </div>
         ${component.summary ? html`<p class="muted">${component.summary}</p>` : nothing}
         ${component.documents.map(
