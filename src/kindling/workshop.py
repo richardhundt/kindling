@@ -62,7 +62,7 @@ from tinderbox.rest import RestApp
 from tinderbox.rest.deps import Caller
 from tinderbox.runtime import DispatchFinished, Dispatching, RoleActor, RoleConfig, Runtime
 
-from kindling.sandbox import DOCKER, Containers, NoImage, NoSandbox, Place, Rules, deployment_of
+from kindling.sandbox import DOCKER, Containers, NoImage, NoSandbox, Place, Rules, deployment_of, python_entry_points_setup
 from kindling.workspace import (
     Directory,
     Git,
@@ -145,7 +145,10 @@ class WorkshopInfo:
                 processors=repo.processors or base.processors,
                 scratch=base.scratch,
             ).checked()
-        return image, rules, dict(repo.env), tuple(repo.setup)
+        raw_path = Path(repo.path)
+        repo_path = (self.root / raw_path).resolve() if (self.root is not None and not raw_path.is_absolute()) else raw_path
+        env, setup = python_entry_points_setup(repo_path, existing_env=repo.env, existing_setup=repo.setup)
+        return image, rules, env, setup
 
     def sandbox_summary(self, project: str) -> str | None:
         """Return a concise one-line summary of *project*'s container image and preinstalled tools."""
@@ -353,8 +356,11 @@ class Bench:
                 processors=repo_cfg.processors or base.processors,
                 scratch=base.scratch,
             ).checked()
+        extra_env, setup_cmds = python_entry_points_setup(
+            Path(workspace.repository), existing_env=repo_cfg.env, existing_setup=repo_cfg.setup
+        )
         try:
-            await self.containers.start(name, image, place, rules=rules, extra_env=repo_cfg.env, setup=repo_cfg.setup)
+            await self.containers.start(name, image, place, rules=rules, extra_env=extra_env, setup=setup_cmds)
             ran = await self.containers.run(name, check, place.workspace, self.limit)
         finally:
             await self.containers.remove(name)
@@ -737,8 +743,9 @@ class Workshop(RoleActor[WorkshopConfig]):
                 extra_env: dict[str, str] = {}
                 setup_cmds: tuple[str, ...] = ()
                 if repo_cfg is not None:
-                    extra_env = dict(repo_cfg.env)
-                    setup_cmds = tuple(repo_cfg.setup)
+                    extra_env, setup_cmds = python_entry_points_setup(
+                        Path(workspace.repository), existing_env=repo_cfg.env, existing_setup=repo_cfg.setup
+                    )
                     if any(v is not None for v in (repo_cfg.memory, repo_cfg.processes, repo_cfg.processors)):
                         base = bench.containers.rules
                         rules = Rules(

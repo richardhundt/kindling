@@ -38,6 +38,7 @@ import hashlib
 import os
 import re
 import shutil
+import tomllib
 import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -145,6 +146,65 @@ class DockerFailed(SandboxError):
 def deployment_of(workspaces: Path) -> str:
     """Return a 12-character hex deployment ID hashed from the resolved workspace root."""
     return hashlib.sha256(str(workspaces.resolve()).encode("utf-8")).hexdigest()[:12]
+
+
+_PY_META_DIR = "/tmp/.kindling-pymeta"
+_PY_ENTRY_POINTS_SNIPPET = (
+    "import importlib.metadata as m, pathlib, re, tomllib; "
+    "p = pathlib.Path('pyproject.toml'); "
+    "data = tomllib.loads(p.read_text('utf-8')); "
+    "proj = data.get('project') or {}; "
+    "eps = proj.get('entry-points') or {}; "
+    "raw = str(proj.get('name') or ''); "
+    "already = False; "
+    "exec('try:\\n m.distribution(raw)\\n already = True\\nexcept Exception:\\n pass') if raw else None; "
+    "norm = re.sub(r'[-_. ]+', '_', raw) if raw else ''; "
+    "ver = str(proj.get('version') or '0.0.0'); "
+    "d = pathlib.Path('/tmp/.kindling-pymeta') / f'{norm}-{ver}.dist-info'; "
+    "((d.mkdir(parents=True, exist_ok=True), "
+    "(d / 'METADATA').write_text(f'Metadata-Version: 2.1\\nName: {raw}\\nVersion: {ver}\\n', 'utf-8'), "
+    "(d / 'entry_points.txt').write_text('\\n'.join(f'[{g}]\\n' + '\\n'.join(f'{k} = {v}' for k, v in mp.items()) for g, mp in eps.items()) + '\\n', 'utf-8')) "
+    "if (eps and norm and not already) else None)"
+)
+_PY_ENTRY_POINTS_SETUP_CMD = (
+    f'if [ -f pyproject.toml ] && command -v python3 >/dev/null 2>&1; then python3 -c "{_PY_ENTRY_POINTS_SNIPPET}"; fi'
+)
+
+
+def python_entry_points_setup(
+    repo_path: str | Path | None,
+    *,
+    existing_env: Mapping[str, str] | None = None,
+    existing_setup: Sequence[str] = (),
+) -> tuple[dict[str, str], tuple[str, ...]]:
+    """Augment container ``(env, setup)`` so Python repos declaring ``[project.entry-points]``
+    expose their entry points offline via ``/tmp/.kindling-pymeta`` when not preinstalled."""
+    env = dict(existing_env or {})
+    setup = list(existing_setup)
+    if repo_path is None:
+        return env, tuple(setup)
+    repo_dir = Path(repo_path)
+    pyproject = repo_dir / "pyproject.toml"
+    if not pyproject.is_file():
+        return env, tuple(setup)
+    try:
+        parsed = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    except Exception:
+        return env, tuple(setup)
+    entry_points = (parsed.get("project") or {}).get("entry-points")
+    if not isinstance(entry_points, dict) or not entry_points:
+        return env, tuple(setup)
+
+    src_part = "src" if (repo_dir / "src").is_dir() else "."
+    parts = [p for p in env.get("PYTHONPATH", "").split(":") if p]
+    if src_part not in parts:
+        parts.insert(0, src_part)
+    if _PY_META_DIR not in parts:
+        parts.append(_PY_META_DIR)
+    env["PYTHONPATH"] = ":".join(parts)
+    if _PY_ENTRY_POINTS_SETUP_CMD not in setup:
+        setup.insert(0, _PY_ENTRY_POINTS_SETUP_CMD)
+    return env, tuple(setup)
 
 
 @dataclass(frozen=True)

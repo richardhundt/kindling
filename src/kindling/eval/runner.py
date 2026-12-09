@@ -375,6 +375,18 @@ def _collect_provenance(root: Path, agent_entries: Sequence[Entry | None]) -> di
     return info
 
 
+def _reserve_port(reserved: set[int]) -> int:
+    """Return an unused loopback TCP port not currently reserved by another concurrent eval task."""
+    for _ in range(64):
+        port = _free_port()
+        if port not in reserved:
+            reserved.add(port)
+            return port
+    port = _free_port()
+    reserved.add(port)
+    return port
+
+
 async def run_eval_with_actor(
     tasks: Sequence[BenchmarkTask],
     *,
@@ -387,6 +399,7 @@ async def run_eval_with_actor(
     extra_entries: Sequence[Entry] = (),
     workshop_overrides: dict[str, Any] | None = None,
     passes: int = 1,
+    jobs: int = 1,
     timeout_per_task: float = 300.0,
     stream: bool = False,
     harness_patch_text: str | None = None,
@@ -421,221 +434,226 @@ async def run_eval_with_actor(
     all_enactments: list[EnactmentReport] = []
     task_results: list[TaskEvalResult] = []
 
+    max_jobs = max(1, jobs)
+    sem = asyncio.Semaphore(max_jobs)
+    reserved_ports: set[int] = set()
+
     with tempfile.TemporaryDirectory(prefix="kindling-eval-run-") as tmp:
         run_root = Path(tmp)
         repos_dir = run_root / "repos"
         repos_dir.mkdir()
 
-        for task in tasks:
-            # Each task gets its own isolated repo clone, KB, SQLite stores,
-            # port, Docker container, and Kernel so a timeout on one task can
-            # never starve or leak state into the next task.
-            source_repo = resolve_repo(task, root)
-            clone_dir = repos_dir / task.id
-            _checkout_archive(source_repo, task.base_commit, clone_dir)
-            repo_map = {task.id: {"path": str(clone_dir), "branch": "eval"}}
+        async def _run_one(task: BenchmarkTask) -> tuple[list[EnactmentReport], TaskEvalResult]:
+            async with sem:
+                # Each task gets its own isolated repo clone, KB, SQLite stores,
+                # port, Docker container, and Kernel so a timeout on one task can
+                # never starve or leak state into the next task.
+                source_repo = resolve_repo(task, root)
+                clone_dir = repos_dir / task.id
+                await asyncio.to_thread(_checkout_archive, source_repo, task.base_commit, clone_dir)
+                repo_map = {task.id: {"path": str(clone_dir), "branch": "eval"}}
 
-            task_root = run_root / "tasks" / task.id
-            data_dir = task_root / "data"
-            data_dir.mkdir(parents=True)
-            kb_dir = data_dir / "kb"
+                task_root = run_root / "tasks" / task.id
+                data_dir = task_root / "data"
+                data_dir.mkdir(parents=True)
+                kb_dir = data_dir / "kb"
 
-            with KnowledgeService.create(kb_dir, ontology) as service:
-                asyncio.get_running_loop()  # ensure loop active
-                await service.administration.load(work_proto_json)
-                for scope in ("Project:read", "Project:write", "Component:read", "Task:read", "Task:write", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "PassNote:write", "Convention:read", "Convention:write", "knowledge.marks:read", "knowledge.marks:write"):
-                    await service.administration.grant("bridge", scope)
-                for scope in ("Project:read", "Component:read", "Task:read", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "PassNote:write", "Convention:read"):
-                    await service.administration.grant("Work/specifier", scope)
-                    await service.administration.grant("Work/worker", scope)
-                for scope in ("Project:read", "Component:read", "Task:read", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "Convention:read", "Convention:write"):
-                    await service.administration.grant("Work/reviewer", scope)
-                await service.knowledge.put("Project", {"project_id": task.id, "name": task.id, "branch": "eval"})
-                await service.knowledge.put(
-                    "Task",
-                    {"task_id": task.id, "title": task.title, "brief": task.brief},
-                )
-                await service.knowledge.link(Ref(type="Task", id=task.id), "of_project", Ref(type="Project", id=task.id))
-
-            port = _free_port()
-            entries = [
-                Entry(id="log", name="sqlite-log", config={"file": "data/work.log"}),
-                Entry(id="state", name="sqlite-state", config={"file": "data/work.state"}),
-                Entry(id="knowledge", name="knowledge-server", config={"directory": "data/kb"}),
-                Entry(id="runtime", name="runtime", config={"protocols": [str(work_proto)]}),
-                Entry(id="trajectory", name="trajectory", config={"file": "data/work.trajectories"}),
-                Entry(id="rest", name="rest", config={"title": "Kindling Eval"}),
-                Entry(id="turns", name="runtime-routes"),
-                Entry(id="webserver", name="webserver", config={"host": "127.0.0.1", "port": port}),
-                Entry(
-                    id="workshop",
-                    name="kindling.workshop:Workshop",
-                    config={
-                        "role": "Work/workshop",
-                        "directory": "data/workspaces",
-                        "repositories": repo_map,
-                        "passes": passes,
-                        "containers": 1,
-                        **(workshop_overrides or {}),
-                    },
-                ),
-                Entry(id="knowledge-tools", name="knowledge-tools", config={"roles": ["Work/specifier", "Work/worker", "Work/reviewer"]}),
-                Entry(
-                    id="bridge",
-                    name="bridge",
-                    config={
-                        "as": "bridge",
-                        "facts": {
-                            "Work": {
-                                "Assign": [{"entity": "Task", "id": "taskId", "set": {"pass_id": "passId", "attempt": "attempt", "assigned_by": "assignedBy"}}],
-                                "Specified": [{"entity": "Task", "id": "taskId", "set": {"spec": "spec"}}],
-                                "Patch": [{"entity": "Task", "id": "taskId", "set": {"patch": "patch"}}],
-                                "Checkpointed": [
-                                    {"entity": "Task", "id": "taskId", "set": {"commit": "commit", "fix": "checkpoint", "outcome": "outcome"}},
-                                    {"entity": "PassNote", "id": "passId", "set": {"attempt": "attempt", "commit": "commit", "remaining": "checkpoint"}},
-                                    {"link": "note_of", "from": {"PassNote": "passId"}, "to": {"Task": "taskId"}},
-                                ],
-                                "Sealed": [{"entity": "Task", "id": "taskId", "set": {"commit": "commit", "check": "check"}}],
-                                "Returned": [{"entity": "Task", "id": "taskId", "set": {"fix": "fix", "outcome": "outcome"}}],
-                                "Dropped": [{"entity": "Task", "id": "taskId", "set": {"reason": "dropReason", "outcome": "outcome"}}],
-                                "Merged": [{"entity": "Task", "id": "taskId", "set": {"merge": "merge", "outcome": "outcome"}}],
-                                "MergeFailed": [{"entity": "Task", "id": "taskId", "set": {"reason": "reason", "outcome": "outcome"}}],
-                            }
-                        },
-                    },
-                ),
-                Entry(id="shell-readonly", name="kindling.shell:ShellMcp", config={"roles": ["Work/specifier"], "module": "kindling.shell", "prefix": "shell", "read_only": True, "run_limit": 30}),
-                Entry(id="shell", name="kindling.shell:ShellMcp", config={"roles": ["Work/worker"], "module": "kindling.shell", "prefix": "shell", "run_limit": 30}),
-                specifier,
-                worker_entry,
-                reviewer,
-                *extra_entries,
-            ]
-
-            task_timed_out = False
-            kernel = Kernel(plugins(entries), root=task_root)
-            last_activity = time.monotonic()
-
-            def _on_agent_event(ev: AgentEvent) -> None:
-                nonlocal last_activity
-                last_activity = time.monotonic()
-                if not stream:
-                    return
-                payload = ev.event
-                etype = payload.get("type")
-                role_name = ev.turn["role"] if isinstance(ev.turn, dict) else getattr(ev.turn, "role", "?")
-                if etype == "STEP_STARTED":
-                    print(f"  [stream {task.id}/{role_name}] >>> {payload.get('stepName')}", flush=True)
-                elif etype == "STEP_FINISHED":
-                    print(f"  [stream {task.id}/{role_name}] <<< {payload.get('stepName')}", flush=True)
-                elif etype == "TOOL_CALL_START":
-                    print(f"  [stream {task.id}/{role_name}] tool {payload.get('toolCallName')}", flush=True)
-                elif etype == "CUSTOM" and payload.get("name") == "usage":
-                    u = payload.get("value") or {}
-                    print(
-                        f"  [stream {task.id}/{role_name}] usage({u.get('step')}): "
-                        f"reqs={u.get('requests')} tools={u.get('tool_calls')} "
-                        f"tok={u.get('input_tokens')}/{u.get('output_tokens')}",
-                        flush=True,
+                with KnowledgeService.create(kb_dir, ontology) as service:
+                    asyncio.get_running_loop()  # ensure loop active
+                    await service.administration.load(work_proto_json)
+                    for scope in ("Project:read", "Project:write", "Component:read", "Task:read", "Task:write", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "PassNote:write", "Convention:read", "Convention:write", "knowledge.marks:read", "knowledge.marks:write"):
+                        await service.administration.grant("bridge", scope)
+                    for scope in ("Project:read", "Component:read", "Task:read", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "PassNote:write", "Convention:read"):
+                        await service.administration.grant("Work/specifier", scope)
+                        await service.administration.grant("Work/worker", scope)
+                    for scope in ("Project:read", "Component:read", "Task:read", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "Convention:read", "Convention:write"):
+                        await service.administration.grant("Work/reviewer", scope)
+                    await service.knowledge.put("Project", {"project_id": task.id, "name": task.id, "branch": "eval"})
+                    await service.knowledge.put(
+                        "Task",
+                        {"task_id": task.id, "title": task.title, "brief": task.brief},
                     )
+                    await service.knowledge.link(Ref(type="Task", id=task.id), "of_project", Ref(type="Project", id=task.id))
 
-            kernel.events.on(AgentEvent, _on_agent_event)
-            await kernel.start(strict=True)
-            try:
-                runtime = kernel.get(Runtime)
-                log = kernel.get(Log)
-                lead = runtime.acting("Work/lead")
+                port = _reserve_port(reserved_ports)
+                entries = [
+                    Entry(id="log", name="sqlite-log", config={"file": "data/work.log"}),
+                    Entry(id="state", name="sqlite-state", config={"file": "data/work.state"}),
+                    Entry(id="knowledge", name="knowledge-server", config={"directory": "data/kb"}),
+                    Entry(id="runtime", name="runtime", config={"protocols": [str(work_proto)]}),
+                    Entry(id="trajectory", name="trajectory", config={"file": "data/work.trajectories"}),
+                    Entry(id="rest", name="rest", config={"title": "Kindling Eval"}),
+                    Entry(id="turns", name="runtime-routes"),
+                    Entry(id="webserver", name="webserver", config={"host": "127.0.0.1", "port": port}),
+                    Entry(
+                        id="workshop",
+                        name="kindling.workshop:Workshop",
+                        config={
+                            "role": "Work/workshop",
+                            "directory": "data/workspaces",
+                            "repositories": repo_map,
+                            "passes": passes,
+                            "containers": 1,
+                            **(workshop_overrides or {}),
+                        },
+                    ),
+                    Entry(id="knowledge-tools", name="knowledge-tools", config={"roles": ["Work/specifier", "Work/worker", "Work/reviewer"]}),
+                    Entry(
+                        id="bridge",
+                        name="bridge",
+                        config={
+                            "as": "bridge",
+                            "facts": {
+                                "Work": {
+                                    "Assign": [{"entity": "Task", "id": "taskId", "set": {"pass_id": "passId", "attempt": "attempt", "assigned_by": "assignedBy"}}],
+                                    "Specified": [{"entity": "Task", "id": "taskId", "set": {"spec": "spec"}}],
+                                    "Patch": [{"entity": "Task", "id": "taskId", "set": {"patch": "patch"}}],
+                                    "Checkpointed": [
+                                        {"entity": "Task", "id": "taskId", "set": {"commit": "commit", "fix": "checkpoint", "outcome": "outcome"}},
+                                        {"entity": "PassNote", "id": "passId", "set": {"attempt": "attempt", "commit": "commit", "remaining": "checkpoint"}},
+                                        {"link": "note_of", "from": {"PassNote": "passId"}, "to": {"Task": "taskId"}},
+                                    ],
+                                    "Sealed": [{"entity": "Task", "id": "taskId", "set": {"commit": "commit", "check": "check"}}],
+                                    "Returned": [{"entity": "Task", "id": "taskId", "set": {"fix": "fix", "outcome": "outcome"}}],
+                                    "Dropped": [{"entity": "Task", "id": "taskId", "set": {"reason": "dropReason", "outcome": "outcome"}}],
+                                    "Merged": [{"entity": "Task", "id": "taskId", "set": {"merge": "merge", "outcome": "outcome"}}],
+                                    "MergeFailed": [{"entity": "Task", "id": "taskId", "set": {"reason": "reason", "outcome": "outcome"}}],
+                                }
+                            },
+                        },
+                    ),
+                    Entry(id="shell-readonly", name="kindling.shell:ShellMcp", config={"roles": ["Work/specifier"], "module": "kindling.shell", "prefix": "shell", "read_only": True, "run_limit": 30}),
+                    Entry(id="shell", name="kindling.shell:ShellMcp", config={"roles": ["Work/worker"], "module": "kindling.shell", "prefix": "shell", "run_limit": 30}),
+                    specifier,
+                    worker_entry,
+                    reviewer,
+                    *extra_entries,
+                ]
 
-                opening = lead.opening()
-                assert opening is not None
-                pid = make_pass_id(task.id, 1)
-                tx = Engine.fill(
-                    opening["templates"][0],
-                    {
-                        "passId": pid,
-                        "taskId": task.id,
-                        "projectId": task.id,
-                        "title": task.title,
-                        "brief": task.brief,
-                        "assignedBy": "eval",
-                        "attempt": 1,
-                        "priorCommit": "",
-                        "priorFix": "",
-                    },
-                )
-                t0 = time.monotonic()
-                last_activity = t0
-                seen_attempt = 1
-                seen_entries = 0
-                print(f"[eval] starting {task.id} ({task.repo}@{task.base_commit[:7]})...", flush=True)
-                submitted = lead.submit(tx, by="eval")
-                if submitted["outcome"]["outcome"] != "accepted":
-                    raise RuntimeError(f"eval Assign refused for {task.id}: {submitted['outcome']}")
+                task_timed_out = False
+                kernel = Kernel(plugins(entries), root=task_root)
+                last_activity = time.monotonic()
 
-                while True:
-                    entries_so_far = log.read(0, 10000)
-                    finished = False
-                    max_attempt = seen_attempt
-                    if len(entries_so_far) > seen_entries:
-                        last_activity = time.monotonic()
-                        seen_entries = len(entries_so_far)
-                    for kept in entries_so_far:
-                        val = kept.value
-                        if val.get("form") == "host.entry/1" and val.get("kind") == "sent":
-                            msg = val["message"]
-                            seen_pid = (msg.get("keys") or {}).get("passId", "")
-                            if seen_pid.startswith(f"{task.id}.p"):
-                                mname = msg.get("message")
-                                out = msg.get("out") or {}
-                                if mname == "Assign":
-                                    att = out.get("attempt")
-                                    if isinstance(att, int) and att > max_attempt:
-                                        max_attempt = att
-                                if mname in ("Merged", "Dropped", "MergeFailed", "Unavailable") or (mname in ("Returned", "Checkpointed") and out.get("outcome") in ("exhausted", "not_done")):
+                def _on_agent_event(ev: AgentEvent) -> None:
+                    nonlocal last_activity
+                    last_activity = time.monotonic()
+                    if not stream:
+                        return
+                    payload = ev.event
+                    etype = payload.get("type")
+                    role_name = ev.turn["role"] if isinstance(ev.turn, dict) else getattr(ev.turn, "role", "?")
+                    if etype == "STEP_STARTED":
+                        print(f"  [stream {task.id}/{role_name}] >>> {payload.get('stepName')}", flush=True)
+                    elif etype == "STEP_FINISHED":
+                        print(f"  [stream {task.id}/{role_name}] <<< {payload.get('stepName')}", flush=True)
+                    elif etype == "TOOL_CALL_START":
+                        print(f"  [stream {task.id}/{role_name}] tool {payload.get('toolCallName')}", flush=True)
+                    elif etype == "CUSTOM" and payload.get("name") == "usage":
+                        u = payload.get("value") or {}
+                        print(
+                            f"  [stream {task.id}/{role_name}] usage({u.get('step')}): "
+                            f"reqs={u.get('requests')} tools={u.get('tool_calls')} "
+                            f"tok={u.get('input_tokens')}/{u.get('output_tokens')}",
+                            flush=True,
+                        )
+
+                kernel.events.on(AgentEvent, _on_agent_event)
+                await kernel.start(strict=True)
+                try:
+                    runtime = kernel.get(Runtime)
+                    log = kernel.get(Log)
+                    lead = runtime.acting("Work/lead")
+
+                    opening = lead.opening()
+                    assert opening is not None
+                    pid = make_pass_id(task.id, 1)
+                    tx = Engine.fill(
+                        opening["templates"][0],
+                        {
+                            "passId": pid,
+                            "taskId": task.id,
+                            "projectId": task.id,
+                            "title": task.title,
+                            "brief": task.brief,
+                            "assignedBy": "eval",
+                            "attempt": 1,
+                            "priorCommit": "",
+                            "priorFix": "",
+                        },
+                    )
+                    t0 = time.monotonic()
+                    last_activity = t0
+                    seen_attempt = 1
+                    seen_entries = 0
+                    print(f"[eval] starting {task.id} ({task.repo}@{task.base_commit[:7]})...", flush=True)
+                    submitted = lead.submit(tx, by="eval")
+                    if submitted["outcome"]["outcome"] != "accepted":
+                        raise RuntimeError(f"eval Assign refused for {task.id}: {submitted['outcome']}")
+
+                    while True:
+                        entries_so_far = log.read(0, 10000)
+                        finished = False
+                        max_attempt = seen_attempt
+                        if len(entries_so_far) > seen_entries:
+                            last_activity = time.monotonic()
+                            seen_entries = len(entries_so_far)
+                        for kept in entries_so_far:
+                            val = kept.value
+                            if val.get("form") == "host.entry/1" and val.get("kind") == "sent":
+                                msg = val["message"]
+                                seen_pid = (msg.get("keys") or {}).get("passId", "")
+                                if seen_pid.startswith(f"{task.id}.p"):
+                                    mname = msg.get("message")
+                                    out = msg.get("out") or {}
+                                    if mname == "Assign":
+                                        att = out.get("attempt")
+                                        if isinstance(att, int) and att > max_attempt:
+                                            max_attempt = att
+                                    if mname in ("Merged", "Dropped", "MergeFailed", "Unavailable") or (mname in ("Returned", "Checkpointed") and out.get("outcome") in ("exhausted", "not_done")):
+                                        finished = True
+                                        break
+                            elif val.get("form") == "host.turn/1" and val.get("kind") == "parked":
+                                seen_pid = (val.get("keys") or {}).get("passId", "")
+                                if seen_pid.startswith(f"{task.id}.p"):
                                     finished = True
                                     break
-                        elif val.get("form") == "host.turn/1" and val.get("kind") == "parked":
-                            seen_pid = (val.get("keys") or {}).get("passId", "")
-                            if seen_pid.startswith(f"{task.id}.p"):
-                                finished = True
-                                break
-                    if max_attempt > seen_attempt:
-                        seen_attempt = max_attempt
-                        last_activity = time.monotonic()
-                        print(f"[eval] {task.id} advanced to pass {seen_attempt}", flush=True)
-                    if finished:
-                        print(f"[eval] finished {task.id} in {time.monotonic() - t0:.1f}s ({seen_attempt} pass(es))", flush=True)
-                        break
-                    if (time.monotonic() - last_activity) >= timeout_per_task:
-                        task_timed_out = True
-                        print(f"[eval] STALLED {task.id} on pass {seen_attempt} after {timeout_per_task:g}s without activity (preserving partial traces)", flush=True)
-                        break
-                    await asyncio.sleep(0.05)
-            finally:
-                await kernel.stop()
+                        if max_attempt > seen_attempt:
+                            seen_attempt = max_attempt
+                            last_activity = time.monotonic()
+                            print(f"[eval] {task.id} advanced to pass {seen_attempt}", flush=True)
+                        if finished:
+                            print(f"[eval] finished {task.id} in {time.monotonic() - t0:.1f}s ({seen_attempt} pass(es))", flush=True)
+                            break
+                        if (time.monotonic() - last_activity) >= timeout_per_task:
+                            task_timed_out = True
+                            print(f"[eval] STALLED {task.id} on pass {seen_attempt} after {timeout_per_task:g}s without activity (preserving partial traces)", flush=True)
+                            break
+                        await asyncio.sleep(0.05)
+                finally:
+                    await kernel.stop()
+                    reserved_ports.discard(port)
 
-            # Analyze, export raw trace, and grade this task immediately.
-            with SqliteLog.open(data_dir / "work.log") as log_store, SqliteTrajectories.open(data_dir / "work.trajectories") as traj_store:
-                task_report = analyze_stores(log_store, traj_store)
-                write_task_traces(traces_dir, log_store, traj_store)
-                all_enactments.extend(task_report.enactments)
-                rep = next((r for r in task_report.enactments if r.task_id == task.id), None)
+                # Analyze, export raw trace, and grade this task immediately.
+                with SqliteLog.open(data_dir / "work.log") as log_store, SqliteTrajectories.open(data_dir / "work.trajectories") as traj_store:
+                    task_report = analyze_stores(log_store, traj_store)
+                    write_task_traces(traces_dir, log_store, traj_store)
+                    rep = next((r for r in task_report.enactments if r.task_id == task.id), None)
 
-            head_sha = _git(clone_dir, "rev-parse", "HEAD").stdout.strip()
-            grade = grade_workspace(
-                clone_dir,
-                source_repo=source_repo,
-                fix_commit=task.fix_commit,
-                test_files=task.test_files,
-                test_cmd=task.test_cmd,
-            )
-            outcome_label = "timeout" if task_timed_out else (rep.outcome if rep else "missing")
-            status_tag = "PASS" if grade.passed else "FAIL"
-            tok_in = rep.usage["input_tokens"] if rep else 0
-            tok_out = rep.usage["output_tokens"] if rep else 0
-            print(f"[eval] [{status_tag}] {task.id} outcome={outcome_label} tok={tok_in}/{tok_out} grade={grade.duration_s:.1f}s", flush=True)
-            task_results.append(
-                TaskEvalResult(
+                head_sha = _git(clone_dir, "rev-parse", "HEAD").stdout.strip()
+                grade = await asyncio.to_thread(
+                    grade_workspace,
+                    clone_dir,
+                    source_repo=source_repo,
+                    fix_commit=task.fix_commit,
+                    test_files=task.test_files,
+                    test_cmd=task.test_cmd,
+                )
+                outcome_label = "timeout" if task_timed_out else (rep.outcome if rep else "missing")
+                status_tag = "PASS" if grade.passed else "FAIL"
+                tok_in = rep.usage["input_tokens"] if rep else 0
+                tok_out = rep.usage["output_tokens"] if rep else 0
+                print(f"[eval] [{status_tag}] {task.id} outcome={outcome_label} tok={tok_in}/{tok_out} grade={grade.duration_s:.1f}s", flush=True)
+                return list(task_report.enactments), TaskEvalResult(
                     task_id=task.id,
                     split=task.split,
                     passed=grade.passed,
@@ -649,7 +667,11 @@ async def run_eval_with_actor(
                     commit=head_sha,
                     stderr_tail=(grade.stderr or grade.stdout)[-600:],
                 )
-            )
+
+        completed = await asyncio.gather(*(_run_one(task) for task in tasks))
+        for task_enactments, task_result in completed:
+            all_enactments.extend(task_enactments)
+            task_results.append(task_result)
 
         report = summarize_enactments(all_enactments)
         passed_count = sum(1 for r in task_results if r.passed)
@@ -669,6 +691,7 @@ async def run_eval_with_actor(
         manifest_doc = {
             "split": split,
             "mode": "work",
+            "jobs": max_jobs,
             "task_ids": [t.id for t in tasks],
             "passes": passes,
             "created_at": time.time(),
@@ -713,6 +736,7 @@ async def run_eval_with_slice(
     max_repairs: int = 2,
     force_root_decompose: bool = False,
     specify_root: bool = True,
+    jobs: int = 1,
     timeout_per_slice: float = 600.0,
     stream: bool = False,
     harness_patch_text: str | None = None,
@@ -734,252 +758,257 @@ async def run_eval_with_slice(
     all_enactments: list[EnactmentReport] = []
     task_results: list[TaskEvalResult] = []
 
+    max_jobs = max(1, jobs)
+    sem = asyncio.Semaphore(max_jobs)
+    reserved_ports: set[int] = set()
+
     with tempfile.TemporaryDirectory(prefix="kindling-slice-eval-") as tmp:
         run_root = Path(tmp)
         repos_dir = run_root / "repos"
         repos_dir.mkdir()
 
-        for task in tasks:
-            source_repo = resolve_repo(task, root)
-            clone_dir = repos_dir / task.id
-            _checkout_archive(source_repo, task.base_commit, clone_dir)
-            base_sha = _git(clone_dir, "rev-parse", "HEAD").stdout.strip()
-            repo_entry: dict[str, Any] = {"path": str(clone_dir), "branch": "eval"}
-            if task.image:
-                repo_entry["image"] = task.image
-            if task.repo_check:
-                repo_entry["check"] = task.repo_check
-            elif (clone_dir / "pyproject.toml").is_file() and (clone_dir / "tests").is_dir():
-                if (clone_dir / "tests" / "wire").is_dir() and (clone_dir / "tests" / "bspl").is_dir():
-                    repo_entry["check"] = "python -m pytest -q -m 'not slow' --ignore=tests/wire"
-                else:
-                    repo_entry["check"] = "python -m pytest -q -m 'not slow'"
-            elif (clone_dir / "Cargo.toml").is_file():
-                repo_entry["check"] = "cargo test --offline"
-            if task.scoped_check:
-                repo_entry["scoped_check"] = task.scoped_check
-            elif (clone_dir / "pyproject.toml").is_file() and (clone_dir / "tests").is_dir():
-                repo_entry["scoped_check"] = "python -m pytest -q {test_files}"
-            if task.fast_check:
-                repo_entry["fast_check"] = task.fast_check
-            repo_map = {task.id: repo_entry}
+        async def _run_one(task: BenchmarkTask) -> tuple[list[EnactmentReport], TaskEvalResult]:
+            async with sem:
+                source_repo = resolve_repo(task, root)
+                clone_dir = repos_dir / task.id
+                await asyncio.to_thread(_checkout_archive, source_repo, task.base_commit, clone_dir)
+                base_sha = _git(clone_dir, "rev-parse", "HEAD").stdout.strip()
+                repo_entry: dict[str, Any] = {"path": str(clone_dir), "branch": "eval"}
+                if task.image:
+                    repo_entry["image"] = task.image
+                if task.repo_check:
+                    repo_entry["check"] = task.repo_check
+                elif (clone_dir / "pyproject.toml").is_file() and (clone_dir / "tests").is_dir():
+                    if (clone_dir / "tests" / "wire").is_dir() and (clone_dir / "tests" / "bspl").is_dir():
+                        repo_entry["check"] = "python -m pytest -q -m 'not slow' --ignore=tests/wire"
+                    else:
+                        repo_entry["check"] = "python -m pytest -q -m 'not slow'"
+                elif (clone_dir / "Cargo.toml").is_file():
+                    repo_entry["check"] = "cargo test --offline"
+                if task.scoped_check:
+                    repo_entry["scoped_check"] = task.scoped_check
+                elif (clone_dir / "pyproject.toml").is_file() and (clone_dir / "tests").is_dir():
+                    repo_entry["scoped_check"] = "python -m pytest -q {test_files}"
+                if task.fast_check:
+                    repo_entry["fast_check"] = task.fast_check
+                repo_map = {task.id: repo_entry}
 
-            task_root = run_root / "tasks" / task.id
-            data_dir = task_root / "data"
-            data_dir.mkdir(parents=True)
-            kb_dir = data_dir / "kb"
+                task_root = run_root / "tasks" / task.id
+                data_dir = task_root / "data"
+                data_dir.mkdir(parents=True)
+                kb_dir = data_dir / "kb"
 
-            with KnowledgeService.create(kb_dir, ontology) as service:
-                await service.administration.load(work_proto_json)
-                await service.administration.load(slice_proto_json)
-                for scope in ("Project:read", "Component:read", "Task:read", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "Convention:read"):
-                    await service.administration.grant("Slice/specifier", scope)
-                for scope in ("Project:read", "Component:read", "Task:read", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "PassNote:write", "Convention:read"):
-                    await service.administration.grant("Slice/worker", scope)
-                for scope in ("Project:read", "Component:read", "Task:read", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "Convention:read"):
-                    await service.administration.grant("Slice/reducer", scope)
-                await service.knowledge.put("Project", {"project_id": task.id, "name": task.id, "branch": "eval"})
-                await service.knowledge.put("Task", {"task_id": task.id, "title": task.title, "brief": task.brief})
-                await service.knowledge.link(Ref(type="Task", id=task.id), "of_project", Ref(type="Project", id=task.id))
+                with KnowledgeService.create(kb_dir, ontology) as service:
+                    await service.administration.load(work_proto_json)
+                    await service.administration.load(slice_proto_json)
+                    for scope in ("Project:read", "Component:read", "Task:read", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "Convention:read"):
+                        await service.administration.grant("Slice/specifier", scope)
+                    for scope in ("Project:read", "Component:read", "Task:read", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "PassNote:write", "Convention:read"):
+                        await service.administration.grant("Slice/worker", scope)
+                    for scope in ("Project:read", "Component:read", "Task:read", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "Convention:read"):
+                        await service.administration.grant("Slice/reducer", scope)
+                    await service.knowledge.put("Project", {"project_id": task.id, "name": task.id, "branch": "eval"})
+                    await service.knowledge.put("Task", {"task_id": task.id, "title": task.title, "brief": task.brief})
+                    await service.knowledge.link(Ref(type="Task", id=task.id), "of_project", Ref(type="Project", id=task.id))
 
-            port = _free_port()
-            entries = [
-                Entry(id="log", name="sqlite-log", config={"file": "data/work.log"}),
-                Entry(id="state", name="sqlite-state", config={"file": "data/work.state"}),
-                Entry(id="knowledge", name="knowledge-server", config={"directory": "data/kb"}),
-                Entry(id="runtime", name="runtime", config={"protocols": [str(work_proto), str(slice_proto)]}),
-                Entry(id="trajectory", name="trajectory", config={"file": "data/work.trajectories"}),
-                Entry(id="rest", name="rest", config={"title": "Kindling Slice Eval"}),
-                Entry(id="turns", name="runtime-routes"),
-                Entry(id="webserver", name="webserver", config={"host": "127.0.0.1", "port": port}),
-                Entry(
-                    id="workshop",
-                    name="kindling.workshop:Workshop",
-                    config={
-                        "role": "Work/workshop",
-                        "directory": "data/workspaces",
-                        "repositories": repo_map,
-                        "passes": 1,
-                        "containers": 2,
-                        **(workshop_overrides or {}),
-                    },
-                ),
-                Entry(
-                    id="slice-coordinator",
-                    name="kindling.slice:SliceCoordinator",
-                    config={
-                        "role": "Slice/coordinator",
-                        "max_depth": max_depth,
-                        "max_children": max_children,
-                        "max_slices": max_slices,
-                        "max_repairs": max_repairs,
-                        "force_root_decompose": force_root_decompose,
-                        "specify_root": specify_root and slice_specifier_entry is not None,
-                        "merge_root_to_target": True,
-                    },
-                ),
-                Entry(id="knowledge-tools", name="knowledge-tools", config={"roles": ["Slice/specifier", "Slice/worker", "Slice/reducer"]}),
-                Entry(id="shell-readonly", name="kindling.shell:ShellMcp", config={"roles": ["Slice/specifier"], "module": "kindling.shell", "prefix": "shell", "read_only": True, "run_limit": 30}),
-                Entry(id="shell", name="kindling.shell:ShellMcp", config={"roles": ["Slice/worker"], "module": "kindling.shell", "prefix": "shell", "run_limit": 30}),
-                Entry(id="review", name="kindling.review:ReviewMcp", config={"roles": ["Slice/reducer"], "module": "kindling.review", "prefix": "review"}),
-                slice_specifier_entry or Entry(id="slice-specifier", name="function", config={"role": "Slice/specifier", "call": "kindling.slice:slice_specifier"}),
-                slice_worker_entry,
-                slice_reducer_entry,
-                *extra_entries,
-            ]
+                port = _reserve_port(reserved_ports)
+                entries = [
+                    Entry(id="log", name="sqlite-log", config={"file": "data/work.log"}),
+                    Entry(id="state", name="sqlite-state", config={"file": "data/work.state"}),
+                    Entry(id="knowledge", name="knowledge-server", config={"directory": "data/kb"}),
+                    Entry(id="runtime", name="runtime", config={"protocols": [str(work_proto), str(slice_proto)]}),
+                    Entry(id="trajectory", name="trajectory", config={"file": "data/work.trajectories"}),
+                    Entry(id="rest", name="rest", config={"title": "Kindling Slice Eval"}),
+                    Entry(id="turns", name="runtime-routes"),
+                    Entry(id="webserver", name="webserver", config={"host": "127.0.0.1", "port": port}),
+                    Entry(
+                        id="workshop",
+                        name="kindling.workshop:Workshop",
+                        config={
+                            "role": "Work/workshop",
+                            "directory": "data/workspaces",
+                            "repositories": repo_map,
+                            "passes": 1,
+                            "containers": 2,
+                            **(workshop_overrides or {}),
+                        },
+                    ),
+                    Entry(
+                        id="slice-coordinator",
+                        name="kindling.slice:SliceCoordinator",
+                        config={
+                            "role": "Slice/coordinator",
+                            "max_depth": max_depth,
+                            "max_children": max_children,
+                            "max_slices": max_slices,
+                            "max_repairs": max_repairs,
+                            "force_root_decompose": force_root_decompose,
+                            "specify_root": specify_root and slice_specifier_entry is not None,
+                            "merge_root_to_target": True,
+                        },
+                    ),
+                    Entry(id="knowledge-tools", name="knowledge-tools", config={"roles": ["Slice/specifier", "Slice/worker", "Slice/reducer"]}),
+                    Entry(id="shell-readonly", name="kindling.shell:ShellMcp", config={"roles": ["Slice/specifier"], "module": "kindling.shell", "prefix": "shell", "read_only": True, "run_limit": 30}),
+                    Entry(id="shell", name="kindling.shell:ShellMcp", config={"roles": ["Slice/worker"], "module": "kindling.shell", "prefix": "shell", "run_limit": 30}),
+                    Entry(id="review", name="kindling.review:ReviewMcp", config={"roles": ["Slice/reducer"], "module": "kindling.review", "prefix": "review"}),
+                    slice_specifier_entry or Entry(id="slice-specifier", name="function", config={"role": "Slice/specifier", "call": "kindling.slice:slice_specifier"}),
+                    slice_worker_entry,
+                    slice_reducer_entry,
+                    *extra_entries,
+                ]
 
-            task_timed_out = False
-            root_id = root_slice_id(task.id)
-            kernel = Kernel(plugins(entries), root=task_root)
-            last_activity = time.monotonic()
-
-            def _on_agent_event(ev: AgentEvent) -> None:
-                nonlocal last_activity
+                task_timed_out = False
+                root_id = root_slice_id(task.id)
+                kernel = Kernel(plugins(entries), root=task_root)
                 last_activity = time.monotonic()
-                if not stream:
-                    return
-                payload = ev.event
-                etype = payload.get("type")
-                role_name = ev.turn["role"] if isinstance(ev.turn, dict) else getattr(ev.turn, "role", "?")
-                keys_d = ev.turn.get("keys") if isinstance(ev.turn, dict) else getattr(ev.turn, "keys", {})
-                sid_tag = (keys_d or {}).get("sliceId", task.id)
-                if etype == "STEP_STARTED":
-                    print(f"  [stream {sid_tag}/{role_name}] >>> {payload.get('stepName')}", flush=True)
-                elif etype == "STEP_FINISHED":
-                    print(f"  [stream {sid_tag}/{role_name}] <<< {payload.get('stepName')}", flush=True)
-                elif etype == "TOOL_CALL_START":
-                    print(f"  [stream {sid_tag}/{role_name}] tool {payload.get('toolCallName')}", flush=True)
-                elif etype == "CUSTOM" and payload.get("name") == "usage":
-                    u = payload.get("value") or {}
+
+                def _on_agent_event(ev: AgentEvent) -> None:
+                    nonlocal last_activity
+                    last_activity = time.monotonic()
+                    if not stream:
+                        return
+                    payload = ev.event
+                    etype = payload.get("type")
+                    role_name = ev.turn["role"] if isinstance(ev.turn, dict) else getattr(ev.turn, "role", "?")
+                    keys_d = ev.turn.get("keys") if isinstance(ev.turn, dict) else getattr(ev.turn, "keys", {})
+                    sid_tag = (keys_d or {}).get("sliceId", task.id)
+                    if etype == "STEP_STARTED":
+                        print(f"  [stream {sid_tag}/{role_name}] >>> {payload.get('stepName')}", flush=True)
+                    elif etype == "STEP_FINISHED":
+                        print(f"  [stream {sid_tag}/{role_name}] <<< {payload.get('stepName')}", flush=True)
+                    elif etype == "TOOL_CALL_START":
+                        print(f"  [stream {sid_tag}/{role_name}] tool {payload.get('toolCallName')}", flush=True)
+                    elif etype == "CUSTOM" and payload.get("name") == "usage":
+                        u = payload.get("value") or {}
+                        print(
+                            f"  [stream {sid_tag}/{role_name}] usage({u.get('step')}): "
+                            f"reqs={u.get('requests')} tools={u.get('tool_calls')} "
+                            f"tok={u.get('input_tokens')}/{u.get('output_tokens')}",
+                            flush=True,
+                        )
+
+                kernel.events.on(AgentEvent, _on_agent_event)
+                await kernel.start(strict=True)
+                try:
+                    runtime = kernel.get(Runtime)
+                    log = kernel.get(Log)
+                    lead = runtime.acting("Slice/lead")
+                    opening = lead.opening()
+                    assert opening is not None
+                    [tpl] = [t for t in opening["templates"] if t["message"] == "AssignSlice"]
+                    use_specifier = specify_root and slice_specifier_entry is not None
+                    opening_slice_id = spec_slice_id(root_id) if use_specifier else root_id
+                    opening_round = -1 if use_specifier else 0
+                    tx = Engine.fill(
+                        tpl,
+                        {
+                            "sliceId": opening_slice_id,
+                            "taskId": task.id,
+                            "projectId": task.id,
+                            "parentId": "",
+                            "depth": 0,
+                            "round": opening_round,
+                            "baseCommit": base_sha,
+                            "goal": f"{task.title}\n\n{task.brief}",
+                            "targetFiles": [],
+                            "contract": "",
+                            "priorContext": "",
+                            "parentSpec": "",
+                        },
+                    )
+                    t0 = time.monotonic()
+                    last_activity = t0
+                    seen_events = 0
+                    slice_count = 1
                     print(
-                        f"  [stream {sid_tag}/{role_name}] usage({u.get('step')}): "
-                        f"reqs={u.get('requests')} tools={u.get('tool_calls')} "
-                        f"tok={u.get('input_tokens')}/{u.get('output_tokens')}",
+                        f"[eval:slice] starting {task.id} (depth={max_depth}, specify={use_specifier}, "
+                        f"force_root={force_root_decompose}, {task.repo}@{task.base_commit[:7]})...",
                         flush=True,
                     )
+                    submitted = lead.submit(tx, by="eval")
+                    if submitted["outcome"]["outcome"] != "accepted":
+                        raise RuntimeError(f"eval AssignSlice refused for {task.id}: {submitted['outcome']}")
 
-            kernel.events.on(AgentEvent, _on_agent_event)
-            await kernel.start(strict=True)
-            try:
-                runtime = kernel.get(Runtime)
-                log = kernel.get(Log)
-                lead = runtime.acting("Slice/lead")
-                opening = lead.opening()
-                assert opening is not None
-                [tpl] = [t for t in opening["templates"] if t["message"] == "AssignSlice"]
-                use_specifier = specify_root and slice_specifier_entry is not None
-                opening_slice_id = spec_slice_id(root_id) if use_specifier else root_id
-                opening_round = -1 if use_specifier else 0
-                tx = Engine.fill(
-                    tpl,
-                    {
-                        "sliceId": opening_slice_id,
-                        "taskId": task.id,
-                        "projectId": task.id,
-                        "parentId": "",
-                        "depth": 0,
-                        "round": opening_round,
-                        "baseCommit": base_sha,
-                        "goal": f"{task.title}\n\n{task.brief}",
-                        "targetFiles": [],
-                        "contract": "",
-                        "priorContext": "",
-                        "parentSpec": "",
-                    },
-                )
-                t0 = time.monotonic()
-                last_activity = t0
-                seen_events = 0
-                slice_count = 1
-                print(
-                    f"[eval:slice] starting {task.id} (depth={max_depth}, specify={use_specifier}, "
-                    f"force_root={force_root_decompose}, {task.repo}@{task.base_commit[:7]})...",
-                    flush=True,
-                )
-                submitted = lead.submit(tx, by="eval")
-                if submitted["outcome"]["outcome"] != "accepted":
-                    raise RuntimeError(f"eval AssignSlice refused for {task.id}: {submitted['outcome']}")
-
-                while True:
-                    entries_so_far = log.read(0, 20000)
-                    finished = False
-                    if len(entries_so_far) > seen_events:
-                        last_activity = time.monotonic()
-                        for kept in entries_so_far[seen_events:]:
-                            val = kept.value
-                            if val.get("form") == "host.entry/1" and val.get("kind") == "sent":
-                                msg = val["message"]
-                                sid = (msg.get("keys") or {}).get("sliceId", "")
-                                mname = msg.get("message", "")
-                                out = msg.get("out") or {}
-                                if sid.startswith(root_id):
-                                    if mname == "AssignSlice" and sid not in (root_id, opening_slice_id):
-                                        slice_count += 1
-                                    if stream and mname in (
-                                        "AssignSlice",
-                                        "SliceSpecified",
-                                        "Decomposed",
-                                        "DecomposeFailed",
-                                        "SliceDone",
-                                        "ReadyToReduce",
-                                        "SliceSealed",
-                                        "SliceRepaired",
-                                        "SliceFailed",
-                                    ):
-                                        print(f"  [slice] {sid} -> {mname} ({out.get('outcome') or out.get('check') or out.get('combinedCheck') or ''})", flush=True)
-                                    is_root_key = base_slice_id(sid) == root_id
-                                    is_spec_unavail = sid == spec_slice_id(root_id) and mname == "Unavailable"
-                                    if is_spec_unavail or (
-                                        is_root_key
-                                        and (
-                                            mname in ("SliceDone", "SliceSealed", "SliceFailed", "DecomposeFailed", "Unavailable")
-                                            or (mname == "SliceRepaired" and out.get("outcome") == "failed")
-                                        )
-                                    ):
+                    while True:
+                        entries_so_far = log.read(0, 20000)
+                        finished = False
+                        if len(entries_so_far) > seen_events:
+                            last_activity = time.monotonic()
+                            for kept in entries_so_far[seen_events:]:
+                                val = kept.value
+                                if val.get("form") == "host.entry/1" and val.get("kind") == "sent":
+                                    msg = val["message"]
+                                    sid = (msg.get("keys") or {}).get("sliceId", "")
+                                    mname = msg.get("message", "")
+                                    out = msg.get("out") or {}
+                                    if sid.startswith(root_id):
+                                        if mname == "AssignSlice" and sid not in (root_id, opening_slice_id):
+                                            slice_count += 1
+                                        if stream and mname in (
+                                            "AssignSlice",
+                                            "SliceSpecified",
+                                            "Decomposed",
+                                            "DecomposeFailed",
+                                            "SliceDone",
+                                            "ReadyToReduce",
+                                            "SliceSealed",
+                                            "SliceRepaired",
+                                            "SliceFailed",
+                                        ):
+                                            print(f"  [slice] {sid} -> {mname} ({out.get('outcome') or out.get('check') or out.get('combinedCheck') or ''})", flush=True)
+                                        is_root_key = base_slice_id(sid) == root_id
+                                        is_spec_unavail = sid == spec_slice_id(root_id) and mname == "Unavailable"
+                                        if is_spec_unavail or (
+                                            is_root_key
+                                            and (
+                                                mname in ("SliceDone", "SliceSealed", "SliceFailed", "DecomposeFailed", "Unavailable")
+                                                or (mname == "SliceRepaired" and out.get("outcome") == "failed")
+                                            )
+                                        ):
+                                            finished = True
+                                            break
+                                elif val.get("form") == "host.turn/1" and val.get("kind") == "parked":
+                                    sid = (val.get("keys") or {}).get("sliceId", "")
+                                    if sid.startswith(root_id):
                                         finished = True
                                         break
-                            elif val.get("form") == "host.turn/1" and val.get("kind") == "parked":
-                                sid = (val.get("keys") or {}).get("sliceId", "")
-                                if sid.startswith(root_id):
-                                    finished = True
-                                    break
-                        seen_events = len(entries_so_far)
-                    if finished:
-                        print(f"[eval:slice] finished {task.id} in {time.monotonic() - t0:.1f}s ({slice_count} slice(s))", flush=True)
-                        break
-                    if (time.monotonic() - last_activity) >= timeout_per_slice:
-                        task_timed_out = True
-                        print(f"[eval:slice] STALLED {task.id} after {timeout_per_slice:g}s without activity", flush=True)
-                        break
-                    await asyncio.sleep(0.05)
-            finally:
-                await kernel.stop()
+                            seen_events = len(entries_so_far)
+                        if finished:
+                            print(f"[eval:slice] finished {task.id} in {time.monotonic() - t0:.1f}s ({slice_count} slice(s))", flush=True)
+                            break
+                        if (time.monotonic() - last_activity) >= timeout_per_slice:
+                            task_timed_out = True
+                            print(f"[eval:slice] STALLED {task.id} after {timeout_per_slice:g}s without activity", flush=True)
+                            break
+                        await asyncio.sleep(0.05)
+                finally:
+                    await kernel.stop()
+                    reserved_ports.discard(port)
 
-            with SqliteLog.open(data_dir / "work.log") as log_store, SqliteTrajectories.open(data_dir / "work.trajectories") as traj_store:
-                task_report = analyze_stores(log_store, traj_store)
-                write_task_traces(traces_dir, log_store, traj_store)
-                all_enactments.extend(task_report.enactments)
-                rep = next((r for r in task_report.enactments if r.task_id == task.id), None)
+                with SqliteLog.open(data_dir / "work.log") as log_store, SqliteTrajectories.open(data_dir / "work.trajectories") as traj_store:
+                    task_report = analyze_stores(log_store, traj_store)
+                    write_task_traces(traces_dir, log_store, traj_store)
+                    rep = next((r for r in task_report.enactments if r.task_id == task.id), None)
 
-            head_sha = _git(clone_dir, "rev-parse", "HEAD").stdout.strip()
-            grade = grade_workspace(
-                clone_dir,
-                source_repo=source_repo,
-                fix_commit=task.fix_commit,
-                test_files=task.test_files,
-                test_cmd=task.test_cmd,
-            )
-            outcome_label = "timeout" if task_timed_out else (rep.outcome if rep else "missing")
-            status_tag = "PASS" if grade.passed else "FAIL"
-            tok_in = rep.usage["input_tokens"] if rep else 0
-            tok_out = rep.usage["output_tokens"] if rep else 0
-            print(f"[eval:slice] [{status_tag}] {task.id} outcome={outcome_label} slices={slice_count} tok={tok_in}/{tok_out} grade={grade.duration_s:.1f}s", flush=True)
-            if not grade.passed:
-                tail_line = (grade.stderr or grade.stdout).strip().splitlines()
-                if tail_line:
-                    print(f"  [grade tail] {tail_line[-1][:200]}", flush=True)
-            task_results.append(
-                TaskEvalResult(
+                head_sha = _git(clone_dir, "rev-parse", "HEAD").stdout.strip()
+                grade = await asyncio.to_thread(
+                    grade_workspace,
+                    clone_dir,
+                    source_repo=source_repo,
+                    fix_commit=task.fix_commit,
+                    test_files=task.test_files,
+                    test_cmd=task.test_cmd,
+                )
+                outcome_label = "timeout" if task_timed_out else (rep.outcome if rep else "missing")
+                status_tag = "PASS" if grade.passed else "FAIL"
+                tok_in = rep.usage["input_tokens"] if rep else 0
+                tok_out = rep.usage["output_tokens"] if rep else 0
+                print(f"[eval:slice] [{status_tag}] {task.id} outcome={outcome_label} slices={slice_count} tok={tok_in}/{tok_out} grade={grade.duration_s:.1f}s", flush=True)
+                if not grade.passed:
+                    tail_line = (grade.stderr or grade.stdout).strip().splitlines()
+                    if tail_line:
+                        print(f"  [grade tail] {tail_line[-1][:200]}", flush=True)
+                return list(task_report.enactments), TaskEvalResult(
                     task_id=task.id,
                     split=task.split,
                     passed=grade.passed,
@@ -993,7 +1022,11 @@ async def run_eval_with_slice(
                     commit=head_sha,
                     stderr_tail=(grade.stderr or grade.stdout)[-600:],
                 )
-            )
+
+        completed = await asyncio.gather(*(_run_one(task) for task in tasks))
+        for task_enactments, task_result in completed:
+            all_enactments.extend(task_enactments)
+            task_results.append(task_result)
 
         report = summarize_enactments(all_enactments)
         passed_count = sum(1 for r in task_results if r.passed)
@@ -1016,6 +1049,7 @@ async def run_eval_with_slice(
         manifest_doc = {
             "split": split,
             "mode": "slice",
+            "jobs": max_jobs,
             "max_depth": max_depth,
             "max_children": max_children,
             "max_slices": max_slices,

@@ -64,8 +64,9 @@ from kindling.workspace import (
 log = logging.getLogger(__name__)
 
 _LOCAL_CHILD_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
-_RESERVED_CHILD_RE = re.compile(r"^(r\d+|fix\d+|spec)$")
+_RESERVED_CHILD_RE = re.compile(r"^(r\d+|fix\d+|spec|__spec)$")
 _REDUCE_SUFFIX_RE = re.compile(r"\.r([1-9]\d*)$")
+_NON_SLUG_RE = re.compile(r"[^A-Za-z0-9_-]+")
 
 
 def root_slice_id(task_id: str) -> str:
@@ -74,12 +75,14 @@ def root_slice_id(task_id: str) -> str:
 
 
 def spec_slice_id(base_id: str) -> str:
-    """Return the scope-specification enactment key ``<base_id>.spec`` (``round = -1``)."""
-    return f"{base_slice_id(base_id)}.spec"
+    """Return the scope-specification enactment key ``<base_id>.__spec`` (``round = -1``)."""
+    return f"{base_slice_id(base_id)}.__spec"
 
 
 def exec_slice_id_from_spec(slice_id: str) -> str:
-    """Strip a trailing ``.spec`` suffix to obtain the execution slice ID."""
+    """Strip a trailing ``.__spec`` (or legacy ``.spec``) suffix to obtain the execution slice ID."""
+    if slice_id.endswith(".__spec"):
+        return slice_id[:-7]
     return slice_id[:-5] if slice_id.endswith(".spec") else slice_id
 
 
@@ -132,15 +135,33 @@ class RepairSpec(BaseModel):
     target_files: list[str] = Field(default_factory=list, alias="targetFiles")
 
 
+_TEST_FILE_SUFFIXES = (
+    "_test.py",
+    "_test.go",
+    "_test.rs",
+    ".test.ts",
+    ".test.tsx",
+    ".test.js",
+    ".test.jsx",
+    ".spec.ts",
+    ".spec.tsx",
+    ".spec.js",
+    ".spec.jsx",
+)
+
+
 def _is_test_path(path: str) -> bool:
+    """Return True only for executable test source files (never JSON/YAML/fixture data or conftest.py)."""
     p = Path(path.strip("/"))
-    parts = set(p.parts)
-    if parts & {"tests", "test", "__tests__"}:
-        return True
     name = p.name
-    return name.startswith("test_") or name.endswith(
-        ("_test.py", "_test.go", "_test.rs", ".test.ts", ".test.tsx", ".test.js", ".spec.ts", ".spec.tsx", ".spec.js")
-    )
+    if name.startswith("test_") and p.suffix == ".py":
+        return True
+    if name.endswith(_TEST_FILE_SUFFIXES):
+        return True
+    # Rust integration tests live under tests/*.rs without a _test suffix.
+    if "tests" in p.parts and p.suffix == ".rs":
+        return True
+    return False
 
 
 def resolve_mechanical_check(
@@ -181,15 +202,20 @@ class DagValidationError(ValueError):
 
 
 def _normalize_child_id(raw_id: str, *, parent_id: str = "", task_id: str = "") -> str:
-    """Normalize a child slice ID into a valid local segment (stripping redundant
-    ``<parent>.`` or ``<task>.`` prefixes and replacing remaining dots with hyphens)."""
+    """Map an arbitrary LLM-chosen child handle into a collision-free local slice segment.
+
+    Strips redundant ``<parent>.`` or ``<task>.`` prefixes, slugifies punctuation/slashes/dots,
+    and namespaces coordinator-reserved segments (``spec``, ``__spec``, ``r1``, ``fix1``)
+    with a ``c-`` prefix so model-chosen labels can never collide with internal enactments.
+    """
     cid = raw_id.strip()
     for prefix in (base_slice_id(parent_id) if parent_id else "", task_id):
         if prefix and cid.startswith(f"{prefix}."):
             cid = cid[len(prefix) + 1 :]
             break
-    if "." in cid:
-        cid = cid.replace(".", "-")
+    cid = _NON_SLUG_RE.sub("-", cid).strip("-_")
+    if not cid or not _LOCAL_CHILD_RE.fullmatch(cid) or _RESERVED_CHILD_RE.fullmatch(cid):
+        cid = f"c-{cid}" if cid else ""
     return cid
 
 
@@ -238,24 +264,30 @@ def parse_and_validate_dag(
 
     raw_specs: list[ChildSliceSpec] = []
     raw_to_norm: dict[str, str] = {}
+    seen_raw: set[str] = set()
     seen: set[str] = set()
     for idx, item in enumerate(items):
         try:
             spec = ChildSliceSpec.model_validate(item)
         except ValidationError as err:
             raise DagValidationError(f"invalid child slice at index {idx}: {err}") from None
-        norm_id = _normalize_child_id(spec.id, parent_id=parent_id, task_id=task_id)
-        if not _LOCAL_CHILD_RE.fullmatch(norm_id) or _RESERVED_CHILD_RE.fullmatch(norm_id):
-            raise DagValidationError(
-                f"invalid child slice id {spec.id!r}: use alphanumerics/hyphens/underscores "
-                "(and avoid reserved names like 'r1', 'fix1', or 'spec')"
-            )
+        raw_key = spec.id.strip()
+        if not raw_key:
+            raise DagValidationError(f"child slice at index {idx} must specify a non-empty id")
+        if raw_key in seen_raw:
+            raise DagValidationError(f"duplicate child slice id {raw_key!r}")
+        seen_raw.add(raw_key)
+        norm_id = _normalize_child_id(raw_key, parent_id=parent_id, task_id=task_id) or f"c{idx + 1}"
         if norm_id in seen:
-            raise DagValidationError(f"duplicate child slice id {norm_id!r}")
+            suffix = 2
+            while f"{norm_id}-{suffix}" in seen:
+                suffix += 1
+            norm_id = f"{norm_id}-{suffix}"
         if not spec.goal.strip():
             raise DagValidationError(f"child slice {norm_id!r} must specify a non-empty goal")
         seen.add(norm_id)
         raw_to_norm[spec.id] = norm_id
+        raw_to_norm[raw_key] = norm_id
         raw_specs.append(spec)
 
     specs: list[ChildSliceSpec] = [
@@ -263,7 +295,10 @@ def parse_and_validate_dag(
             update={
                 "id": raw_to_norm[spec.id],
                 "depends_on": [
-                    raw_to_norm.get(dep, _normalize_child_id(dep, parent_id=parent_id, task_id=task_id))
+                    raw_to_norm.get(
+                        dep,
+                        raw_to_norm.get(dep.strip(), _normalize_child_id(dep, parent_id=parent_id, task_id=task_id)),
+                    )
                     for dep in spec.depends_on
                 ],
             }

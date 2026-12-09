@@ -80,10 +80,18 @@ def test_parse_and_validate_dag_checks_cycles_bounds_and_ids() -> None:
     with pytest.raises(DagValidationError, match="unknown sibling"):
         parse_and_validate_dag(unknown_dep, depth=0, max_depth=2, existing_slices=1, max_slices=8)
 
-    # Reserved child ID rejected.
-    reserved = json.dumps([{"id": "r1", "goal": "Reserved"}])
-    with pytest.raises(DagValidationError, match="invalid child slice id"):
-        parse_and_validate_dag(reserved, depth=0, max_depth=2, existing_slices=1, max_slices=8)
+    # Coordinator-reserved handles ('spec', 'r1', 'fix1') and punctuation are
+    # remapped cleanly rather than crashing Decompose with DagValidationError.
+    reserved = [
+        {"id": "spec", "goal": "Update docs/specification.md", "dependsOn": []},
+        {"id": "r1", "goal": "Core logic", "dependsOn": ["spec"]},
+        {"id": "docs/spec.md", "goal": "Follow-up", "dependsOn": ["r1"]},
+    ]
+    remapped = parse_and_validate_dag(reserved, depth=0, max_depth=2, existing_slices=1, max_slices=8)
+    assert [s.id for s in remapped] == ["c-spec", "c-r1", "docs-spec-md"]
+    assert remapped[1].depends_on == ["c-spec"]
+    assert remapped[2].depends_on == ["c-r1"]
+    assert spec_slice_id("T-1.s0") == "T-1.s0.__spec"
 
     # Dotted task/parent-prefixed IDs are normalized cleanly across both id and dependsOn.
     dotted = [
@@ -720,7 +728,7 @@ async def test_slice_persisted_check_readable_by_review_check(tmp_path: Path) ->
 
 
 async def test_slice_specify_then_decompose_threads_parent_spec_to_children_and_reducer(tmp_path: Path) -> None:
-    """Root starts in specify phase (round=-1, T-SPEC.s0.spec), emits Specified(spec),
+    """Root starts in specify phase (round=-1, T-SPEC.s0.__spec), emits Specified(spec),
     coordinator automatically opens T-SPEC.s0 (round=0, parentSpec=spec) and threads
     parentSpec down to every DAG child and into Slice/reducer."""
     repo = tmp_path / "repo"
@@ -734,7 +742,7 @@ async def test_slice_specify_then_decompose_threads_parent_spec_to_children_and_
     def specifier(turn: Any) -> Any:
         by = {t["message"]: t for t in turn["templates"]}
         sid = by["Specified"]["keys"]["sliceId"]
-        assert sid == "T-SPEC.s0.spec"
+        assert sid == "T-SPEC.s0.__spec"
         # Specifier worktree exists and holds repo files read-only.
         tree = Path(Directory(workspaces).open(slice_workspace_id(sid)).tree)
         assert (tree / "README.md").exists()
@@ -790,8 +798,8 @@ async def test_slice_specify_then_decompose_threads_parent_spec_to_children_and_
     finally:
         await kernel.stop()
 
-    assert bool(_sent_matching(rows, slice_id="T-SPEC.s0.spec", messages={"SliceSpecified"}))
-    assert not (workspaces / "trees" / "slice-T-SPEC.s0.spec").exists()
+    assert bool(_sent_matching(rows, slice_id="T-SPEC.s0.__spec", messages={"SliceSpecified"}))
+    assert not (workspaces / "trees" / "slice-T-SPEC.s0.__spec").exists()
     assert seen_specs == {
         "T-SPEC.s0": "PINNED SPEC: create hello.txt with 'world'",
         "T-SPEC.s0.impl": "PINNED SPEC: create hello.txt with 'world'",
@@ -905,3 +913,50 @@ async def test_seal_slice_mechanically_refused_when_combined_check_failed(tmp_pa
     out = await cap.before_model_request(ctx, req)
     texts = [p.content for m in out.messages if isinstance(m, ModelRequest) for p in m.parts if isinstance(p, UserPromptPart) and isinstance(p.content, str)]
     assert any("AUTHORITATIVE CHECK FAILED" in t for t in texts)
+
+
+def test_scoped_check_skips_non_test_fixtures_under_tests_dir(tmp_path: Path) -> None:
+    """``resolve_mechanical_check`` must never pass JSON/fixture/conftest files under ``tests/`` to pytest."""
+    from kindling.sandbox import python_entry_points_setup
+    from kindling.workshop import Repository
+
+    repo = Repository(
+        path=str(tmp_path),
+        branch="main",
+        check="python -m pytest -q",
+        scoped_check="python -m pytest -q {test_files}",
+        fast_check="python -m compileall -q src",
+    )
+    # Only JSON vectors + conftest changed -> falls back to fast_check, never runs pytest on JSON!
+    assert (
+        resolve_mechanical_check(
+            repo,
+            tier="internal_reduce",
+            changed_files=["tests/wire/vectors/charter_refusals.json", "tests/conftest.py", "src/app.py"],
+        )
+        == "python -m compileall -q src"
+    )
+    # Mix of JSON vectors and real Python test -> only the real .py test file is passed.
+    assert (
+        resolve_mechanical_check(
+            repo,
+            tier="internal_reduce",
+            changed_files=["tests/wire/vectors/charter_refusals.json", "tests/wire/test_decimal_digits.py"],
+        )
+        == "python -m pytest -q tests/wire/test_decimal_digits.py"
+    )
+
+    # python_entry_points_setup activates only when pyproject.toml declares [project.entry-points].
+    (tmp_path / "src").mkdir()
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "demo"\nversion = "0.1.0"\n', encoding="utf-8")
+    env0, setup0 = python_entry_points_setup(tmp_path)
+    assert env0 == {} and setup0 == ()
+
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "demo-pkg"\nversion = "0.2.0"\n[project.entry-points."firebox.plugins"]\nfoo = "demo:Foo"\n',
+        encoding="utf-8",
+    )
+    env1, setup1 = python_entry_points_setup(tmp_path)
+    assert env1["PYTHONPATH"] == "src:/tmp/.kindling-pymeta"
+    assert len(setup1) == 1
+    assert "/tmp/.kindling-pymeta" in setup1[0]
