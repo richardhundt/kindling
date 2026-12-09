@@ -665,9 +665,22 @@ class SliceBench:
         sid: str = sealed_tpl["keys"]["sliceId"]
         parent_id: str = given["parentId"]
         commit: str = given["combinedCommit"]
+        combined_check: str = str(given.get("combinedCheck") or "none")
         summary: str = given["sealSummary"]
         logical = base_slice_id(sid)
         state = self.store.get(logical)
+        # Mechanical invariant: never seal or merge a commit whose authoritative check failed.
+        if combined_check == "failed":
+            log.warning("refusing SealSlice on %s: combinedCheck is 'failed'", sid)
+            if state is not None:
+                state.status = "failed"
+                state.final_summary = f"SealSlice refused: authoritative check failed ({summary})"
+                state.combined_commit = commit
+                self.store.put(state)
+            ws = self.directory.get(slice_workspace_id(logical))
+            if ws is not None:
+                self.end_workspace(ws)
+            return Engine.fill(sealed_tpl, {"commit": commit, "outcome": "failed"})
         if state is not None:
             state.status = "sealed"
             state.final_summary = summary
@@ -1463,17 +1476,23 @@ class SliceDepthCapability(AbstractCapability[Any]):
                 )
         elif "SealSlice" in templates:
             phase = "reduce"
+            combined_check = str(vals.get("combinedCheck") or "none")
+            if combined_check == "failed":
+                notices.append(
+                    "[AUTHORITATIVE CHECK FAILED: `combinedCheck` is 'failed'. `SealSlice` is mechanically "
+                    "rejected on failed checks — choose `RepairSlice` if repair rounds remain, or `FailSlice` if blocked.]"
+                )
             if round_num > self.info.max_repairs:
                 notices.append(
                     f"[FINAL REDUCE ROUND ({round_num} of {self.info.max_repairs} repairs): no repair rounds remain. "
-                    "Choose `SealSlice` if acceptable or `FailSlice` if blocked — `RepairSlice` will fail.]"
+                    "Choose `SealSlice` only if checks passed, otherwise `FailSlice` — `RepairSlice` will fail.]"
                 )
             elif not is_decide:
                 left = max(0, self.info.max_repairs - round_num + 1)
                 notices.append(
                     f"[REDUCE / LOCAL REVIEW (depth {depth}, round {round_num}, {left} repair round(s) available): "
                     "review the child summaries, combined commit diff, `parentSpec`, and check result. Choose `SealSlice` "
-                    "to fuse upward, `RepairSlice` for a surgical fix leaf, or `FailSlice` if infeasible.]"
+                    "to fuse upward (only when checks pass), `RepairSlice` for a surgical fix leaf, or `FailSlice` if infeasible.]"
                 )
 
         # Deterministically push sandbox toolchain & phase-matched skills on work request 0 (push, don't pull!).

@@ -847,3 +847,61 @@ def test_resolve_mechanical_check_and_polyglot_sandbox_summary(tmp_path: Path) -
     assert "image=kindling-python:3.13" in summary
     assert "tools=python3, pytest, pyright, ruff" in summary
     assert "repo_check=python -m pytest -q" in summary
+
+
+@pytest.mark.asyncio
+async def test_seal_slice_mechanically_refused_when_combined_check_failed(tmp_path: Path) -> None:
+    """``SliceBench.seal_reduced`` never seals or merges when ``combinedCheck == 'failed'``,
+    and ``SliceDepthCapability`` warns ``Slice/reducer`` on both work and decide."""
+    from kindling.slice import SliceBench, SliceStore
+    from kindling.workshop import Repository, WorkshopInfo
+
+    repo = tmp_path / "repo"
+    base = _init_repo(repo)
+    directory = Directory(tmp_path / "workspaces")
+    info = WorkshopInfo(
+        directory=directory.root,
+        docker="docker",
+        repositories={"demo": Repository(path=str(repo), branch="main")},
+        root=tmp_path,
+    )
+    bench = SliceBench(directory, SliceStore(directory.root), info, merge_root_to_target=True)
+    ws = bench.make_workspace("T-BAD.s0", "demo", base)
+    (Path(ws.tree) / "broken.txt").write_text("bad\n", encoding="utf-8")
+    commit = bench._commit_tree(ws, "broken commit")
+
+    # Build a real SliceSealed template with combinedCheck='failed'
+    tpl: Any = {
+        "protocol": "p",
+        "message": "SliceSealed",
+        "keys": {"sliceId": "T-BAD.s0.r1"},
+        "in": {
+            "taskId": "T-BAD",
+            "parentId": "",
+            "depth": 0,
+            "combinedCommit": commit,
+            "combinedCheck": "failed",
+            "sealSummary": "tried to seal anyway",
+        },
+        "supply": ["commit", "outcome"],
+    }
+    tx = bench.seal_reduced(tpl)
+    assert tx["out"]["outcome"] == "failed"
+    assert not (repo / "broken.txt").exists()
+
+    # SliceDepthCapability warns on combinedCheck == 'failed'
+    cap = SliceDepthCapability(SliceInfo(max_depth=2, max_children=5, max_slices=20, max_repairs=2, force_root_decompose=True))
+    turn = {
+        "record": {"cells": [{"values": {"depth": 0, "round": 1, "taskId": "T-BAD", "combinedCheck": "failed"}}]},
+        "templates": [{"message": "SealSlice"}, {"message": "RepairSlice"}, {"message": "FailSlice"}],
+    }
+    ctx: Any = SimpleNamespace(usage=RunUsage(requests=0), deps=SimpleNamespace(turn=turn))
+    req = ModelRequestContext(
+        model=SimpleNamespace(),  # type: ignore[arg-type]
+        messages=[ModelRequest(parts=[UserPromptPart(content="Decide now")])],
+        model_settings=None,
+        model_request_parameters=ModelRequestParameters(output_object=SimpleNamespace()),
+    )
+    out = await cap.before_model_request(ctx, req)
+    texts = [p.content for m in out.messages if isinstance(m, ModelRequest) for p in m.parts if isinstance(p, UserPromptPart) and isinstance(p.content, str)]
+    assert any("AUTHORITATIVE CHECK FAILED" in t for t in texts)
