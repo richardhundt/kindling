@@ -780,7 +780,16 @@ async def run_eval_with_slice(
                     repo_entry["check"] = task.repo_check
                 elif (clone_dir / "pyproject.toml").is_file() and (clone_dir / "tests").is_dir():
                     if (clone_dir / "tests" / "wire").is_dir() and (clone_dir / "tests" / "bspl").is_dir():
-                        repo_entry["check"] = "python -m pytest -q -m 'not slow' --ignore=tests/wire"
+                        repo_entry["check"] = (
+                            "python -m pytest -q -m 'not slow' "
+                            "--ignore-glob='tests/wire/test_*safety*.py' "
+                            "--ignore-glob='tests/wire/test_*liveness*.py' "
+                            "--ignore-glob='tests/wire/test_chain*.py' "
+                            "--ignore-glob='tests/wire/test_generated.py' "
+                            "--ignore-glob='tests/wire/test_search.py' "
+                            "--ignore-glob='tests/wire/test_one_*.py' "
+                            "--ignore-glob='tests/wire/test_synthetic.py'"
+                        )
                     else:
                         repo_entry["check"] = "python -m pytest -q -m 'not slow'"
                 elif (clone_dir / "Cargo.toml").is_file():
