@@ -252,9 +252,19 @@ class SkillAwareAgentRole(AgentRole):
 
 
 class SliceAwareAgentRole(SkillAwareAgentRole):
-    """``SkillAwareAgentRole`` extended with ``SliceDepthCapability`` for ``Slice/worker`` and ``Slice/reducer``."""
+    """``SkillAwareAgentRole`` extended with ``SliceDepthCapability`` for ``Slice/specifier``, ``Slice/worker``, and ``Slice/reducer``."""
 
     needs = (Runtime, Toolsets, SkillCatalog, KnowledgeService, WorkshopInfo, SliceInfo)
+
+    def _effective_brief(self, catalog: SkillCatalog) -> str:
+        # Phase-matched skills (`when:` non-empty) are pushed deterministically by
+        # `SliceDepthCapability` on request 0; only advertise pull-only skills here.
+        skills = [s for s in catalog.for_role(self.config.role) if not s.when]
+        if not skills:
+            return self.config.brief
+        listing = "\n".join(f"- `{s.name}`: {s.description}" for s in skills)
+        block = f"Available procedural skills (call `skills_read(name)` to load full instructions):\n{listing}"
+        return f"{self.config.brief}\n\n{block}" if self.config.brief else block
 
     def actor(self, ctx: Context, protocol: Protocol, role: str) -> Actor:
         config = self.config

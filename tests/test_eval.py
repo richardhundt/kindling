@@ -254,7 +254,22 @@ async def test_eval_runner_end_to_end_grades_real_git_repo_and_writes_archive(tm
     assert result.total == 1 and result.passed == 1 and result.pass_rate == 1.0
     assert result.tasks[0].enactment_outcome == "done" and result.tasks[0].passes == 1
     assert json.loads((out_dir / "scores.json").read_text(encoding="utf-8"))["pass_rate"] == 1.0
+    manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest.get("git_commit") and isinstance(manifest.get("git_dirty"), bool)
     assert (out_dir / "traces" / "sample-add.jsonl").is_file()
+
+    # Reconstruct experiment ledger from the exported archive.
+    from kindling.eval import build_experiment_ledger, format_ledger_csv, format_ledger_markdown
+
+    rows = build_experiment_ledger(tmp_path / "evals", repo_root=ROOT)
+    assert len(rows) == 1
+    assert rows[0].iteration == "iter-000"
+    assert rows[0].passed == 1 and rows[0].total == 1
+    assert rows[0].git_commit == manifest["git_commit"][:7]
+    md = format_ledger_markdown(rows)
+    assert "| `iter-000` |" in md and "sample-add" in md
+    csv_text = format_ledger_csv(rows)
+    assert "sample-add,True,done" in csv_text
 
 
 def test_corpus_yaml_loads_and_all_commits_exist() -> None:

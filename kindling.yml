@@ -78,18 +78,19 @@
     max_slices: 20
     max_repairs: 2
     force_root_decompose: false
+    specify_root: true
 
 # -- Shared agent toolsets (knowledge base, sandboxed shell, read-only review) ----
 
 - id: knowledge-tools
   name: knowledge-tools
   config:
-    roles: [Work/specifier, Work/worker, Plan/planner, Work/reviewer, Integrate/resolver, Integrate/reviewer, Slice/worker, Slice/reducer]
+    roles: [Work/specifier, Work/worker, Plan/planner, Work/reviewer, Integrate/resolver, Integrate/reviewer, Slice/specifier, Slice/worker, Slice/reducer]
 
 - id: shell-readonly
   name: kindling.shell:ShellMcp
   config:
-    roles: [Work/specifier]
+    roles: [Work/specifier, Slice/specifier]
     module: kindling.shell
     prefix: shell
     read_only: true
@@ -114,7 +115,7 @@
   name: kindling.skills:SkillsPlugin
   config:
     directory: harness/skills
-    roles: [Work/specifier, Work/worker, Plan/planner, Work/reviewer, Integrate/resolver, Integrate/reviewer, Slice/worker, Slice/reducer]
+    roles: [Work/specifier, Work/worker, Plan/planner, Work/reviewer, Integrate/resolver, Integrate/reviewer, Slice/specifier, Slice/worker, Slice/reducer]
 
 # -- Autonomous model-backed roles (endpoints configured in kindling.patch.yml) ---
 
@@ -258,6 +259,22 @@
     attempts: 3
     settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: true}
 
+- id: slice-specifier-agent
+  name: kindling.actors:SliceAwareAgentRole
+  config:
+    role: Slice/specifier
+    prompts: prompts/slice-specifier
+    brief: >-
+      You are the scope specifier of a software factory. Inspect the repository read-only and turn
+      the incoming task brief into a concrete, line-referenced specification of scope, interfaces,
+      invariants, edge cases, docs, and verification commands.
+    instructions:
+      Specified: Send the concrete, concise scope and implementation specification.
+    limits: {request_limit: 14}
+    attempts: 3
+    capabilities: [kindling.capabilities:turn_budget]
+    settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: true}
+
 - id: slice-worker-agent
   name: kindling.actors:SliceAwareAgentRole
   config:
@@ -265,13 +282,11 @@
     prompts: prompts/slice-worker
     brief: >-
       You are a recursive slice worker of a software factory. Either implement and verify your scoped
-      slice directly as a small leaf (`Implemented`), or inspect read-only and decompose it into a
-      contract-pinned DAG of child slices (`Decompose`).
+      slice directly as a small leaf, or partition the specification into a contract-pinned DAG of
+      child slices.
     instructions:
       Implemented: Report your completed, verified leaf slice edits.
-      implSummary: Concise summary of files edited, behavior implemented, and tests verified.
       Decompose: Fan out a bounded, acyclic DAG of child slices (do not edit files directly when decomposing).
-      dag: Typed list of child slices `{id, goal, targetFiles, checkCmd, contract, dependsOn}`.
     limits: {request_limit: 24}
     attempts: 3
     capabilities: [kindling.capabilities:turn_budget]
@@ -284,15 +299,12 @@
     prompts: prompts/slice-reducer
     brief: >-
       You are the local slice reducer and reviewer of a software factory. Inspect the fused sub-tree
-      diff and child results read-only, then either SealSlice to fuse upward, RepairSlice to run one
-      surgical leaf repair, or FailSlice if blocked.
+      diff, specification, checks, and child results read-only, then seal to fuse upward, request one
+      surgical repair leaf, or fail if blocked.
     instructions:
       SealSlice: Approve the fused sub-tree commit to seal and return upward.
-      sealSummary: Concise summary of what the sealed sub-tree delivers and verified checks.
       RepairSlice: Request one surgical leaf repair slice against combinedCommit.
-      repair: Typed repair spec `{goal, fix, targetFiles, checkCmd}` describing the exact surgical fix.
       FailSlice: Declare the slice infeasible or blocked.
-      failReason: Concrete explanation of why the slice cannot be completed.
     limits: {request_limit: 14}
     attempts: 3
     settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: true}

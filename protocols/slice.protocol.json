@@ -1,11 +1,14 @@
 {
   "head": {
-    "hash": "sha256:230c71be1c1bd700df2e33ebd8b1cc14b2b37d52799abddff4c3106a3563099b",
+    "hash": "sha256:f2099f54d80455c38461bf7cbaddc3db0ced9639de52bd10d983ec9c6007e792",
     "instructions": {
-      "AssignSlice": "Assign a slice (`round == 0`) or a fresh reduce round (`round >= 1`) to the coordinator.",
+      "AssignSlice": "Assign a specify pass (`round == -1`), execution slice (`round == 0`), or reduce round (`round >= 1`).",
       "Unavailable": "Slice workspace could not be created: ends immediately as failed.",
-      "Ready": "Slice workspace is ready on its own branch for the worker to implement or decompose.",
-      "ReadyToReduce": "All children (or a surgical repair leaf) fused onto the slice branch: enter local review/reduce.",
+      "ReadyToSpecify": "Slice workspace is ready for read-only scope specification (`round == -1`).",
+      "Specified": "Concrete, line-referenced scope & implementation spec produced read-only by the specifier.",
+      "SliceSpecified": "Specification recorded (`outcome = \"specified\"`): coordinator opens execution (`round == 0`) with `parentSpec = spec`.",
+      "Ready": "Slice workspace is ready on its own branch for the worker to implement or decompose (`round == 0`).",
+      "ReadyToReduce": "All children (or a surgical repair leaf) fused onto the slice branch: enter local review/reduce (`round >= 1`).",
       "Implemented": "Base case: worker implemented and verified the slice directly in its worktree.",
       "SliceDone": "Coordinator committed the leaf slice and ran its check (`outcome = \"sealed\"` or `\"failed\"`).",
       "Decompose": "Recursive case: worker decomposed the slice into a bounded DAG of typed child slices.",
@@ -20,7 +23,7 @@
     },
     "verdicts": [
       {
-        "protocol": "sha256:230c71be1c1bd700df2e33ebd8b1cc14b2b37d52799abddff4c3106a3563099b",
+        "protocol": "sha256:f2099f54d80455c38461bf7cbaddc3db0ced9639de52bd10d983ec9c6007e792",
         "verifier": "charter-reference/0.1",
         "budget": 3000,
         "safe": {
@@ -52,6 +55,10 @@
       },
       {
         "name": "reducer",
+        "type": "Agent"
+      },
+      {
+        "name": "specifier",
         "type": "Agent"
       },
       {
@@ -315,6 +322,7 @@
         "type": {
           "type": "enum",
           "values": [
+            "specified",
             "sealed",
             "decomposed",
             "repairing",
@@ -324,6 +332,15 @@
       },
       {
         "name": "parentId",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        }
+      },
+      {
+        "name": "parentSpec",
         "is": "out",
         "key": false,
         "type": {
@@ -420,6 +437,26 @@
         }
       },
       {
+        "name": "spec",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        },
+        "private": true
+      },
+      {
+        "name": "specWorkspace",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        },
+        "private": true
+      },
+      {
         "name": "targetFiles",
         "is": "out",
         "key": false,
@@ -474,6 +511,7 @@
           "depth",
           "goal",
           "parentId",
+          "parentSpec",
           "priorContext",
           "projectId",
           "round",
@@ -584,6 +622,7 @@
           "depth",
           "goal",
           "parentId",
+          "parentSpec",
           "priorContext",
           "round",
           "sliceId",
@@ -595,6 +634,7 @@
         ],
         "nil": [
           "combinedCommit",
+          "specWorkspace",
           "unavailableReason"
         ]
       },
@@ -609,6 +649,7 @@
           "depth",
           "goal",
           "parentId",
+          "parentSpec",
           "priorContext",
           "round",
           "sliceId",
@@ -623,6 +664,33 @@
         "nil": [
           "dag",
           "implSummary",
+          "specWorkspace",
+          "unavailableReason",
+          "workspace"
+        ]
+      },
+      {
+        "name": "ReadyToSpecify",
+        "sender": "coordinator",
+        "receiver": "specifier",
+        "in": [
+          "baseCommit",
+          "checkCmd",
+          "contract",
+          "depth",
+          "goal",
+          "parentId",
+          "priorContext",
+          "round",
+          "sliceId",
+          "targetFiles",
+          "taskId"
+        ],
+        "out": [
+          "specWorkspace"
+        ],
+        "nil": [
+          "combinedCommit",
           "unavailableReason",
           "workspace"
         ]
@@ -737,6 +805,38 @@
         "nil": []
       },
       {
+        "name": "SliceSpecified",
+        "sender": "coordinator",
+        "receiver": "lead",
+        "in": [
+          "depth",
+          "parentId",
+          "sliceId",
+          "spec",
+          "taskId"
+        ],
+        "out": [
+          "outcome"
+        ],
+        "nil": []
+      },
+      {
+        "name": "Specified",
+        "sender": "specifier",
+        "receiver": "coordinator",
+        "in": [
+          "depth",
+          "goal",
+          "sliceId",
+          "specWorkspace",
+          "taskId"
+        ],
+        "out": [
+          "spec"
+        ],
+        "nil": []
+      },
+      {
         "name": "Unavailable",
         "sender": "coordinator",
         "receiver": "lead",
@@ -751,6 +851,7 @@
         ],
         "nil": [
           "combinedCommit",
+          "specWorkspace",
           "workspace"
         ]
       }

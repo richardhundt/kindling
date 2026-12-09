@@ -336,6 +336,41 @@ def _auto_take_reviewer(turn: Any) -> Any:
     return Engine.fill(template, {"taken": commit})
 
 
+def _collect_provenance(root: Path, agent_entries: Sequence[Entry | None]) -> dict[str, Any]:
+    """Capture reproducible git and per-role agent configuration metadata for ``manifest.json``."""
+    info: dict[str, Any] = {}
+    head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True)
+    if head.returncode == 0:
+        info["git_commit"] = head.stdout.strip()
+        subj = subprocess.run(["git", "-C", str(root), "log", "-1", "--format=%s"], capture_output=True, text=True)
+        if subj.returncode == 0:
+            info["git_subject"] = subj.stdout.strip()
+        status = subprocess.run(["git", "-C", str(root), "status", "--porcelain"], capture_output=True, text=True)
+        if status.returncode == 0:
+            dirty_lines = [line.strip() for line in status.stdout.splitlines() if line.strip()]
+            info["git_dirty"] = bool(dirty_lines)
+            if dirty_lines:
+                info["git_dirty_files"] = dirty_lines[:40]
+    roles: dict[str, dict[str, Any]] = {}
+    for entry in agent_entries:
+        if entry is None:
+            continue
+        cfg = dict(entry.config or {})
+        role = str(cfg.get("role") or entry.id)
+        model_cfg = cfg.get("model")
+        model_name = model_cfg.get("name") if isinstance(model_cfg, dict) else (model_cfg if isinstance(model_cfg, str) else None)
+        settings = dict(cfg.get("settings") or {})
+        roles[role] = {
+            "id": entry.id,
+            "model": model_name,
+            "limits": dict(cfg.get("limits") or {}),
+            "settings": {k: v for k, v in settings.items() if k not in ("api_key", "key", "headers")},
+        }
+    if roles:
+        info["roles"] = roles
+    return info
+
+
 async def run_eval_with_actor(
     tasks: Sequence[BenchmarkTask],
     *,
@@ -629,9 +664,11 @@ async def run_eval_with_actor(
         }
         manifest_doc = {
             "split": split,
+            "mode": "work",
             "task_ids": [t.id for t in tasks],
             "passes": passes,
             "created_at": time.time(),
+            **_collect_provenance(root, [specifier_entry, worker_entry, reviewer_entry]),
             **(manifest_extra or {}),
         }
         export_archive(
@@ -663,6 +700,7 @@ async def run_eval_with_slice(
     split: str,
     slice_worker_entry: Entry,
     slice_reducer_entry: Entry,
+    slice_specifier_entry: Entry | None = None,
     extra_entries: Sequence[Entry] = (),
     workshop_overrides: dict[str, Any] | None = None,
     max_depth: int = 2,
@@ -670,6 +708,7 @@ async def run_eval_with_slice(
     max_slices: int = 20,
     max_repairs: int = 2,
     force_root_decompose: bool = False,
+    specify_root: bool = True,
     timeout_per_slice: float = 600.0,
     stream: bool = False,
     harness_patch_text: str | None = None,
@@ -677,7 +716,7 @@ async def run_eval_with_slice(
 ) -> EvalRunResult:
     """Execute ``tasks`` via the recursive ``Slice`` protocol (A/B testable across
     ``max_depth=0``, up-front DAG ``max_depth=1``, and dynamic recursive ``max_depth>=2``)."""
-    from kindling.slice import base_slice_id, root_slice_id
+    from kindling.slice import base_slice_id, root_slice_id, spec_slice_id
 
     out_dir.mkdir(parents=True, exist_ok=True)
     traces_dir = out_dir / "traces"
@@ -711,6 +750,8 @@ async def run_eval_with_slice(
             with KnowledgeService.create(kb_dir, ontology) as service:
                 await service.administration.load(work_proto_json)
                 await service.administration.load(slice_proto_json)
+                for scope in ("Project:read", "Component:read", "Task:read", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "Convention:read"):
+                    await service.administration.grant("Slice/specifier", scope)
                 for scope in ("Project:read", "Component:read", "Task:read", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "PassNote:write", "Convention:read"):
                     await service.administration.grant("Slice/worker", scope)
                 for scope in ("Project:read", "Component:read", "Task:read", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "Convention:read"):
@@ -751,12 +792,15 @@ async def run_eval_with_slice(
                         "max_slices": max_slices,
                         "max_repairs": max_repairs,
                         "force_root_decompose": force_root_decompose,
+                        "specify_root": specify_root and slice_specifier_entry is not None,
                         "merge_root_to_target": True,
                     },
                 ),
-                Entry(id="knowledge-tools", name="knowledge-tools", config={"roles": ["Slice/worker", "Slice/reducer"]}),
+                Entry(id="knowledge-tools", name="knowledge-tools", config={"roles": ["Slice/specifier", "Slice/worker", "Slice/reducer"]}),
+                Entry(id="shell-readonly", name="kindling.shell:ShellMcp", config={"roles": ["Slice/specifier"], "module": "kindling.shell", "prefix": "shell", "read_only": True, "run_limit": 30}),
                 Entry(id="shell", name="kindling.shell:ShellMcp", config={"roles": ["Slice/worker"], "module": "kindling.shell", "prefix": "shell", "run_limit": 30}),
                 Entry(id="review", name="kindling.review:ReviewMcp", config={"roles": ["Slice/reducer"], "module": "kindling.review", "prefix": "review"}),
+                slice_specifier_entry or Entry(id="slice-specifier", name="function", config={"role": "Slice/specifier", "call": "kindling.slice:slice_specifier"}),
                 slice_worker_entry,
                 slice_reducer_entry,
                 *extra_entries,
@@ -801,28 +845,36 @@ async def run_eval_with_slice(
                 opening = lead.opening()
                 assert opening is not None
                 [tpl] = [t for t in opening["templates"] if t["message"] == "AssignSlice"]
+                use_specifier = specify_root and slice_specifier_entry is not None
+                opening_slice_id = spec_slice_id(root_id) if use_specifier else root_id
+                opening_round = -1 if use_specifier else 0
                 tx = Engine.fill(
                     tpl,
                     {
-                        "sliceId": root_id,
+                        "sliceId": opening_slice_id,
                         "taskId": task.id,
                         "projectId": task.id,
                         "parentId": "",
                         "depth": 0,
-                        "round": 0,
+                        "round": opening_round,
                         "baseCommit": base_sha,
                         "goal": f"{task.title}\n\n{task.brief}",
                         "targetFiles": [],
                         "checkCmd": "",
                         "contract": "",
                         "priorContext": "",
+                        "parentSpec": "",
                     },
                 )
                 t0 = time.monotonic()
                 last_activity = t0
                 seen_events = 0
                 slice_count = 1
-                print(f"[eval:slice] starting {task.id} (depth={max_depth}, force_root={force_root_decompose}, {task.repo}@{task.base_commit[:7]})...", flush=True)
+                print(
+                    f"[eval:slice] starting {task.id} (depth={max_depth}, specify={use_specifier}, "
+                    f"force_root={force_root_decompose}, {task.repo}@{task.base_commit[:7]})...",
+                    flush=True,
+                )
                 submitted = lead.submit(tx, by="eval")
                 if submitted["outcome"]["outcome"] != "accepted":
                     raise RuntimeError(f"eval AssignSlice refused for {task.id}: {submitted['outcome']}")
@@ -840,14 +892,28 @@ async def run_eval_with_slice(
                                 mname = msg.get("message", "")
                                 out = msg.get("out") or {}
                                 if sid.startswith(root_id):
-                                    if mname == "AssignSlice" and sid != root_id:
+                                    if mname == "AssignSlice" and sid not in (root_id, opening_slice_id):
                                         slice_count += 1
-                                    if stream and mname in ("AssignSlice", "Decomposed", "DecomposeFailed", "SliceDone", "ReadyToReduce", "SliceSealed", "SliceRepaired", "SliceFailed"):
+                                    if stream and mname in (
+                                        "AssignSlice",
+                                        "SliceSpecified",
+                                        "Decomposed",
+                                        "DecomposeFailed",
+                                        "SliceDone",
+                                        "ReadyToReduce",
+                                        "SliceSealed",
+                                        "SliceRepaired",
+                                        "SliceFailed",
+                                    ):
                                         print(f"  [slice] {sid} -> {mname} ({out.get('outcome') or out.get('check') or out.get('combinedCheck') or ''})", flush=True)
                                     is_root_key = base_slice_id(sid) == root_id
-                                    if is_root_key and (
-                                        mname in ("SliceDone", "SliceSealed", "SliceFailed", "DecomposeFailed", "Unavailable")
-                                        or (mname == "SliceRepaired" and out.get("outcome") == "failed")
+                                    is_spec_unavail = sid == spec_slice_id(root_id) and mname == "Unavailable"
+                                    if is_spec_unavail or (
+                                        is_root_key
+                                        and (
+                                            mname in ("SliceDone", "SliceSealed", "SliceFailed", "DecomposeFailed", "Unavailable")
+                                            or (mname == "SliceRepaired" and out.get("outcome") == "failed")
+                                        )
                                     ):
                                         finished = True
                                         break
@@ -934,8 +1000,10 @@ async def run_eval_with_slice(
             "max_slices": max_slices,
             "max_repairs": max_repairs,
             "force_root_decompose": force_root_decompose,
+            "specify_root": specify_root and slice_specifier_entry is not None,
             "task_ids": [t.id for t in tasks],
             "created_at": time.time(),
+            **_collect_provenance(root, [slice_specifier_entry, slice_worker_entry, slice_reducer_entry]),
             **(manifest_extra or {}),
         }
         export_archive(

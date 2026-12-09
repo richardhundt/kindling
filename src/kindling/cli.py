@@ -794,6 +794,7 @@ def eval_run(
     passes: Annotated[int, typer.Option("--passes", help="Max passes per task.")] = 1,
     slice_depth: Annotated[int | None, typer.Option("--slice-depth", help="Run via recursive Slice protocol with this max_depth (0=leaf, 1=DAG, 2+=recursive).")] = None,
     force_root_decompose: Annotated[bool, typer.Option("--force-root-decompose", help="When using --slice-depth >= 1, require root (depth 0) to decompose into a DAG.")] = False,
+    no_specify: Annotated[bool, typer.Option("--no-specify", help="Skip the root read-only Slice/specifier stage when using --slice-depth.")] = False,
     max_children: Annotated[int, typer.Option("--max-children", help="Max children per Decompose fan-out when using --slice-depth.")] = 5,
     max_slices: Annotated[int, typer.Option("--max-slices", help="Task-wide safety circuit breaker for total slices when using --slice-depth.")] = 20,
     max_repairs: Annotated[int, typer.Option("--max-repairs", help="Max repair rounds per slice node when using --slice-depth.")] = 2,
@@ -848,6 +849,7 @@ def eval_run(
                 cfg[key] = str((deploy_root / val).resolve())
             return entry.model_copy(update={"config": cfg})
 
+        ss = _apply_overrides(_abs(by_id["slice-specifier-agent"], "prompts"), override_limit=False) if "slice-specifier-agent" in by_id else None
         sw = _apply_overrides(_abs(by_id["slice-worker-agent"], "prompts"), override_limit=True)
         sr = _apply_overrides(_abs(by_id["slice-reducer-agent"], "prompts"), override_limit=False)
         extra_slice: list[Any] = []
@@ -869,6 +871,7 @@ def eval_run(
                 root=root,
                 out_dir=out_dir,
                 split=split,
+                slice_specifier_entry=ss,
                 slice_worker_entry=sw,
                 slice_reducer_entry=sr,
                 extra_entries=extra_slice,
@@ -878,6 +881,7 @@ def eval_run(
                 max_slices=max_slices,
                 max_repairs=max_repairs,
                 force_root_decompose=force_root_decompose,
+                specify_root=not no_specify,
                 timeout_per_slice=timeout,
                 stream=stream,
                 harness_patch_text=patch_text,
@@ -1037,6 +1041,39 @@ def eval_promote(
     )
     typer.echo(format_eval_result(result))
     typer.echo(f"\nTo apply this candidate to your working copy:\n  git apply {iteration / 'harness.patch'}")
+
+
+@eval_app.command("ledger")
+def eval_ledger(
+    evals_dir: Annotated[Path, typer.Option("--evals-dir", help="Directory containing iter-* archives.")] = Path("evals"),
+    fmt: Annotated[str, typer.Option("--format", "-f", help="Output format: markdown, csv, or json.")] = "markdown",
+    out: Annotated[Path | None, typer.Option("--out", "-o", help="Optional path to write the rendered ledger.")] = None,
+) -> None:
+    """Reconstruct a chronological experiment ledger correlating evals/iter-* with git commits."""
+    from kindling.eval import (
+        build_experiment_ledger,
+        format_ledger_csv,
+        format_ledger_markdown,
+        ledger_as_json,
+    )
+
+    rows = build_experiment_ledger(evals_dir.resolve())
+    if fmt == "csv":
+        rendered = format_ledger_csv(rows)
+    elif fmt == "json":
+        rendered = ledger_as_json(rows)
+    elif fmt == "markdown":
+        rendered = format_ledger_markdown(rows)
+    else:
+        typer.echo(f"error: unknown format {fmt!r} (expected markdown, csv, or json)", err=True)
+        raise typer.Exit(code=1)
+
+    if out is not None:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(rendered, encoding="utf-8")
+        typer.echo(f"Wrote {len(rows)} iteration(s) to {out}")
+    else:
+        typer.echo(rendered)
 
 
 @app.command("verify-skills")

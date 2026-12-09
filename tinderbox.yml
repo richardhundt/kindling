@@ -143,6 +143,13 @@
     max_slices: 20
     max_repairs: 2
     force_root_decompose: false
+    specify_root: true
+
+- id: slice-specifier
+  name: function
+  config:
+    role: Slice/specifier
+    function: "kindling.slice:slice_specifier"
 
 - id: slice-worker
   name: function

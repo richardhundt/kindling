@@ -78,6 +78,7 @@ done
 # conventions, and writes structured acceptance criteria + implementation specs.
 for scope in Project:read Task:read Component:read Document:read Section:read AcceptanceCriterion:read AcceptanceCriterion:write PassNote:read Convention:read; do
   service grant "$kb" Work/specifier "$scope"
+  service grant "$kb" Slice/specifier "$scope"
 done
 # The worker reads symbolic context, updates acceptance criterion evidence, and
 # records PassNotes (completed/remaining/dead_ends) for fresh-context continuations.

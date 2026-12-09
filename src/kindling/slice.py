@@ -63,13 +63,23 @@ from kindling.workspace import (
 log = logging.getLogger(__name__)
 
 _LOCAL_CHILD_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
-_RESERVED_CHILD_RE = re.compile(r"^(r\d+|fix\d+)$")
+_RESERVED_CHILD_RE = re.compile(r"^(r\d+|fix\d+|spec)$")
 _REDUCE_SUFFIX_RE = re.compile(r"\.r([1-9]\d*)$")
 
 
 def root_slice_id(task_id: str) -> str:
     """Return the root slice identifier ``<task_id>.s0``."""
     return f"{task_id}.s0"
+
+
+def spec_slice_id(base_id: str) -> str:
+    """Return the scope-specification enactment key ``<base_id>.spec`` (``round = -1``)."""
+    return f"{base_slice_id(base_id)}.spec"
+
+
+def exec_slice_id_from_spec(slice_id: str) -> str:
+    """Strip a trailing ``.spec`` suffix to obtain the execution slice ID."""
+    return slice_id[:-5] if slice_id.endswith(".spec") else slice_id
 
 
 def reduce_slice_id(base_id: str, round_num: int) -> str:
@@ -127,6 +137,19 @@ class DagValidationError(ValueError):
     """Raised when a submitted ``Decompose`` DAG is malformed, cyclic, or over budget."""
 
 
+def _normalize_child_id(raw_id: str, *, parent_id: str = "", task_id: str = "") -> str:
+    """Normalize a child slice ID into a valid local segment (stripping redundant
+    ``<parent>.`` or ``<task>.`` prefixes and replacing remaining dots with hyphens)."""
+    cid = raw_id.strip()
+    for prefix in (base_slice_id(parent_id) if parent_id else "", task_id):
+        if prefix and cid.startswith(f"{prefix}."):
+            cid = cid[len(prefix) + 1 :]
+            break
+    if "." in cid:
+        cid = cid.replace(".", "-")
+    return cid
+
+
 def parse_and_validate_dag(
     raw: str | list[dict[str, Any]] | dict[str, Any],
     *,
@@ -135,6 +158,8 @@ def parse_and_validate_dag(
     existing_slices: int,
     max_slices: int,
     max_children: int = 5,
+    parent_id: str = "",
+    task_id: str = "",
 ) -> list[ChildSliceSpec]:
     """Parse and validate a ``Decompose`` DAG payload (native Charter ``ChildSlice[]``
     list or JSON string) against depth, per-node fan-out (``max_children``),
@@ -168,24 +193,40 @@ def parse_and_validate_dag(
             f"(already allocated {existing_slices})"
         )
 
-    specs: list[ChildSliceSpec] = []
+    raw_specs: list[ChildSliceSpec] = []
+    raw_to_norm: dict[str, str] = {}
     seen: set[str] = set()
     for idx, item in enumerate(items):
         try:
             spec = ChildSliceSpec.model_validate(item)
         except ValidationError as err:
             raise DagValidationError(f"invalid child slice at index {idx}: {err}") from None
-        if not _LOCAL_CHILD_RE.fullmatch(spec.id) or _RESERVED_CHILD_RE.fullmatch(spec.id):
+        norm_id = _normalize_child_id(spec.id, parent_id=parent_id, task_id=task_id)
+        if not _LOCAL_CHILD_RE.fullmatch(norm_id) or _RESERVED_CHILD_RE.fullmatch(norm_id):
             raise DagValidationError(
                 f"invalid child slice id {spec.id!r}: use alphanumerics/hyphens/underscores "
-                "(and avoid reserved names like 'r1' or 'fix1')"
+                "(and avoid reserved names like 'r1', 'fix1', or 'spec')"
             )
-        if spec.id in seen:
-            raise DagValidationError(f"duplicate child slice id {spec.id!r}")
+        if norm_id in seen:
+            raise DagValidationError(f"duplicate child slice id {norm_id!r}")
         if not spec.goal.strip():
-            raise DagValidationError(f"child slice {spec.id!r} must specify a non-empty goal")
-        seen.add(spec.id)
-        specs.append(spec)
+            raise DagValidationError(f"child slice {norm_id!r} must specify a non-empty goal")
+        seen.add(norm_id)
+        raw_to_norm[spec.id] = norm_id
+        raw_specs.append(spec)
+
+    specs: list[ChildSliceSpec] = [
+        spec.model_copy(
+            update={
+                "id": raw_to_norm[spec.id],
+                "depends_on": [
+                    raw_to_norm.get(dep, _normalize_child_id(dep, parent_id=parent_id, task_id=task_id))
+                    for dep in spec.depends_on
+                ],
+            }
+        )
+        for spec in raw_specs
+    ]
 
     # Validate dependency references and acyclicity via Kahn's topological sort.
     indegree: dict[str, int] = {s.id: 0 for s in specs}
@@ -261,6 +302,7 @@ class SliceTreeState:
     target_files: list[str]
     check_cmd: str
     contract: str
+    parent_spec: str = ""
     children: list[ChildState] = field(default_factory=list)
     merged_children: list[str] = field(default_factory=list)
     merge_errors: list[str] = field(default_factory=list)
@@ -329,12 +371,14 @@ class SliceInfo:
     max_slices: int
     max_repairs: int
     force_root_decompose: bool
+    specify_root: bool = True
     count_for_task: Callable[[str], int] | None = None
 
 
 class SliceCoordinatorConfig(RoleConfig):
     role: str = "Slice/coordinator"
     lead: str = "Slice/lead"
+    specifier: str = "Slice/specifier"
     worker: str = "Slice/worker"
     reducer: str = "Slice/reducer"
     max_depth: int = Field(default=2, ge=0)
@@ -347,6 +391,8 @@ class SliceCoordinatorConfig(RoleConfig):
     """Maximum ``RepairSlice`` rounds per decomposed node before ending as failed."""
     force_root_decompose: bool = False
     """When ``True`` (and ``max_depth >= 1``), instructs root (depth 0) to always decompose."""
+    specify_root: bool = True
+    """When ``True``, run read-only ``Slice/specifier`` (`round=-1`) before root execution/decomposition."""
     merge_root_to_target: bool = False
     """When ``True``, merges a sealed root slice commit onto the project's target branch."""
 
@@ -380,8 +426,10 @@ class SliceBench:
 
     async def __call__(self, turn: Turn) -> Any:
         by: dict[str, Template] = {tpl["message"]: tpl for tpl in turn["templates"]}
-        if "Ready" in by and "ReadyToReduce" in by:
-            return await self.prepare(by["Ready"], by["ReadyToReduce"], by["Unavailable"])
+        if "Ready" in by and "ReadyToReduce" in by and "ReadyToSpecify" in by:
+            return await self.prepare(by["Ready"], by["ReadyToSpecify"], by["ReadyToReduce"], by["Unavailable"])
+        if "SliceSpecified" in by:
+            return await asyncio.to_thread(self.finish_specify, by["SliceSpecified"])
         if "SliceDone" in by:
             return await self.finish_leaf(by["SliceDone"])
         if "Decomposed" in by:
@@ -394,12 +442,27 @@ class SliceBench:
             return await asyncio.to_thread(self.fail_reduced, by["SliceFailed"])
         raise RuntimeError(f"SliceBench has no step for turn templates {sorted(by)}")
 
-    async def prepare(self, ready: Template, to_reduce: Template, unavailable: Template) -> Any:
+    async def prepare(
+        self,
+        ready: Template,
+        to_specify: Template,
+        to_reduce: Template,
+        unavailable: Template,
+    ) -> Any:
         given = ready["in"]
         sid: str = ready["keys"]["sliceId"]
         round_num: int = given["round"]
         project: str = unavailable["in"]["projectId"]
         base_commit: str = given["baseCommit"]
+
+        # Specification round (round < 0): create temporary read-only inspection worktree for Slice/specifier.
+        if round_num < 0:
+            try:
+                workspace = await asyncio.to_thread(self.make_workspace, sid, project, base_commit)
+            except WorkspaceError as err:
+                log.info("no slice specify workspace for %s: %s", sid, err)
+                return Engine.fill(unavailable, {"unavailableReason": str(err), "outcome": "failed"})
+            return Engine.fill(to_specify, {"specWorkspace": workspace.branch})
 
         # Reduce round (round >= 1): jump directly to Slice/reducer with the fused slice state.
         if round_num >= 1:
@@ -462,6 +525,13 @@ class SliceBench:
             return Engine.fill(unavailable, {"unavailableReason": str(err), "outcome": "failed"})
         return Engine.fill(ready, {"workspace": workspace.branch})
 
+    def finish_specify(self, spec_tpl: Template) -> Any:
+        sid: str = spec_tpl["keys"]["sliceId"]
+        ws = self.directory.get(slice_workspace_id(sid))
+        if ws is not None:
+            self.end_workspace(ws)
+        return Engine.fill(spec_tpl, {"outcome": "specified"})
+
     async def finish_leaf(self, done_tpl: Template) -> Any:
         sid: str = done_tpl["keys"]["sliceId"]
         parent_id: str = done_tpl["in"]["parentId"]
@@ -503,6 +573,8 @@ class SliceBench:
                 existing_slices=self.store.count_for_task(task_id),
                 max_slices=self.max_slices,
                 max_children=self.max_children,
+                parent_id=sid,
+                task_id=task_id,
             )
         except DagValidationError as err:
             log.info("rejected DAG for %s: %s", sid, err)
@@ -536,6 +608,7 @@ class SliceBench:
             target_files=list(meta.get("targetFiles") or []),
             check_cmd=meta.get("checkCmd", ""),
             contract=meta.get("contract", ""),
+            parent_spec=meta.get("parentSpec", ""),
             children=children,
             combined_commit=base_head,
         )
@@ -787,6 +860,7 @@ class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
                 max_slices=self.config.max_slices,
                 max_repairs=self.config.max_repairs,
                 force_root_decompose=self.config.force_root_decompose,
+                specify_root=self.config.specify_root,
                 count_for_task=store.count_for_task,
             ),
         )
@@ -819,10 +893,15 @@ class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
         # Capture AssignSlice metadata right before coordinator handles Prepare so
         # accept_decompose / finish_leaf always have goal/checkCmd/contract.
         if dispatching.role == self.config.role:
+            unavailable_in: dict[str, Any] = {}
             for tpl in dispatching.turn["templates"]:
-                if tpl["message"] == "Ready":
+                if tpl["message"] == "Unavailable":
+                    unavailable_in = dict(tpl["in"])
+                    break
+            for tpl in dispatching.turn["templates"]:
+                if tpl["message"] in ("Ready", "ReadyToSpecify"):
                     sid = tpl["keys"]["sliceId"]
-                    self._bench.save_slice_meta(sid, {**dict(tpl["keys"]), **dict(tpl["in"])})
+                    self._bench.save_slice_meta(sid, {**unavailable_in, **dict(tpl["keys"]), **dict(tpl["in"])})
                     break
             return await next()
 
@@ -868,6 +947,28 @@ class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
         parent_id: str = vals.get("parentId", "")
         logical = base_slice_id(sid)
 
+        # 0. Root (or slice) scope specification finished: open execution slice (round=0) with parentSpec.
+        if "SliceSpecified" in sent and vals.get("outcome") == "specified":
+            meta = self._bench._read_slice_meta(sid)
+            exec_sid = exec_slice_id_from_spec(sid)
+            self._submit_assign(
+                runtime,
+                slice_id=exec_sid,
+                task_id=str(meta.get("taskId") or vals.get("taskId") or ""),
+                project_id=str(meta.get("projectId") or ""),
+                parent_id=str(meta.get("parentId") or vals.get("parentId") or ""),
+                depth=int(meta.get("depth", vals.get("depth", 0))),
+                round_num=0,
+                base_commit=str(meta.get("baseCommit") or ""),
+                goal=str(meta.get("goal") or ""),
+                target_files=list(meta.get("targetFiles") or []),
+                check_cmd=str(meta.get("checkCmd") or ""),
+                contract=str(meta.get("contract") or ""),
+                prior_context=str(meta.get("priorContext") or ""),
+                parent_spec=str(vals.get("spec") or ""),
+            )
+            return
+
         # 1. This slice just decomposed: launch all ready children.
         if "Decomposed" in sent and vals.get("outcome") == "decomposed":
             await self._advance_tree(runtime, logical)
@@ -906,6 +1007,7 @@ class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
                 check_cmd=spec.check_cmd or state.check_cmd,
                 contract=state.contract,
                 prior_context=spec.fix,
+                parent_spec=state.parent_spec,
             )
 
     async def _on_child_completed(
@@ -1004,6 +1106,7 @@ class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
                         check_cmd=state.check_cmd,
                         contract=state.contract,
                         prior_context=json.dumps(state.repair_history[-1]),
+                        parent_spec=state.parent_spec,
                     )
                     return
 
@@ -1065,6 +1168,7 @@ class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
                         check_cmd=c.check_cmd,
                         contract=c.contract or state.contract,
                         prior_context="",
+                        parent_spec=state.parent_spec,
                     )
 
             # Check if every child has reached a terminal state (sealed or failed).
@@ -1117,6 +1221,7 @@ class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
                     check_cmd=state.check_cmd,
                     contract=state.contract,
                     prior_context=json.dumps(state.repair_history[-1]) if state.repair_history else "",
+                    parent_spec=state.parent_spec,
                 )
 
     def _submit_assign(
@@ -1135,6 +1240,7 @@ class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
         check_cmd: str,
         contract: str,
         prior_context: str,
+        parent_spec: str = "",
     ) -> bool:
         lead = runtime.acting(self.config.lead)
         if lead.record({"sliceId": slice_id}) is not None:
@@ -1158,6 +1264,7 @@ class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
                 "checkCmd": check_cmd,
                 "contract": contract,
                 "priorContext": prior_context,
+                "parentSpec": parent_spec,
             },
         )
         submitted = lead.submit(tx, by="slice-coordinator")
@@ -1207,10 +1314,30 @@ class SliceDepthCapability(AbstractCapability[Any]):
 
         templates = {t.get("message") for t in (turn.get("templates") or ()) if isinstance(t, dict)}
         is_decide = request_context.model_request_parameters.output_object is not None
+        has_spec = bool(str(vals.get("parentSpec") or "").strip())
 
         # Enforce read-only root decomposer on EVERY work request (not only request 0).
         if "Decompose" in templates and depth == 0 and self.info.force_root_decompose and not is_decide:
             tools = list(request_context.model_request_parameters.function_tools)
+            if has_spec and ctx.usage.requests >= 4:
+                # Post-spec decomposition is pure partitioning: close tools after 4 quick verification steps.
+                request_context = replace(
+                    request_context,
+                    model_request_parameters=_narrow_tools(request_context.model_request_parameters, []),
+                )
+                messages = list(request_context.messages)
+                nudge = UserPromptPart(
+                    content=(
+                        "[DECOMPOSER BUDGET REACHED: `parentSpec` already covers the codebase details. "
+                        "End `work` now with no tool call so you can emit `Decompose`.]"
+                    )
+                )
+                last = messages[-1]
+                if isinstance(last, ModelRequest):
+                    messages[-1] = replace(last, parts=[*last.parts, nudge])
+                else:
+                    messages.append(ModelRequest(parts=[nudge]))
+                return replace(request_context, messages=messages)
             ro = [td for td in tools if not td.name.endswith(("edit_file", "write_file", "run"))]
             if ro and len(ro) < len(tools):
                 request_context = replace(
@@ -1224,7 +1351,15 @@ class SliceDepthCapability(AbstractCapability[Any]):
         notices: list[str] = []
         phase: str | None = None
 
-        if "Decompose" in templates:
+        if "Specified" in templates:
+            phase = "specify"
+            if not is_decide:
+                notices.append(
+                    "[SCOPE SPECIFICATION (read-only): inspect the repository to pin down exact files, "
+                    "symbols, edge cases, invariants, docs, and verification commands. Do NOT decompose into "
+                    "slices — focus purely on writing a concrete, concise `spec` for downstream steps.]"
+                )
+        elif "Decompose" in templates:
             task_id = str(vals.get("taskId") or "")
             allocated = self.info.count_for_task(task_id) if (self.info.count_for_task is not None and task_id) else 1
             remaining_slices = max(0, self.info.max_slices - allocated)
@@ -1244,16 +1379,25 @@ class SliceDepthCapability(AbstractCapability[Any]):
                 )
             elif depth == 0 and self.info.force_root_decompose:
                 phase = "root_decompose"
-                notices.append(
-                    f"[ROOT DECOMPOSER (depth 0 of {self.info.max_depth}): inspect the repo read-only, pin exact "
-                    f"interface contracts, and choose `Decompose` with a clean DAG of 2–{fanout_cap} child slices — do NOT choose `Implemented`.]"
-                )
+                if has_spec:
+                    notices.append(
+                        f"[ROOT DECOMPOSER (depth 0 of {self.info.max_depth}): a concrete specification is ALREADY "
+                        f"in your turn record under `parentSpec` (and will be passed automatically to every child slice "
+                        f"and the reducer). Do NOT re-read the codebase from scratch — do at most 1–2 quick line checks "
+                        f"if needed, then emit `Decompose` with a crisp, thin DAG of 2–{fanout_cap} child slices "
+                        f"referencing `parentSpec`. Do NOT choose `Implemented`.]"
+                    )
+                else:
+                    notices.append(
+                        f"[ROOT DECOMPOSER (depth 0 of {self.info.max_depth}): inspect the repo read-only, pin exact "
+                        f"interface contracts, and choose `Decompose` with a clean DAG of 2–{fanout_cap} child slices — do NOT choose `Implemented`.]"
+                    )
             elif not is_decide:
                 phase = "recursive"
                 notices.append(
                     f"[RECURSIVE SLICE (depth {depth} of {self.info.max_depth}): if this slice fits cleanly in <=12 steps, "
                     "implement and verify it directly (`Implemented`). If it spans multiple files or concerns, choose "
-                    f"`Decompose` with a small DAG of up to {fanout_cap} child slices (`id`, `goal`, `targetFiles`, `checkCmd`, `contract`, `dependsOn`).]"
+                    f"`Decompose` with a small DAG of up to {fanout_cap} child slices.]"
                 )
         elif "SealSlice" in templates:
             phase = "reduce"
@@ -1266,8 +1410,8 @@ class SliceDepthCapability(AbstractCapability[Any]):
                 left = max(0, self.info.max_repairs - round_num + 1)
                 notices.append(
                     f"[REDUCE / LOCAL REVIEW (depth {depth}, round {round_num}, {left} repair round(s) available): "
-                    "review the child summaries, combined commit diff, and check result. Choose `SealSlice` to fuse upward, "
-                    "`RepairSlice` for a surgical fix leaf, or `FailSlice` if infeasible.]"
+                    "review the child summaries, combined commit diff, `parentSpec`, and check result. Choose `SealSlice` "
+                    "to fuse upward, `RepairSlice` for a surgical fix leaf, or `FailSlice` if infeasible.]"
                 )
 
         # Deterministically push phase-matched skills on work request 0 (push, don't pull!).
@@ -1287,6 +1431,14 @@ class SliceDepthCapability(AbstractCapability[Any]):
 
 
 # -- Offline deterministic fallback actors (for tinderbox.yml & tests) ----------------
+
+
+def slice_specifier(turn: Turn) -> Any:
+    """Offline fallback for ``Slice/specifier``: immediately emits ``Specified``."""
+    tpl = next((t for t in turn["templates"] if t["message"] == "Specified"), None)
+    if tpl is None:
+        return None
+    return Engine.fill(tpl, {"spec": f"Spec for {tpl['keys']['sliceId']}: {tpl['in']['goal']}"})
 
 
 def slice_worker(turn: Turn) -> Any:

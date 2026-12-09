@@ -35,6 +35,13 @@ type ChildResult = {
 /// Every node in the work tree is a non-blocking, finite, acyclic enactment
 /// keyed by `sliceId` (for example `T-1.s0`, `T-1.s0.1`, `T-1.s0.r1`).
 ///
+/// Specification phase (`round == -1`, optional root scope pass):
+///   - `AssignSlice` -> `ReadyToSpecify` (or `Unavailable`)
+///   - `specifier` inspects the workspace read-only and emits `Specified(spec)`
+///     -> `SliceSpecified(outcome = "specified")`.
+///   - On `SliceSpecified`, the deterministic `coordinator` opens the execution
+///     slice (`round == 0`) with `parentSpec = spec`.
+///
 /// Execution phase (`round == 0`):
 ///   - `AssignSlice` -> `Ready` (or `Unavailable`)
 ///   - `worker` chooses either the base case (`Implemented` -> `SliceDone`,
@@ -42,12 +49,13 @@ type ChildResult = {
 ///     (`Decompose` with a natively typed `ChildSlice[]` DAG -> `Decomposed`
 ///     or `DecomposeFailed`).
 ///   - On `Decomposed(outcome = "decomposed")`, the deterministic `coordinator`
-///     schedules ready DAG children (concurrently for disjoint-file siblings),
-///     fuses sealed child commits onto the slice's branch, and once all
-///     children finish opens reduce round `round = 1` (`<sliceId>.r1`).
+///     threads `parentSpec` into child enactments, schedules ready DAG
+///     children (concurrently for disjoint-file siblings), fuses sealed child
+///     commits onto the slice's branch, and once all children finish opens reduce
+///     round `round = 1` (`<sliceId>.r1`).
 ///
 /// Reduce phase (`round >= 1`, local reviewer + seam gate):
-///   - `AssignSlice` -> `ReadyToReduce` (fresh context with typed
+///   - `AssignSlice` -> `ReadyToReduce` (fresh context with `parentSpec`, typed
 ///     `ChildResult[]`, fused commit, and combined check result).
 ///   - `reducer` chooses `SealSlice` (`SliceSealed`, fusing upward to parent),
 ///     `RepairSlice` with a typed `RepairSpec` (`SliceRepaired(outcome = "repairing")`,
@@ -56,11 +64,12 @@ type ChildResult = {
 ///     (`SliceFailed(outcome = "failed")`).
 ///
 /// Public: what every enactment ends by binding (`sliceId`..`outcome`).
-/// Private: branch-specific workspace, leaf, DAG, and reduce artifacts.
+/// Private: branch-specific workspace, specification, leaf, DAG, and reduce artifacts.
 protocol Slice {
   roles {
     lead: User;
     coordinator: Service;
+    specifier: Agent;
     worker: Agent;
     reducer: Agent;
   }
@@ -78,7 +87,10 @@ protocol Slice {
     checkCmd: String;
     contract: String;
     priorContext: String;
-    outcome: "sealed" | "decomposed" | "repairing" | "failed";
+    parentSpec: String;
+    outcome: "specified" | "sealed" | "decomposed" | "repairing" | "failed";
+    specWorkspace: String @private;
+    spec: String @private;
     workspace: String @private;
     unavailableReason: String @private;
     implSummary: String @private;
@@ -95,7 +107,7 @@ protocol Slice {
   }
 
   messages {
-    /// Assign a slice (`round == 0`) or a fresh reduce round (`round >= 1`) to the coordinator.
+    /// Assign a specify pass (`round == -1`), execution slice (`round == 0`), or reduce round (`round >= 1`).
     lead -> coordinator.AssignSlice {
       out sliceId;
       out taskId;
@@ -109,6 +121,7 @@ protocol Slice {
       out checkCmd;
       out contract;
       out priorContext;
+      out parentSpec;
     }
 
     /// Slice workspace could not be created: ends immediately as failed.
@@ -118,11 +131,51 @@ protocol Slice {
       in projectId;
       out unavailableReason;
       out outcome;
+      nil specWorkspace;
       nil workspace;
       nil combinedCommit;
     }
 
-    /// Slice workspace is ready on its own branch for the worker to implement or decompose.
+    /// Slice workspace is ready for read-only scope specification (`round == -1`).
+    coordinator -> specifier.ReadyToSpecify {
+      in sliceId;
+      in taskId;
+      in parentId;
+      in depth;
+      in round;
+      in baseCommit;
+      in goal;
+      in targetFiles;
+      in checkCmd;
+      in contract;
+      in priorContext;
+      out specWorkspace;
+      nil workspace;
+      nil unavailableReason;
+      nil combinedCommit;
+    }
+
+    /// Concrete, line-referenced scope & implementation spec produced read-only by the specifier.
+    specifier -> coordinator.Specified {
+      in sliceId;
+      in taskId;
+      in depth;
+      in goal;
+      in specWorkspace;
+      out spec;
+    }
+
+    /// Specification recorded (`outcome = "specified"`): coordinator opens execution (`round == 0`) with `parentSpec = spec`.
+    coordinator -> lead.SliceSpecified {
+      in sliceId;
+      in taskId;
+      in parentId;
+      in depth;
+      in spec;
+      out outcome;
+    }
+
+    /// Slice workspace is ready on its own branch for the worker to implement or decompose (`round == 0`).
     coordinator -> worker.Ready {
       in sliceId;
       in taskId;
@@ -135,12 +188,14 @@ protocol Slice {
       in checkCmd;
       in contract;
       in priorContext;
+      in parentSpec;
       out workspace;
+      nil specWorkspace;
       nil unavailableReason;
       nil combinedCommit;
     }
 
-    /// All children (or a surgical repair leaf) fused onto the slice branch: enter local review/reduce.
+    /// All children (or a surgical repair leaf) fused onto the slice branch: enter local review/reduce (`round >= 1`).
     coordinator -> reducer.ReadyToReduce {
       in sliceId;
       in taskId;
@@ -153,9 +208,11 @@ protocol Slice {
       in checkCmd;
       in contract;
       in priorContext;
+      in parentSpec;
       out childResults;
       out combinedCommit;
       out combinedCheck;
+      nil specWorkspace;
       nil workspace;
       nil unavailableReason;
       nil implSummary;

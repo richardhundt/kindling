@@ -16,7 +16,7 @@ verifiers:
 
 # Implement and Verify (Fresh-Context Stage)
 
-Execute the Stage 1 Implementation Spec directly — do not re-explore the whole codebase.
+Execute your specification (`spec` / `parentSpec`) and slice scope (`goal`, `targetFiles`, `contract`) directly — do not re-explore the whole codebase.
 
 1. Read only the exact line ranges you are about to modify (`shell_read_file(path, start_line=..., end_line=...)`).
 2. Apply each change with `shell_edit_file` (or `shell_write_file` for new files), including any required doc/rule updates and tests.

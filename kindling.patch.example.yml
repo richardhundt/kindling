@@ -65,6 +65,12 @@
       url: http://localhost:8000/v1
       name: your-chat-model
 
+- id: slice-specifier-agent
+  config:
+    model:
+      url: http://localhost:8000/v1
+      name: your-chat-model
+
 - id: slice-worker-agent
   config:
     model:

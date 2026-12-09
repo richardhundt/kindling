@@ -27,6 +27,7 @@ from kindling.slice import (
     SliceInfo,
     parse_and_validate_dag,
     root_slice_id,
+    spec_slice_id,
 )
 from kindling.workspace import Directory, Git, slice_workspace_id
 
@@ -83,6 +84,25 @@ def test_parse_and_validate_dag_checks_cycles_bounds_and_ids() -> None:
     with pytest.raises(DagValidationError, match="invalid child slice id"):
         parse_and_validate_dag(reserved, depth=0, max_depth=2, existing_slices=1, max_slices=8)
 
+    # Dotted task/parent-prefixed IDs are normalized cleanly across both id and dependsOn.
+    dotted = [
+        {"id": "fb-apply.s1", "goal": "Core", "dependsOn": []},
+        {"id": "fb-apply.s0.tests", "goal": "Tests", "dependsOn": ["fb-apply.s1"]},
+        {"id": "sub.docs", "goal": "Docs", "dependsOn": ["fb-apply.s1"]},
+    ]
+    norm = parse_and_validate_dag(
+        dotted,
+        depth=0,
+        max_depth=2,
+        existing_slices=1,
+        max_slices=8,
+        parent_id="fb-apply.s0",
+        task_id="fb-apply",
+    )
+    assert [s.id for s in norm] == ["s1", "tests", "sub-docs"]
+    assert norm[1].depends_on == ["s1"]
+    assert norm[2].depends_on == ["s1"]
+
 
 @pytest.mark.asyncio
 async def test_slice_depth_capability_guides_worker_and_reducer() -> None:
@@ -112,9 +132,16 @@ async def test_slice_depth_capability_guides_worker_and_reducer() -> None:
             if isinstance(p, UserPromptPart) and isinstance(p.content, str)
         ]
 
-    def _ctx(depth: int, round_num: int, templates: list[str], task_id: str = "T-1", requests: int = 0) -> Any:
+    def _ctx(
+        depth: int,
+        round_num: int,
+        templates: list[str],
+        task_id: str = "T-1",
+        requests: int = 0,
+        parent_spec: str = "",
+    ) -> Any:
         turn = {
-            "record": {"cells": [{"values": {"depth": depth, "round": round_num, "taskId": task_id}}]},
+            "record": {"cells": [{"values": {"depth": depth, "round": round_num, "taskId": task_id, "parentSpec": parent_spec}}]},
             "templates": [{"message": m} for m in templates],
         }
         return SimpleNamespace(usage=RunUsage(requests=requests), deps=SimpleNamespace(turn=turn))
@@ -174,6 +201,26 @@ async def test_slice_depth_capability_guides_worker_and_reducer() -> None:
     )
     red_pushed = _texts(await reducer_cap.before_model_request(_ctx(0, 1, ["SealSlice", "RepairSlice", "FailSlice"]), _req()))
     assert any("## Active Skill: reduce-and-review" in t for t in red_pushed)
+
+    # Specifier phase pushes `specify-slice` skill; post-spec root decomposer closes tools at request >= 4!
+    spec_cap = SliceDepthCapability(
+        SliceInfo(max_depth=2, max_children=5, max_slices=20, max_repairs=2, force_root_decompose=True),
+        catalog=catalog,
+        role="Slice/specifier",
+    )
+    spec_pushed = _texts(await spec_cap.before_model_request(_ctx(0, -1, ["Specified"]), _req()))
+    assert any("## Active Skill: specify-slice" in t for t in spec_pushed)
+    assert any("SCOPE SPECIFICATION" in t for t in spec_pushed)
+
+    post_spec_0 = await worker_cap.before_model_request(
+        _ctx(0, 0, ["Implemented", "Decompose"], parent_spec="## Scope\nEdit foo.py"), _req()
+    )
+    assert any("ALREADY" in t and "parentSpec" in t for t in _texts(post_spec_0))
+    post_spec_4 = await worker_cap.before_model_request(
+        _ctx(0, 0, ["Implemented", "Decompose"], requests=4, parent_spec="## Scope\nEdit foo.py"), _req()
+    )
+    assert list(post_spec_4.model_request_parameters.function_tools) == []
+    assert any("DECOMPOSER BUDGET REACHED" in t for t in _texts(post_spec_4))
 
 
 # -- End-to-end real-git integration helpers -----------------------------------------
@@ -268,26 +315,28 @@ def _build_kernel(
     return Kernel(plugins(entries), root=tmp_path)
 
 
-def _assign_root(runtime: Runtime, task_id: str, base_commit: str, goal: str) -> None:
+def _assign_root(runtime: Runtime, task_id: str, base_commit: str, goal: str, *, specify: bool = False) -> None:
     lead = runtime.acting("Slice/lead")
     opening = lead.opening()
     assert opening is not None
     [tpl] = [t for t in opening["templates"] if t["message"] == "AssignSlice"]
+    root_id = root_slice_id(task_id)
     tx = Engine.fill(
         tpl,
         {
-            "sliceId": root_slice_id(task_id),
+            "sliceId": spec_slice_id(root_id) if specify else root_id,
             "taskId": task_id,
             "projectId": "demo",
             "parentId": "",
             "depth": 0,
-            "round": 0,
+            "round": -1 if specify else 0,
             "baseCommit": base_commit,
             "goal": goal,
             "targetFiles": [],
             "checkCmd": "",
             "contract": "",
             "priorContext": "",
+            "parentSpec": "",
         },
     )
     assert lead.submit(tx, by="tester")["outcome"]["outcome"] == "accepted"
@@ -668,3 +717,85 @@ async def test_slice_persisted_check_readable_by_review_check(tmp_path: Path) ->
     assert "command: pytest -q" in text
     assert "result: failed" in text
     assert "AssertionError: boom" in text
+
+
+async def test_slice_specify_then_decompose_threads_parent_spec_to_children_and_reducer(tmp_path: Path) -> None:
+    """Root starts in specify phase (round=-1, T-SPEC.s0.spec), emits Specified(spec),
+    coordinator automatically opens T-SPEC.s0 (round=0, parentSpec=spec) and threads
+    parentSpec down to every DAG child and into Slice/reducer."""
+    repo = tmp_path / "repo"
+    base = _init_repo(repo)
+    data = tmp_path / "data"
+    data.mkdir()
+    await _setup_slice_kb(data / "kb")
+    workspaces = data / "workspaces"
+    seen_specs: dict[str, str] = {}
+
+    def specifier(turn: Any) -> Any:
+        by = {t["message"]: t for t in turn["templates"]}
+        sid = by["Specified"]["keys"]["sliceId"]
+        assert sid == "T-SPEC.s0.spec"
+        # Specifier worktree exists and holds repo files read-only.
+        tree = Path(Directory(workspaces).open(slice_workspace_id(sid)).tree)
+        assert (tree / "README.md").exists()
+        return Engine.fill(by["Specified"], {"spec": "PINNED SPEC: create hello.txt with 'world'"})
+
+    def worker(turn: Any) -> Any:
+        by = {t["message"]: t for t in turn["templates"]}
+        sid: str = by["Implemented"]["keys"]["sliceId"]
+        rec_vals = {k: v for cell in turn["record"]["cells"] for k, v in cell["values"].items()}
+        seen_specs[sid] = rec_vals.get("parentSpec", "")
+        tree = Path(Directory(workspaces).open(slice_workspace_id(sid)).tree)
+        if sid == "T-SPEC.s0":
+            return Engine.fill(
+                by["Decompose"],
+                {
+                    "dag": [
+                        {
+                            "id": "impl",
+                            "goal": "Implement hello.txt",
+                            "targetFiles": ["hello.txt"],
+                            "checkCmd": "",
+                            "contract": "Follow parentSpec",
+                            "dependsOn": [],
+                        }
+                    ]
+                },
+            )
+        if sid == "T-SPEC.s0.impl":
+            (tree / "hello.txt").write_text("world\n", encoding="utf-8")
+            return Engine.fill(by["Implemented"], {"implSummary": "wrote hello.txt"})
+        raise AssertionError(f"unexpected slice {sid}")
+
+    def reducer(turn: Any) -> Any:
+        by = {t["message"]: t for t in turn["templates"]}
+        sid = by["SealSlice"]["keys"]["sliceId"]
+        rec_vals = {k: v for cell in turn["record"]["cells"] for k, v in cell["values"].items()}
+        seen_specs[sid] = rec_vals.get("parentSpec", "")
+        return Engine.fill(by["SealSlice"], {"sealSummary": "Verified against parentSpec"})
+
+    kernel = _build_kernel(tmp_path, repo, max_depth=2, force_root_decompose=True)
+    await kernel.start(strict=True)
+    try:
+        runtime = kernel.get(Runtime)
+        with (
+            runtime.assign("Slice/specifier", specifier),
+            runtime.assign("Slice/worker", worker),
+            runtime.assign("Slice/reducer", reducer),
+        ):
+            _assign_root(runtime, "T-SPEC", base, "Add hello.txt", specify=True)
+            rows = await _wait_log(
+                data / "work.log",
+                lambda r: bool(_sent_matching(r, slice_id="T-SPEC.s0.r1", messages={"SliceSealed"})),
+            )
+    finally:
+        await kernel.stop()
+
+    assert bool(_sent_matching(rows, slice_id="T-SPEC.s0.spec", messages={"SliceSpecified"}))
+    assert not (workspaces / "trees" / "slice-T-SPEC.s0.spec").exists()
+    assert seen_specs == {
+        "T-SPEC.s0": "PINNED SPEC: create hello.txt with 'world'",
+        "T-SPEC.s0.impl": "PINNED SPEC: create hello.txt with 'world'",
+        "T-SPEC.s0.r1": "PINNED SPEC: create hello.txt with 'world'",
+    }
+    assert (repo / "hello.txt").read_text(encoding="utf-8") == "world\n"
