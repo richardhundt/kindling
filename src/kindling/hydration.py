@@ -15,7 +15,7 @@ skips redundant ``knowledge_*`` tool probing and goes straight to the workspace.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -23,8 +23,11 @@ from pydantic_ai import RunContext
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import ModelRequest, UserPromptPart
 from pydantic_ai.models import ModelRequestContext
-from tinderbox.knowledge import Entity, Knowledge, Ontology, Ref
+from tinderbox.knowledge import Entity, Knowledge, NotFoundError, Ontology, Ref
 from tinderbox.service import KnowledgeService
+from tinderbox.tools.knowledge import DESCRIPTIONS as _KB_DEFAULT_DESCRIPTIONS
+from tinderbox.tools.knowledge import KnowledgeTools
+from tinderbox.tools.plugin import KnowledgeToolsPlugin
 
 from kindling.workspace import parse_pass_id
 
@@ -93,6 +96,7 @@ def render_ontology_summary(ontology: Ontology, readable_types: Iterable[str] | 
         return ""
     lines = [
         "### Knowledge Base Schema (read-only via `knowledge_*` tools)",
+        "Repository code and docs live in Git (`shell_*` / `review_*`). Use the KB only for factory state (`Task`, `AcceptanceCriterion`), cross-run memory (`PassNote`, `Convention`), and pre-indexed `primitives.yaml` maps (`Component`, `Document`, `Section`) not already pushed in your Symbolic Context. Fetch a known entity by id with `knowledge_get(type, id)`.",
         "| Entity | Purpose | Relationships |",
         "| --- | --- | --- |",
     ]
@@ -400,3 +404,92 @@ class KbHydrationCapability(AbstractCapability[Any]):
         else:
             messages.append(ModelRequest(parts=[UserPromptPart(content=content)]))
         return replace(request_context, messages=messages)
+
+
+_KINDLING_KB_DESCRIPTIONS: dict[str, str] = {
+    **_KB_DEFAULT_DESCRIPTIONS,
+    "types": "List readable KB entity types, properties, and relationships (only needed if the schema table is absent).",
+    "find": (
+        "List entities of one type using optional PostgREST property filters in `query` "
+        '(e.g. {"status": "eq.open"}, {"kind": "eq.pitfall"}, {"order": "name.asc"}). '
+        "To fetch a single entity by id, prefer `knowledge_get(type, id)`. "
+        "Optional top-level `limit` caps the number of returned entities."
+    ),
+}
+
+
+class KindlingKnowledgeTools(KnowledgeTools):
+    """Ergonomic ``KnowledgeTools`` subclass fixing common LLM query-syntax friction.
+
+    - Accepts an optional top-level ``limit: int`` on ``find`` (in addition to
+      ``query["limit"]``), preventing ``extra_forbidden`` tool validation errors.
+    - Translates single-entity ``query={"id": "eq.<id>"}`` (or ``{"id": "<id>"}``)
+      calls into ``get(type, id)`` (returning ``[entity]`` or ``[]``) instead of
+      failing with ``'id' is not a property of '<Type>'``.
+    """
+
+    def __init__(
+        self,
+        service: KnowledgeService,
+        *,
+        prefix: str = "knowledge_",
+        descriptions: Mapping[str, str] | None = None,
+        limit: int = 20,
+    ) -> None:
+        merged = {**_KINDLING_KB_DESCRIPTIONS, **(descriptions or {})}
+        super().__init__(service, prefix=prefix, descriptions=merged, limit=limit)
+
+    async def find(
+        self,
+        ctx: RunContext[Any],
+        type: str,
+        query: dict[str, str] | None = None,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """
+        Args:
+            type: Entity type name from the KB schema (e.g. ``Task``, ``Component``, ``Convention``).
+            query: Optional PostgREST property filters (never filter on ``id``; use ``knowledge_get``).
+            limit: Optional maximum number of entities to return.
+        """
+        return await self.run_read(self._find_ergonomic(ctx, type, query, limit))
+
+    async def _find_ergonomic(
+        self,
+        ctx: RunContext[Any],
+        type: str,
+        query: dict[str, str] | None,
+        limit: int | None,
+    ) -> list[dict[str, Any]]:
+        q = dict(query or {})
+        if limit is not None and "limit" not in q:
+            q["limit"] = str(limit)
+        raw_id = q.get("id")
+        non_meta_keys = {k for k in q if k not in {"limit", "offset", "order", "select"}}
+        if isinstance(raw_id, str) and non_meta_keys == {"id"}:
+            other_ops = ("neq.", "gt.", "gte.", "lt.", "lte.", "like.", "ilike.", "in.", "is.")
+            if raw_id.startswith("eq."):
+                target_id = raw_id[3:]
+            elif not raw_id.startswith(other_ops):
+                target_id = raw_id
+            else:
+                target_id = ""
+            if target_id:
+                try:
+                    entity = await (await self.scoped_knowledge(ctx)).get(type, target_id)
+                    return [entity.model_dump()]
+                except NotFoundError:
+                    return []
+        return await self._find(ctx, type, q)
+
+
+class KindlingKnowledgeToolsPlugin(KnowledgeToolsPlugin):
+    """Firebox plugin exposing ``KindlingKnowledgeTools`` to configured roles."""
+
+    def tools(self, service: KnowledgeService) -> KnowledgeTools:
+        return KindlingKnowledgeTools(
+            service,
+            prefix=self.config.prefix,
+            descriptions=self.config.descriptions,
+            limit=self.config.limit,
+        )

@@ -1,0 +1,16 @@
+The record of your role in this enactment. It has what your role sent and received, and nothing else:
+{{ record | json }}
+
+The messages that you can send now (choose one during `decide`; the harness fills `protocol` and `keys` automatically):
+{% for offer in offers %}
+
+{{ loop.index }}. {{ offer.label }}{% if offer.label != offer.message %} (message `{{ offer.message }}`, keys {{ offer.copy["keys"] | json }}){% endif %}
+{% if offer.instruction %}
+   {{ offer.instruction }}
+{% endif %}
+{% if offer.reads %}
+   Reads from record: {{ offer.reads.keys() | join(", ") }}
+{% endif %}
+   Supply under "out": {% for supply in offer.supplies %}{{ supply.name }} ({{ supply.kind }}){% if supply.instruction %} — {{ supply.instruction }}{% endif %}{{ "; " if not loop.last }}{% endfor %}
+
+{% endfor %}

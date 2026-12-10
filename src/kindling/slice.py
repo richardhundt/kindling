@@ -474,6 +474,8 @@ class SliceCoordinatorConfig(RoleConfig):
     """When ``True``, run read-only ``Slice/specifier`` (`round=-1`) before root execution/decomposition."""
     merge_root_to_target: bool = False
     """When ``True``, merges a sealed root slice commit onto the project's target branch."""
+    max_parallel_slices: int = Field(default=0, ge=0)
+    """Optional cap on simultaneously dispatched child slices per parent DAG (0 = unlimited)."""
 
 
 # -- Slice actor & coordinator --------------------------------------------------------
@@ -1245,10 +1247,15 @@ class SliceCoordinator(RoleActor[SliceCoordinatorConfig]):
                         c.error = "blocked by failed dependency"
                         changed = True
 
-            # Dispatch every pending child whose dependencies are all sealed.
+            # Dispatch pending children whose dependencies are all sealed (respecting max_parallel_slices).
+            active_children = sum(1 for c in state.children if c.status == "dispatched")
+            cap = self.config.max_parallel_slices
             for c in state.children:
+                if cap > 0 and active_children >= cap:
+                    break
                 if c.status == "pending" and all(by_local[d].status == "sealed" for d in c.depends_on):
                     c.status = "dispatched"
+                    active_children += 1
                     self._bench.store.put(state)
                     self._submit_assign(
                         runtime,

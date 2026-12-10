@@ -1,0 +1,80 @@
+version: 1
+
+groups:
+  - id: core
+    name: Kernel & lifecycle
+  - id: config
+    name: Configuration & CLI
+
+primitives:
+  - id: kernel
+    group: core
+    name: Plugin kernel & dependency graph
+    summary: >-
+      Core `Group` and `Kernel` runtime managing plugin dependency resolution,
+      mounting/unmounting order, live `apply()` reconciliation, and lifecycle
+      supervision.
+    code:
+      - src/firebox/kernel.py
+    docs:
+      - docs/kernel.md
+    adrs: []
+    test_cmd: python -m pytest tests/test_kernel.py tests/test_changes.py -q
+    invariants:
+      - Plugin mounting follows topological dependency order (`needs`).
+      - Live `apply()` validates changes before mutating running kernel state.
+
+  - id: group
+    group: core
+    name: Declarative plugin groups & includes
+    summary: >-
+      `GroupOf` and `GroupConfig` plugins supporting inline entries, included
+      YAML files, nested groups, and scoped isolation boundaries.
+    code:
+      - src/firebox/group.py
+    docs:
+      - docs/kernel.md
+    adrs: []
+    test_cmd: python -m pytest tests/test_groups.py -q
+    invariants:
+      - Group plugins expose resolved children via `declared_group(root)`.
+
+  - id: plugin
+    group: core
+    name: Plugin base & context API
+    summary: >-
+      `Plugin`, `PluginConfig`, `Context`, and service registration/cleanup
+      primitives (`provide`, `get`, `enter`, `at_close`, `spawn`).
+    code:
+      - src/firebox/plugin.py
+    docs:
+      - docs/kernel.md
+    adrs: []
+    test_cmd: python -m pytest tests/test_kernel.py -q
+
+  - id: events
+    group: core
+    name: Event bus & hooks
+    summary: >-
+      Typed pub/sub event bus and `on` / `around` interception hooks used for
+      lifecycle traces and middleware.
+    code:
+      - src/firebox/events.py
+    docs:
+      - docs/kernel.md
+    adrs: []
+    test_cmd: python -m pytest tests/test_events.py -q
+
+  - id: config-cli
+    group: config
+    name: Configuration loader & CLI
+    summary: >-
+      YAML deployment loader, entry-point plugin discovery, patch overlays, and
+      the `python -m firebox` command-line entrypoint with SIGHUP reload.
+    code:
+      - src/firebox/config.py
+      - src/firebox/__main__.py
+    docs:
+      - docs/kernel.md
+    adrs: []
+    test_cmd: python -m pytest tests/test_config.py tests/test_cli.py -q

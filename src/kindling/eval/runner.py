@@ -41,6 +41,7 @@ from tinderbox.runtime import AgentEvent, Runtime
 from tinderbox.service import KnowledgeService
 from tinderbox.trajectory import SqliteTrajectories
 
+from kindling.makeup import NoSuchDocument, find_makeup_file, sync_makeup_to_knowledge
 from kindling.workshop import pass_id as make_pass_id
 
 from kindling.eval.diagnostics import (
@@ -387,6 +388,29 @@ def _reserve_port(reserved: set[int]) -> int:
     return port
 
 
+async def _seed_eval_kb(
+    knowledge: Any,
+    *,
+    project_id: str,
+    clone_dir: Path,
+    source_repo: Path,
+    root: Path,
+) -> dict[str, int] | None:
+    """Seed an ephemeral eval KB with a repo's ``primitives.yaml`` makeup if available."""
+    makeup_path = find_makeup_file(clone_dir)
+    if makeup_path is None:
+        fallback = root / "evals" / "makeups" / f"{source_repo.name}.primitives.yaml"
+        if fallback.is_file():
+            makeup_path = fallback
+    if makeup_path is None:
+        return None
+    try:
+        return await sync_makeup_to_knowledge(knowledge, makeup_path, project_id, project_id, root=clone_dir)
+    except NoSuchDocument as exc:
+        print(f"  [eval:kb] skipped makeup for {project_id}: {exc}", flush=True)
+        return None
+
+
 async def run_eval_with_actor(
     tasks: Sequence[BenchmarkTask],
     *,
@@ -400,6 +424,7 @@ async def run_eval_with_actor(
     workshop_overrides: dict[str, Any] | None = None,
     passes: int = 1,
     jobs: int = 1,
+    seed_kb: bool = True,
     timeout_per_task: float = 300.0,
     stream: bool = False,
     harness_patch_text: str | None = None,
@@ -463,12 +488,14 @@ async def run_eval_with_actor(
                     await service.administration.load(work_proto_json)
                     for scope in ("Project:read", "Project:write", "Component:read", "Task:read", "Task:write", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "PassNote:write", "Convention:read", "Convention:write", "knowledge.marks:read", "knowledge.marks:write"):
                         await service.administration.grant("bridge", scope)
-                    for scope in ("Project:read", "Component:read", "Task:read", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "PassNote:write", "Convention:read"):
+                    for scope in ("Project:read", "Component:read", "Document:read", "Section:read", "Task:read", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "PassNote:write", "Convention:read"):
                         await service.administration.grant("Work/specifier", scope)
                         await service.administration.grant("Work/worker", scope)
-                    for scope in ("Project:read", "Component:read", "Task:read", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "Convention:read", "Convention:write"):
+                    for scope in ("Project:read", "Component:read", "Document:read", "Section:read", "Task:read", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "Convention:read", "Convention:write"):
                         await service.administration.grant("Work/reviewer", scope)
                     await service.knowledge.put("Project", {"project_id": task.id, "name": task.id, "branch": "eval"})
+                    if seed_kb:
+                        await _seed_eval_kb(service.knowledge, project_id=task.id, clone_dir=clone_dir, source_repo=source_repo, root=root)
                     await service.knowledge.put(
                         "Task",
                         {"task_id": task.id, "title": task.title, "brief": task.brief},
@@ -497,7 +524,7 @@ async def run_eval_with_actor(
                             **(workshop_overrides or {}),
                         },
                     ),
-                    Entry(id="knowledge-tools", name="knowledge-tools", config={"roles": ["Work/specifier", "Work/worker", "Work/reviewer"]}),
+                    Entry(id="knowledge-tools", name="kindling.hydration:KindlingKnowledgeToolsPlugin", config={"roles": ["Work/specifier", "Work/worker", "Work/reviewer"]}),
                     Entry(
                         id="bridge",
                         name="bridge",
@@ -734,8 +761,10 @@ async def run_eval_with_slice(
     max_children: int = 5,
     max_slices: int = 20,
     max_repairs: int = 2,
+    max_parallel_slices: int = 0,
     force_root_decompose: bool = False,
     specify_root: bool = True,
+    seed_kb: bool = True,
     jobs: int = 1,
     timeout_per_slice: float = 600.0,
     stream: bool = False,
@@ -810,13 +839,15 @@ async def run_eval_with_slice(
                 with KnowledgeService.create(kb_dir, ontology) as service:
                     await service.administration.load(work_proto_json)
                     await service.administration.load(slice_proto_json)
-                    for scope in ("Project:read", "Component:read", "Task:read", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "Convention:read"):
+                    for scope in ("Project:read", "Component:read", "Document:read", "Section:read", "Task:read", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "Convention:read"):
                         await service.administration.grant("Slice/specifier", scope)
-                    for scope in ("Project:read", "Component:read", "Task:read", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "PassNote:write", "Convention:read"):
+                    for scope in ("Project:read", "Component:read", "Document:read", "Section:read", "Task:read", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "PassNote:write", "Convention:read"):
                         await service.administration.grant("Slice/worker", scope)
-                    for scope in ("Project:read", "Component:read", "Task:read", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "Convention:read"):
+                    for scope in ("Project:read", "Component:read", "Document:read", "Section:read", "Task:read", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "Convention:read"):
                         await service.administration.grant("Slice/reducer", scope)
                     await service.knowledge.put("Project", {"project_id": task.id, "name": task.id, "branch": "eval"})
+                    if seed_kb:
+                        await _seed_eval_kb(service.knowledge, project_id=task.id, clone_dir=clone_dir, source_repo=source_repo, root=root)
                     await service.knowledge.put("Task", {"task_id": task.id, "title": task.title, "brief": task.brief})
                     await service.knowledge.link(Ref(type="Task", id=task.id), "of_project", Ref(type="Project", id=task.id))
 
@@ -851,12 +882,13 @@ async def run_eval_with_slice(
                             "max_children": max_children,
                             "max_slices": max_slices,
                             "max_repairs": max_repairs,
+                            "max_parallel_slices": max_parallel_slices,
                             "force_root_decompose": force_root_decompose,
                             "specify_root": specify_root and slice_specifier_entry is not None,
                             "merge_root_to_target": True,
                         },
                     ),
-                    Entry(id="knowledge-tools", name="knowledge-tools", config={"roles": ["Slice/specifier", "Slice/worker", "Slice/reducer"]}),
+                    Entry(id="knowledge-tools", name="kindling.hydration:KindlingKnowledgeToolsPlugin", config={"roles": ["Slice/specifier", "Slice/worker"]}),
                     Entry(id="shell-readonly", name="kindling.shell:ShellMcp", config={"roles": ["Slice/specifier"], "module": "kindling.shell", "prefix": "shell", "read_only": True, "run_limit": 30}),
                     Entry(id="shell", name="kindling.shell:ShellMcp", config={"roles": ["Slice/worker"], "module": "kindling.shell", "prefix": "shell", "run_limit": 30}),
                     Entry(id="review", name="kindling.review:ReviewMcp", config={"roles": ["Slice/reducer"], "module": "kindling.review", "prefix": "review"}),

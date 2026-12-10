@@ -800,6 +800,8 @@ def eval_run(
     max_children: Annotated[int, typer.Option("--max-children", help="Max children per Decompose fan-out when using --slice-depth.")] = 5,
     max_slices: Annotated[int, typer.Option("--max-slices", help="Task-wide safety circuit breaker for total slices when using --slice-depth.")] = 20,
     max_repairs: Annotated[int, typer.Option("--max-repairs", help="Max repair rounds per slice node when using --slice-depth.")] = 2,
+    max_parallel_slices: Annotated[int, typer.Option("--max-parallel-slices", min=0, help="Cap simultaneously dispatched child slices per DAG (0 = unlimited).")] = 0,
+    seed_kb: Annotated[bool, typer.Option("--seed-kb/--no-seed-kb", help="Seed ephemeral eval KB with each repo's primitives.yaml makeup when available.")] = True,
     no_thinking: Annotated[bool, typer.Option("--no-thinking", help="Disable reasoning/thinking tokens via chat_template_kwargs.enable_thinking=false.")] = False,
     request_limit: Annotated[int | None, typer.Option("--request-limit", help="Override worker / slice-worker request_limit for quick experiments.")] = None,
     jobs: Annotated[int, typer.Option("--jobs", "-j", min=1, help="Number of benchmark tasks to execute concurrently.")] = 1,
@@ -883,8 +885,10 @@ def eval_run(
                 max_children=max_children,
                 max_slices=max_slices,
                 max_repairs=max_repairs,
+                max_parallel_slices=max_parallel_slices,
                 force_root_decompose=force_root_decompose,
                 specify_root=not no_specify,
+                seed_kb=seed_kb,
                 jobs=jobs,
                 timeout_per_slice=timeout,
                 stream=stream,
@@ -894,6 +898,8 @@ def eval_run(
                     "patch": str(patch) if patch else None,
                     "no_thinking": no_thinking,
                     "request_limit": request_limit,
+                    "max_parallel_slices": max_parallel_slices,
+                    "seed_kb": seed_kb,
                 },
             )
         )
@@ -920,6 +926,7 @@ def eval_run(
             workshop_overrides=workshop_overrides,
             passes=passes,
             jobs=jobs,
+            seed_kb=seed_kb,
             timeout_per_task=timeout,
             stream=stream,
             harness_patch_text=patch_text,
@@ -929,6 +936,7 @@ def eval_run(
                 "with_reviewer": with_reviewer,
                 "no_thinking": no_thinking,
                 "request_limit": request_limit,
+                "seed_kb": seed_kb,
             },
         )
     )

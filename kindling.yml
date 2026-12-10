@@ -83,9 +83,9 @@
 # -- Shared agent toolsets (knowledge base, sandboxed shell, read-only review) ----
 
 - id: knowledge-tools
-  name: knowledge-tools
+  name: kindling.hydration:KindlingKnowledgeToolsPlugin
   config:
-    roles: [Work/specifier, Work/worker, Plan/planner, Work/reviewer, Integrate/resolver, Integrate/reviewer, Slice/specifier, Slice/worker, Slice/reducer]
+    roles: [Work/specifier, Work/worker, Plan/planner, Work/reviewer, Integrate/resolver, Integrate/reviewer, Slice/specifier, Slice/worker]
 
 - id: shell-readonly
   name: kindling.shell:ShellMcp
@@ -161,7 +161,7 @@
     settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: true}
 
 - id: planner-agent
-  name: agent
+  name: kindling.actors:SkillAwareAgentRole
   config:
     role: Plan/planner
     prompts: prompts/planner
@@ -182,7 +182,7 @@
     settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: true}
 
 - id: reviewer-agent
-  name: agent
+  name: kindling.actors:SkillAwareAgentRole
   config:
     role: Work/reviewer
     prompts: prompts/reviewer
@@ -221,7 +221,7 @@
       actionable: Is this task specific and actionable enough for an engineer to implement without asking clarifying questions?
 
 - id: resolver-agent
-  name: agent
+  name: kindling.actors:SkillAwareAgentRole
   config:
     role: Integrate/resolver
     prompts: prompts/resolver
@@ -239,7 +239,7 @@
     settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: true}
 
 - id: integrate-reviewer-agent
-  name: agent
+  name: kindling.actors:SkillAwareAgentRole
   config:
     role: Integrate/reviewer
     prompts: prompts/integrate-reviewer

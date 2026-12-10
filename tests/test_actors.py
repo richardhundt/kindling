@@ -117,16 +117,17 @@ async def test_spec_then_implement_isolates_context_and_filters_tools() -> None:
         # Call 4 (Stage 2 implement): finish with summary.
         if call_idx == 4:
             return ModelResponse(parts=[TextPart(content="Edited alpha.py and verified tests.")])
-        # Call 5 (decide): emit Patch transaction (wrapped in union if multiple templates exist).
-        data = {
-            "protocol": protocol.content_hash,
-            "message": "Patch",
-            "keys": {"passId": "T-1.p1"},
-            "out": {"patch": "Updated alpha.py per Stage 1 spec."},
-        }
+        # Call 5 (decide): emit supply-only decision — harness stamps protocol and keys.
         held = info.model_request_parameters.output_object
-        several = held is not None and "result" in held.json_schema.get("properties", {})
-        payload = {"result": {"kind": "Patch", "data": data}} if several else data
+        assert held is not None
+        assert "decision" in held.json_schema.get("properties", {})
+        assert "result" not in held.json_schema.get("properties", {})
+        payload = {
+            "decision": {
+                "message": "Patch",
+                "out": {"patch": "Updated alpha.py per Stage 1 spec."},
+            }
+        }
         return ModelResponse(parts=[TextPart(content=json.dumps(payload))])
 
     actor = SpecThenImplementActor(
@@ -140,6 +141,9 @@ async def test_spec_then_implement_isolates_context_and_filters_tools() -> None:
 
     tx = await actor(turn)  # type: ignore[arg-type]
     assert tx["message"] == "Patch"
+    assert tx["protocol"] == protocol.content_hash
+    assert tx["keys"] == {"passId": "T-1.p1"}
+    assert tx["out"] == {"patch": "Updated alpha.py per Stage 1 spec."}
     assert call_idx == 5
 
     # Stage 1 saw ONLY read-only tools (no edit_file or run).
@@ -187,3 +191,155 @@ def test_spec_then_implement_role_loads_config_and_injects_skill_catalog(tmp_pat
     assert "Base brief." in effective
     assert "`specify`: Produce a concise spec." in effective
     assert "skills_read(name)" in effective
+
+
+@pytest.mark.asyncio
+async def test_supply_only_actor_prompts_and_strict_schema() -> None:
+    from pydantic_ai.profiles.openai import OpenAIJsonSchemaTransformer
+
+    from kindling.actors import KindlingPrompts, SupplyOnlyAgentActor
+
+    repo_root = Path(__file__).resolve().parent.parent
+    protocol = _protocol()
+    turn = _sample_turn(protocol)
+    prompts = KindlingPrompts(
+        directory=repo_root / "prompts" / "worker",
+        defaults_dir=repo_root / "prompts" / "_defaults",
+    )
+    actor = SupplyOnlyAgentActor(protocol, "test", prompts=prompts)
+    ctx = actor.context(turn)  # type: ignore[arg-type]
+
+    # 1. Deduplicated turn.jinja renders record once without repeating `It reads:` JSON or `Copy:`.
+    rendered_turn = prompts.turn(ctx)
+    assert "It reads:" not in rendered_turn
+    assert "Copy:" not in rendered_turn
+    assert "Reads from record:" in rendered_turn
+    assert rendered_turn.count("Update alpha.py line 10") == 1
+
+    # 2. decide.jinja states the exact flat JSON shape matching the XGrammar schema.
+    rendered_decide = prompts.decide(ctx)
+    assert '{"decision": {"message":' in rendered_decide
+    assert 'Do NOT include "protocol", "keys"' in rendered_decide
+
+    # 3. Output schema is OpenAI strict-compatible with no synthetic `result`/`kind`/`data` wrapper.
+    spec = actor.build_output_spec(ctx)
+    schema = spec.outputs[0].__pydantic_core_schema__ if hasattr(spec.outputs[0], "__pydantic_core_schema__") else None
+    from pydantic_ai import Agent
+
+    raw_schema = Agent("test", output_type=spec)._output_schema.object_def.json_schema
+    assert "decision" in raw_schema["properties"]
+    assert "result" not in raw_schema["properties"]
+    transformer = OpenAIJsonSchemaTransformer(raw_schema, strict=True)
+    transformer.walk()
+    assert transformer.is_strict_compatible is True
+
+
+@pytest.mark.asyncio
+async def test_kindling_knowledge_tools_ergonomics_and_role_filtering(tmp_path: Path) -> None:
+    import yaml
+    from types import SimpleNamespace
+    from tinderbox.knowledge import Ontology
+    from tinderbox.service import KnowledgeService
+
+    from kindling.actors import SliceAwareAgentRole, _filter_redundant_tools
+    from kindling.hydration import KindlingKnowledgeTools
+
+    repo_root = Path(__file__).resolve().parent.parent
+    ontology = Ontology.model_validate(yaml.safe_load((repo_root / "ontology.yml").read_text(encoding="utf-8")))
+    work_proto_json = json.loads(WORK_PROTO.read_text(encoding="utf-8"))
+    protocol = _protocol()
+
+    with KnowledgeService.create(tmp_path / "kb", ontology) as service:
+        await service.administration.load(work_proto_json)
+        await service.administration.grant("Work/worker", "Task:read")
+        await service.knowledge.put("Task", {"task_id": "t-1", "title": "One", "brief": "Fix bug"})
+        await service.knowledge.put("Task", {"task_id": "t-2", "title": "Two", "brief": "Add test"})
+
+        from pydantic_ai import RunContext
+        from pydantic_ai.models.test import TestModel
+        from pydantic_ai.usage import RunUsage
+
+        kb_tools = KindlingKnowledgeTools(service)
+        fake_ctx: Any = RunContext(
+            deps=SimpleNamespace(protocol=protocol, turn={"role": "worker"}),
+            model=TestModel(),
+            usage=RunUsage(),
+        )
+
+        # Top-level limit works without extra_forbidden.
+        limited = await kb_tools.find(fake_ctx, "Task", limit=1)  # type: ignore[arg-type]
+        assert len(limited) == 1
+
+        # Filtering by id via PostgREST `eq.` or bare id routes cleanly to get().
+        by_eq = await kb_tools.find(fake_ctx, "Task", query={"id": "eq.t-1"})  # type: ignore[arg-type]
+        assert len(by_eq) == 1 and by_eq[0]["id"] == "t-1"
+        by_bare = await kb_tools.find(fake_ctx, "Task", query={"id": "t-2"})  # type: ignore[arg-type]
+        assert len(by_bare) == 1 and by_bare[0]["id"] == "t-2"
+        missing = await kb_tools.find(fake_ctx, "Task", query={"id": "eq.does-not-exist"})  # type: ignore[arg-type]
+        assert missing == []
+
+        # SliceAwareAgentRole hides knowledge_types + skills_list/skills_read when all skills are pushed.
+        skills_dir = tmp_path / "skills"
+        (skills_dir / "reduce-and-review").mkdir(parents=True)
+        (skills_dir / "reduce-and-review" / "SKILL.md").write_text(
+            "---\nname: reduce-and-review\ndescription: Review.\nroles: [Slice/reducer]\nwhen: [reduce]\n---\n# Review\n",
+            encoding="utf-8",
+        )
+        catalog = SkillCatalog.load(skills_dir)
+        loaded = plugins(
+            [
+                Entry(
+                    id="reducer",
+                    name="kindling.actors:SliceAwareAgentRole",
+                    config={"role": "Slice/reducer", "model": {"name": "demo"}, "brief": "Reducer brief."},
+                )
+            ]
+        )
+        role = loaded["reducer"]
+        assert isinstance(role, SliceAwareAgentRole)
+        hidden = role._hidden_tool_names(catalog, has_kb_tools=False)
+        assert {"knowledge_types", "skills_list", "skills_read"} <= hidden
+        # Without KB tools, ontology schema table is omitted from reducer brief.
+        brief_no_kb = role._effective_brief(catalog, ontology=ontology, has_kb_tools=False)
+        assert "Knowledge Base Schema" not in brief_no_kb
+        brief_with_kb = role._effective_brief(catalog, ontology=ontology, has_kb_tools=True)
+        assert "Knowledge Base Schema" in brief_with_kb
+        assert "Repository code and docs live in Git" in brief_with_kb
+
+        filtered = _filter_redundant_tools([kb_tools], hide_names=frozenset({"knowledge_types"}))
+        offered = await filtered[0].get_tools(fake_ctx)  # type: ignore[arg-type]
+        assert "knowledge_types" not in offered
+        assert "knowledge_get" in offered and "knowledge_find" in offered
+
+
+@pytest.mark.asyncio
+async def test_eval_kb_seeding_uses_fallback_makeups(tmp_path: Path) -> None:
+    import yaml
+    from tinderbox.knowledge import Ontology
+    from tinderbox.service import KnowledgeService
+
+    from kindling.eval.runner import _seed_eval_kb
+
+    repo_root = Path(__file__).resolve().parent.parent
+    ontology = Ontology.model_validate(yaml.safe_load((repo_root / "ontology.yml").read_text(encoding="utf-8")))
+
+    # Create a minimal fake firebox checkout containing docs/kernel.md and src/firebox/kernel.py
+    clone_dir = tmp_path / "firebox-clone"
+    (clone_dir / "docs").mkdir(parents=True)
+    (clone_dir / "src" / "firebox").mkdir(parents=True)
+    (clone_dir / "docs" / "kernel.md").write_text("# Kernel\n\n## Lifecycle\nMounts plugins.\n", encoding="utf-8")
+    (clone_dir / "src" / "firebox" / "kernel.py").write_text("# kernel\n", encoding="utf-8")
+
+    with KnowledgeService.create(tmp_path / "kb", ontology) as service:
+        await service.knowledge.put("Project", {"project_id": "fb-demo", "name": "fb-demo", "branch": "eval"})
+        counts = await _seed_eval_kb(
+            service.knowledge,
+            project_id="fb-demo",
+            clone_dir=clone_dir,
+            source_repo=tmp_path / "firebox",
+            root=repo_root,
+        )
+        assert counts is not None
+        assert counts["components"] >= 5
+        assert counts["documents"] >= 1
+        assert counts["sections"] >= 2

@@ -1,0 +1,101 @@
+version: 1
+
+groups:
+  - id: language
+    name: Model & AIL compiler
+  - id: execution
+    name: Engine, driver & verifier
+  - id: wire
+    name: Document & adapters
+
+primitives:
+  - id: model
+    group: language
+    name: Protocol domain model & rules
+    summary: >-
+      Canonical protocol AST (`Protocol`, `Message`, `Parameter`, `ScalarType`,
+      `StructType`, `EnumType`, `RefType`) and structural validation rules
+      (`CONF-*`, `TYP-*`, `MSG-*`).
+    code:
+      - src/flint/model/
+      - src/charter/model/
+    docs:
+      - docs/specification.md
+    adrs: []
+    test_cmd: python -m pytest tests/wire/test_protocol_rules.py tests/wire/test_charter_refusals.py -q
+    invariants:
+      - Validation failures raise `RuleBroken` carrying the exact specification rule ID.
+
+  - id: ail
+    group: language
+    name: AIL parser & compiler
+    summary: >-
+      Parser and compiler lowering human-authored BSPL/AIL protocol sources
+      into the canonical wire protocol representation and reporting compile-time
+      type and structural errors.
+    code:
+      - src/flint/ail/
+      - src/charter/ail/
+    docs:
+      - docs/specification.md
+    adrs: []
+    test_cmd: python -m pytest tests/bspl -q
+
+  - id: engine
+    group: execution
+    name: Reference protocol engine & record reader
+    summary: >-
+      Stateless peer record reader (`Reading`, `_check_rec_*` rules), ordering
+      checks, template enumeration, and transaction decision acceptance.
+    code:
+      - src/flint/engine/
+      - src/charter/engine/
+    docs:
+      - docs/specification.md
+    adrs: []
+    test_cmd: python -m pytest tests/engine -q
+    invariants:
+      - Every `InvalidRecord("REC-n", ...)` raise sits inside `_check_rec_n`.
+
+  - id: driver
+    group: execution
+    name: Conformance driver & CLI
+    summary: >-
+      Reference CLI driver executing protocol verification, record checking,
+      and conformance test runs against vector suites.
+    code:
+      - src/flint/driver/
+      - src/charter/driver/
+    docs:
+      - docs/specification.md
+    adrs: []
+    test_cmd: python -m pytest tests/conformance -q
+
+  - id: document
+    group: wire
+    name: Wire document & integrity loader
+    summary: >-
+      JSON wire-format protocol document reader, content-hash integrity checks,
+      and canonical serialization.
+    code:
+      - src/flint/document/
+      - src/charter/document/
+      - src/charter/protocol/
+    docs:
+      - docs/specification.md
+    adrs: []
+    test_cmd: python -m pytest tests/wire/test_document.py tests/wire/test_reader_kinds.py -q
+
+  - id: adapters
+    group: wire
+    name: JSON Schema & text adapters
+    summary: >-
+      Adapters projecting protocol messages and supply parameters into strict
+      JSON Schemas (`Schemas`) and human-readable text summaries.
+    code:
+      - src/flint/adapters/
+      - src/charter/adapters/
+    docs:
+      - docs/specification.md
+    adrs: []
+    test_cmd: python -m pytest tests/engine -q

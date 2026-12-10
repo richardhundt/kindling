@@ -17,11 +17,14 @@ import hashlib
 import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, ClassVar, cast
 
+from charter.engine.types import Transaction
 from charter.model.protocol import Protocol
 from firebox import Context, Plugin
-from pydantic_ai import Agent, RunContext, capture_run_messages
+from jinja2 import ChoiceLoader, FileSystemLoader
+from pydantic_ai import Agent, ModelRetry, NativeOutput, RunContext, StructuredDict, capture_run_messages
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.messages import ModelMessage, ModelResponse
@@ -82,7 +85,106 @@ def _with_request_limit(limits: UsageLimits, request_limit: int | None) -> Usage
     return replace(limits, request_limit=request_limit)
 
 
-class SpecThenImplementActor(AgentActor):
+class KindlingPrompts(Prompts):
+    """``Prompts`` loader that layers Kindling shared defaults between role overrides and Tinderbox defaults."""
+
+    def __init__(
+        self,
+        *,
+        directory: str | Path | None = None,
+        defaults_dir: str | Path | None = None,
+        templates: Mapping[str, str] | None = None,
+    ) -> None:
+        super().__init__(directory=directory, templates=templates)
+        if defaults_dir is not None and Path(defaults_dir).is_dir():
+            assert isinstance(self.environment.loader, ChoiceLoader)
+            loaders = list(self.environment.loader.loaders)
+            loaders.insert(-1, FileSystemLoader(str(defaults_dir)))
+            self.environment.loader = ChoiceLoader(loaders)
+
+
+class SupplyOnlyAgentActor(AgentActor):
+    """``AgentActor`` that populates fixed protocol headers deterministically and uses a flat XGrammar-safe decide schema.
+
+    Instead of passing a list of transaction schemas to ``NativeOutput`` (which
+    causes Pydantic AI to wrap multi-offer unions in an undocumented
+    ``{"result": {"kind": ..., "data": ...}}`` envelope) and asking the model to
+    echo ``protocol`` hashes and ``keys``, this actor asks ONLY for:
+
+        {"decision": {"message": "<offer.label>", "out": {<supply fields>}}}
+
+    ``validate_decision`` then stamps ``offer.copy`` (``protocol``, ``message``,
+    ``keys``) deterministically and validates the full ``Transaction`` through
+    Charter's engine.
+    """
+
+    def build_output_spec(self, context: TurnContext) -> NativeOutput[Any]:
+        """Build a single strict-compatible ``StructuredDict`` over ``offer.label`` + ``self.schemas.supply(template)``."""
+        branches = [
+            {
+                "type": "object",
+                "properties": {
+                    "message": {"type": "string", "const": offer.label},
+                    "out": self.schemas.supply(template),
+                },
+                "required": ["message", "out"],
+                "additionalProperties": False,
+            }
+            for offer, template in zip(context.offers, context.turn["templates"])
+        ]
+        decision_schema: dict[str, Any] = branches[0] if len(branches) == 1 else {"anyOf": branches}
+        root_schema: dict[str, Any] = {
+            "type": "object",
+            "properties": {"decision": decision_schema},
+            "required": ["decision"],
+            "additionalProperties": False,
+        }
+        return NativeOutput(StructuredDict(root_schema, name="decision"), name="decision")
+
+    def validate_decision(self, ctx: RunContext[TurnContext], payload: dict[str, Any]) -> Transaction:
+        """Assemble the full Charter ``Transaction`` from ``payload['decision']`` and validate via the engine."""
+        context = ctx.deps
+        turn = context.turn
+        inner = payload.get("decision") if isinstance(payload, dict) else None
+        if not isinstance(inner, dict) or set(inner) != {"message", "out"}:
+            raise ModelRetry(
+                self.prompts.refused(
+                    context,
+                    'expected {"decision": {"message": "<offer>", "out": {...}}} with no extra fields',
+                )
+            )
+        label = inner.get("message")
+        by_label = {offer.label: offer for offer in context.offers}
+        offer = by_label.get(label) if isinstance(label, str) else None
+        if offer is None:
+            valid = ", ".join(by_label)
+            raise ModelRetry(
+                self.prompts.refused(
+                    context,
+                    f"unknown message {label!r}; choose one of: {valid}",
+                )
+            )
+        out_values = inner.get("out")
+        if not isinstance(out_values, dict):
+            raise ModelRetry(self.prompts.refused(context, '"out" must be a JSON object'))
+        transaction: dict[str, Any] = {
+            "protocol": offer.copy["protocol"],
+            "message": offer.copy["message"],
+            "keys": dict(offer.copy["keys"]),
+            "out": out_values,
+        }
+        outcome = self.engine.decide(turn["record"], transaction)
+        if outcome["outcome"] != "accepted":
+            raise ModelRetry(
+                self.prompts.refused(
+                    context,
+                    "the engine does not accept it: " + json.dumps(outcome, ensure_ascii=False, sort_keys=True),
+                )
+            )
+        return cast(Transaction, transaction)
+
+
+class SpecThenImplementActor(SupplyOnlyAgentActor):
     """Two-stage ``AgentActor`` separating read-only spec expansion from fresh-context implementation."""
 
     def __init__(
@@ -205,18 +307,56 @@ class SpecThenImplementActor(AgentActor):
         return self.trim_incomplete_messages(impl_messages)
 
 
-class SkillAwareAgentRole(AgentRole):
-    """``AgentRole`` subclass that appends the role's ``SkillCatalog`` index to its brief
-    and attaches ``KbHydrationCapability`` so symbolic KB context is pushed at turn start.
+def _filter_redundant_tools(
+    toolsets: Sequence[AbstractToolset[TurnContext]],
+    *,
+    hide_names: frozenset[str],
+) -> list[AbstractToolset[TurnContext]]:
+    if not hide_names:
+        return list(toolsets)
 
-    Used by in-band protocol roles such as ``Work/specifier`` and ``Work/worker``
-    so each role knows which procedural skills it can load via ``skills_read``
-    while keeping system prompts compact and eliminating redundant KB probing.
+    def _allow(_ctx: RunContext[TurnContext], tool_def: ToolDefinition) -> bool:
+        return tool_def.name not in hide_names
+
+    return [FilteredToolset(ts, _allow) for ts in toolsets]
+
+
+def _has_knowledge_toolset(toolsets: Toolsets, role: str) -> bool:
+    for ts in toolsets.of(role):
+        tools = getattr(ts, "tools", None)
+        if isinstance(tools, Mapping) and any(str(name).startswith("knowledge_") for name in tools):
+            return True
+    return False
+
+
+class SkillAwareAgentRole(AgentRole):
+    """``AgentRole`` subclass using ``SupplyOnlyAgentActor``, ``KindlingPrompts``,
+    ``SkillCatalog`` indexing, and ``KbHydrationCapability``.
     """
 
     needs = (Runtime, Toolsets, SkillCatalog, KnowledgeService, WorkshopInfo)
+    kind: ClassVar[type[AgentActor]] = SupplyOnlyAgentActor
 
-    def _effective_brief(self, catalog: SkillCatalog, *, ontology: Any | None = None) -> str:
+    def prompts(self, root: Path) -> Prompts:
+        """Load role-specific prompts layered over Kindling shared supply-only defaults."""
+        directory = (Path(self.config.prompts) if Path(self.config.prompts).is_absolute() else root / self.config.prompts) if self.config.prompts is not None else None
+        candidates: list[Path] = []
+        if directory is not None:
+            candidates.append(directory.parent / "_defaults")
+        candidates.append(root / "prompts" / "_defaults")
+        candidates.append(Path(__file__).resolve().parents[2] / "prompts" / "_defaults")
+        defaults_dir = next((c for c in candidates if c.is_dir()), None)
+        return KindlingPrompts(directory=directory, defaults_dir=defaults_dir)
+
+    def _hidden_tool_names(self, catalog: SkillCatalog, *, has_kb_tools: bool) -> frozenset[str]:
+        # Tier-0 ontology schema is already injected into the brief whenever KB tools
+        # are offered; hiding zero-arg `knowledge_types` prevents redundant schema probes.
+        hidden: set[str] = {"knowledge_types"}
+        if not catalog.for_role(self.config.role):
+            hidden.update({"skills_list", "skills_read"})
+        return frozenset(hidden)
+
+    def _effective_brief(self, catalog: SkillCatalog, *, ontology: Any | None = None, has_kb_tools: bool = True) -> str:
         parts: list[str] = []
         if self.config.brief:
             parts.append(self.config.brief)
@@ -224,7 +364,7 @@ class SkillAwareAgentRole(AgentRole):
         if skills:
             listing = "\n".join(f"- `{s.name}`: {s.description}" for s in skills)
             parts.append(f"Available procedural skills (call `skills_read(name)` to load full instructions):\n{listing}")
-        if ontology is not None:
+        if has_kb_tools and ontology is not None:
             kb_schema = render_ontology_summary(ontology)
             if kb_schema:
                 parts.append(kb_schema)
@@ -240,14 +380,16 @@ class SkillAwareAgentRole(AgentRole):
         effective_settings = dict(config.settings)
         if config.limits.max_tokens is not None and "max_tokens" not in effective_settings:
             effective_settings["max_tokens"] = config.limits.max_tokens
+        has_kb = _has_knowledge_toolset(toolsets, config.role)
+        hide_names = self._hidden_tool_names(catalog, has_kb_tools=has_kb)
         caps = [*self.capabilities(ctx), KbHydrationCapability(knowledge), PassBudgetCapability(workshop.passes)]
         return self.kind(
             protocol,
             self.model(),
-            brief=self._effective_brief(catalog, ontology=knowledge.knowledge.ontology),
+            brief=self._effective_brief(catalog, ontology=knowledge.knowledge.ontology, has_kb_tools=has_kb),
             instructions=config.instructions,
             prompts=prompts,
-            toolsets=lambda: toolsets.of(config.role),
+            toolsets=lambda: _filter_redundant_tools(toolsets.of(config.role), hide_names=hide_names),
             limits=config.limits.usage_limits(),
             attempts=config.attempts,
             settings=cast(ModelSettings, effective_settings) if effective_settings else None,
@@ -262,7 +404,19 @@ class SliceAwareAgentRole(SkillAwareAgentRole):
 
     needs = (Runtime, Toolsets, SkillCatalog, KnowledgeService, WorkshopInfo, SliceInfo)
 
-    def _effective_brief(self, catalog: SkillCatalog, *, ontology: Any | None = None) -> str:
+    def _hidden_tool_names(self, catalog: SkillCatalog, *, has_kb_tools: bool) -> frozenset[str]:
+        hidden = set(super()._hidden_tool_names(catalog, has_kb_tools=has_kb_tools))
+        # Phase-matched skills (`when:` non-empty) are pushed deterministically on req 0.
+        # If no pull-only skills remain for this role, hide `skills_list` / `skills_read`
+        # so zero-arg catalog tools cannot trigger end-of-work reflex calls.
+        pull_skills = [s for s in catalog.for_role(self.config.role) if not s.when]
+        if not pull_skills:
+            hidden.update({"skills_list", "skills_read"})
+        else:
+            hidden.add("skills_list")
+        return frozenset(hidden)
+
+    def _effective_brief(self, catalog: SkillCatalog, *, ontology: Any | None = None, has_kb_tools: bool = True) -> str:
         # Phase-matched skills (`when:` non-empty) are pushed deterministically by
         # `SliceDepthCapability` on request 0; only advertise pull-only skills here.
         parts: list[str] = []
@@ -272,7 +426,7 @@ class SliceAwareAgentRole(SkillAwareAgentRole):
         if skills:
             listing = "\n".join(f"- `{s.name}`: {s.description}" for s in skills)
             parts.append(f"Available procedural skills (call `skills_read(name)` to load full instructions):\n{listing}")
-        if ontology is not None:
+        if has_kb_tools and ontology is not None:
             kb_schema = render_ontology_summary(ontology)
             if kb_schema:
                 parts.append(kb_schema)
@@ -289,6 +443,8 @@ class SliceAwareAgentRole(SkillAwareAgentRole):
         effective_settings = dict(config.settings)
         if config.limits.max_tokens is not None and "max_tokens" not in effective_settings:
             effective_settings["max_tokens"] = config.limits.max_tokens
+        has_kb = _has_knowledge_toolset(toolsets, config.role)
+        hide_names = self._hidden_tool_names(catalog, has_kb_tools=has_kb)
         caps = [
             *self.capabilities(ctx),
             KbHydrationCapability(knowledge),
@@ -297,10 +453,10 @@ class SliceAwareAgentRole(SkillAwareAgentRole):
         return self.kind(
             protocol,
             self.model(),
-            brief=self._effective_brief(catalog, ontology=knowledge.knowledge.ontology),
+            brief=self._effective_brief(catalog, ontology=knowledge.knowledge.ontology, has_kb_tools=has_kb),
             instructions=config.instructions,
             prompts=prompts,
-            toolsets=lambda: toolsets.of(config.role),
+            toolsets=lambda: _filter_redundant_tools(toolsets.of(config.role), hide_names=hide_names),
             limits=config.limits.usage_limits(),
             attempts=config.attempts,
             settings=cast(ModelSettings, effective_settings) if effective_settings else None,
