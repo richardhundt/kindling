@@ -960,3 +960,55 @@ def test_scoped_check_skips_non_test_fixtures_under_tests_dir(tmp_path: Path) ->
     assert env1["PYTHONPATH"] == "src:/tmp/.kindling-pymeta"
     assert len(setup1) == 1
     assert "/tmp/.kindling-pymeta" in setup1[0]
+
+
+@pytest.mark.asyncio
+async def test_slice_depth_capability_retries_invalid_decompose_and_failed_seal() -> None:
+    """``after_output_validate`` raises ``ModelRetry`` on over-budget ``Decompose`` DAGs
+    and ``SealSlice`` attempts when ``combinedCheck == 'failed'``."""
+    from pydantic_ai import ModelRetry
+
+    cap = SliceDepthCapability(SliceInfo(max_depth=2, max_children=2, max_slices=10, max_repairs=2, force_root_decompose=False))
+
+    # Over-budget Decompose (3 children > max_children=2) -> ModelRetry instead of terminal DecomposeFailed
+    dec_turn = {
+        "keys": {"sliceId": "T-1.s0.tests"},
+        "record": {"cells": [{"values": {"depth": 1, "round": 0, "taskId": "T-1"}}]},
+        "templates": [{"message": "Decompose"}, {"message": "Implemented"}],
+    }
+    dec_ctx: Any = SimpleNamespace(usage=RunUsage(requests=0), deps=SimpleNamespace(turn=dec_turn))
+    bad_out = {
+        "message": "Decompose",
+        "out": {
+            "dag": [
+                {"id": "a", "goal": "A", "targetFiles": [], "contract": "", "dependsOn": []},
+                {"id": "b", "goal": "B", "targetFiles": [], "contract": "", "dependsOn": []},
+                {"id": "c", "goal": "C", "targetFiles": [], "contract": "", "dependsOn": []},
+            ]
+        },
+    }
+    with pytest.raises(ModelRetry, match="max_children=2"):
+        await cap.after_output_validate(dec_ctx, output_context=None, output=bad_out)
+
+    # Valid Decompose passes cleanly
+    good_out = {
+        "message": "Decompose",
+        "out": {
+            "dag": [
+                {"id": "a", "goal": "A", "targetFiles": [], "contract": "", "dependsOn": []},
+                {"id": "b", "goal": "B", "targetFiles": [], "contract": "", "dependsOn": ["a"]},
+            ]
+        },
+    }
+    assert await cap.after_output_validate(dec_ctx, output_context=None, output=good_out) is good_out
+
+    # SealSlice while combinedCheck == 'failed' -> ModelRetry
+    red_turn = {
+        "keys": {"sliceId": "T-1.s0.r1"},
+        "record": {"cells": [{"values": {"depth": 0, "round": 1, "taskId": "T-1", "combinedCheck": "failed"}}]},
+        "templates": [{"message": "SealSlice"}, {"message": "RepairSlice"}, {"message": "FailSlice"}],
+    }
+    red_ctx: Any = SimpleNamespace(usage=RunUsage(requests=0), deps=SimpleNamespace(turn=red_turn))
+    with pytest.raises(ModelRetry, match="combinedCheck"):
+        await cap.after_output_validate(red_ctx, output_context=None, output={"message": "SealSlice", "out": {"sealSummary": "ok"}})
+

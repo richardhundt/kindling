@@ -37,7 +37,7 @@ from charter.engine.types import Template
 from charter.model.protocol import Protocol
 from firebox import Context, Next
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from pydantic_ai import RunContext
+from pydantic_ai import ModelRetry, RunContext
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import ModelRequest, UserPromptPart
 from pydantic_ai.models import ModelRequestContext
@@ -1529,6 +1529,19 @@ class SliceDepthCapability(AbstractCapability[Any]):
                     "review the child summaries, combined commit diff, `parentSpec`, and check result. Choose `SealSlice` "
                     "to fuse upward (only when checks pass), `RepairSlice` for a surgical fix leaf, or `FailSlice` if infeasible.]"
                 )
+                if left == 1:
+                    if combined_check == "passed":
+                        notices.append(
+                            "[LAST REPAIR ROUND WARNING: only 1 repair round remains and the authoritative check "
+                            "ALREADY PASSED. Choose `SealSlice` unless a concrete contract defect exists — do NOT "
+                            "risk turning a green tree red by requesting extra test polish or new speculative tests.]"
+                        )
+                    else:
+                        notices.append(
+                            "[LAST REPAIR ROUND WARNING: only 1 repair round remains. Scope `RepairSlice` strictly "
+                            "to fixing the exact failing checks — do NOT bundle new speculative tests or refactors "
+                            "into the final repair leaf.]"
+                        )
 
         # Deterministically push sandbox toolchain & phase-matched skills on work request 0 (push, don't pull!).
         if not is_decide:
@@ -1548,6 +1561,60 @@ class SliceDepthCapability(AbstractCapability[Any]):
         else:
             messages.append(ModelRequest(parts=[UserPromptPart(content=n) for n in notices]))
         return replace(request_context, messages=messages)
+
+    async def after_output_validate(
+        self,
+        ctx: RunContext[Any],
+        *,
+        output_context: Any,
+        output: Any,
+    ) -> Any:
+        """Validate ``Decompose`` DAG bounds and ``SealSlice`` check status inside ``decide``
+        so fixable mistakes trigger ``ModelRetry`` rather than terminal ``DecomposeFailed``."""
+        if not isinstance(output, dict):
+            return output
+        deps = getattr(ctx, "deps", None)
+        turn = getattr(deps, "turn", None)
+        if not isinstance(turn, dict):
+            return output
+        vals = _slice_turn_values(turn)
+        message = output.get("message")
+
+        if message == "Decompose":
+            depth = vals.get("depth")
+            if isinstance(depth, int):
+                task_id = str(vals.get("taskId") or "")
+                slice_id = str((turn.get("keys") or {}).get("sliceId") or vals.get("sliceId") or "")
+                allocated = self.info.count_for_task(task_id) if (self.info.count_for_task is not None and task_id) else 1
+                remaining = max(0, self.info.max_slices - allocated)
+                fanout_cap = min(self.info.max_children, remaining)
+                dag = (output.get("out") or {}).get("dag")
+                try:
+                    parse_and_validate_dag(
+                        dag,
+                        depth=depth,
+                        max_depth=self.info.max_depth,
+                        existing_slices=allocated,
+                        max_slices=self.info.max_slices,
+                        max_children=self.info.max_children,
+                        parent_id=slice_id,
+                        task_id=task_id,
+                    )
+                except DagValidationError as err:
+                    hint = (
+                        "Emit `Implemented` instead of `Decompose`."
+                        if depth >= self.info.max_depth or remaining < 1
+                        else f"Adjust your DAG to at most {fanout_cap} acyclic child slice(s) and try again."
+                    )
+                    raise ModelRetry(f"Invalid Decompose DAG: {err}. {hint}") from None
+        elif message == "SealSlice":
+            if str(vals.get("combinedCheck") or "none") == "failed":
+                raise ModelRetry(
+                    "Cannot emit `SealSlice` while `combinedCheck` is 'failed'. "
+                    "Choose `RepairSlice` if repair rounds remain, otherwise `FailSlice`."
+                )
+
+        return output
 
 
 # -- Offline deterministic fallback actors (for tinderbox.yml & tests) ----------------
