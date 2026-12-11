@@ -368,6 +368,10 @@ export const api = {
     call<Entity>("PATCH", `/entities/${encodeURIComponent(type)}/${encodeEntityPath(id)}`, properties),
   deleteEntity: (type: string, id: string) =>
     call<void>("DELETE", `/entities/${encodeURIComponent(type)}/${encodeEntityPath(id)}`),
+  promoteEntity: (type: string, id: string, body: { target_tier: "gold" | "silver" | "bronze"; grounding?: string; ttl_days?: number | null }) =>
+    call<Entity>("POST", `/medallion/${encodeURIComponent(type)}/${encodeEntityPath(id)}/promote`, body),
+  revokeEntity: (type: string, id: string, body: { reason?: string; superseded_by?: string } = {}) =>
+    call<Entity>("POST", `/medallion/${encodeURIComponent(type)}/${encodeEntityPath(id)}/revoke`, body),
   links: (parameters: Record<string, string>) => call<Link[]>("GET", "/links" + query(parameters)),
   link: (link: Link) => call<void>("PUT", "/links", link),
   unlink: (link: Link) => call<void>("DELETE", "/links", link),

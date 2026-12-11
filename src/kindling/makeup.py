@@ -33,6 +33,8 @@ from typing import Any
 import httpx
 import yaml
 
+from kindling.medallion import stamp_gold
+
 type Json = dict[str, Any]
 type Key = tuple[str, str]
 """Entity key as ``(entity_type, entity_id)``."""
@@ -130,6 +132,7 @@ class Reader:
             "summary": " ".join(summary.split()),
             "group": groups.get(primitive.get("group", ""), primitive.get("group", "")),
             "code": list(primitive.get("code") or []),
+            **stamp_gold(authored_by="makeup:primitives.yaml"),
         }
         if primitive.get("test_cmd"):
             props["test_cmd"] = str(primitive["test_cmd"]).strip()
@@ -149,9 +152,14 @@ class Reader:
             raise NoSuchDocument(f"{path}, which the makeup names, is not under {self.root}")
         text = file.read_text(encoding="utf-8")
         sections = list(self.sections(text, path))
-        made.add("Document", id, {"path": path, "title": sections[0][0] if sections else path, "kind": kind})
+        gold_meta = stamp_gold(authored_by="makeup:primitives.yaml", grounding=path)
+        made.add("Document", id, {"path": path, "title": sections[0][0] if sections else path, "kind": kind, **gold_meta})
         for position, (heading, body) in enumerate(sections):
-            section = made.add("Section", f"{id}:{position}", {"heading": heading, "position": position, "text": body})
+            section = made.add(
+                "Section",
+                f"{id}:{position}",
+                {"heading": heading, "position": position, "text": body, **gold_meta},
+            )
             made.links.add(("section_of", section, key))
         return key
 

@@ -45,6 +45,9 @@ async def test_the_import_twice_is_the_same(deployment: Deployment, tmp_path: Pa
             "summary": "The tasks of a project, and the state of each: blocked, ready, with the worker, in review, done.",
             "group": "What people see",
             "code": ["ui/src/board.ts"],
+            "tier": "gold",
+            "status": "active",
+            "authored_by": "makeup:primitives.yaml",
         }
         assert len([link for link in links if link["type"] == "describes"]) == 4
 

@@ -26,6 +26,12 @@ entity_types:
       - {name: code, type: json}
       - {name: test_cmd}
       - {name: invariants, type: json}
+      - {name: tier, type: AuthorityTier}
+      - {name: status, type: RecordStatus}
+      - {name: valid_from}
+      - {name: valid_to}
+      - {name: authored_by}
+      - {name: grounding}
 
   - label: Document
     description: An architecture document or decision record (ADR) describing one or more components.
@@ -34,6 +40,12 @@ entity_types:
       - {name: path, required: true}
       - {name: title}
       - {name: kind, type: DocumentKind}
+      - {name: tier, type: AuthorityTier}
+      - {name: status, type: RecordStatus}
+      - {name: valid_from}
+      - {name: valid_to}
+      - {name: authored_by}
+      - {name: grounding}
 
   - label: Section
     description: One Markdown heading section of a Document, searchable and readable independently.
@@ -42,6 +54,12 @@ entity_types:
       - {name: heading, required: true}
       - {name: position, type: integer, required: true}
       - {name: text}
+      - {name: tier, type: AuthorityTier}
+      - {name: status, type: RecordStatus}
+      - {name: valid_from}
+      - {name: valid_to}
+      - {name: authored_by}
+      - {name: grounding}
 
   - label: Task
     description: A tracked engineering work item with triage classification, pass state, commit, and outcome.
@@ -92,6 +110,12 @@ entity_types:
       - {name: completed}
       - {name: remaining}
       - {name: dead_ends}
+      - {name: tier, type: AuthorityTier}
+      - {name: status, type: RecordStatus}
+      - {name: valid_from}
+      - {name: valid_to}
+      - {name: authored_by}
+      - {name: grounding}
 
   - label: Convention
     description: Distilled cross-task engineering memory (convention, pitfall, or invariant) scoped to a Component or Project.
@@ -100,6 +124,12 @@ entity_types:
       - {name: kind, type: ConventionKind}
       - {name: summary, required: true}
       - {name: source}
+      - {name: tier, type: AuthorityTier}
+      - {name: status, type: RecordStatus}
+      - {name: valid_from}
+      - {name: valid_to}
+      - {name: authored_by}
+      - {name: grounding}
 
 relationships:
   - {type: of_project, source: Task, target: Project, description: Links a Task to its owning Project.}
@@ -112,6 +142,8 @@ relationships:
   - {type: note_of, source: PassNote, target: Task, description: Links a PassNote handoff record to its Task.}
   - {type: applies_to, source: Convention, target: Component, description: Scopes a Convention to a specific Component.}
   - {type: applies_to_project, source: Convention, target: Project, description: Scopes a Convention to an entire Project.}
+  - {type: supersedes, source: Convention, target: Convention, description: Records that a newer Convention replaces an older one.}
+  - {type: supersedes_document, source: Document, target: Document, description: Records that a newer Document or ADR replaces an older one.}
 
 enumerations:
   Outcome:
@@ -199,3 +231,21 @@ enumerations:
       description: Known recurring failure mode or gotcha distilled from past reviews or bugs.
     - value: invariant
       description: Hard rule or contract that changes must never violate.
+
+  AuthorityTier:
+    - value: gold
+      description: System-of-record or human-curated canon (primitives.yaml, signed ADRs, operator rules). Binding on agents; never authored or promoted by autonomous agents.
+    - value: silver
+      description: Empirically grounded memory backed by passing checks, independent review merge, or eval replay. Hydrated as verified guidance; revocable and decayable.
+    - value: bronze
+      description: Agent-inferred ephemeral memory (PassNotes, candidate conventions, hypotheses). TTL-bounded; never hydrated as binding rules.
+
+  RecordStatus:
+    - value: active
+      description: Record is currently active and eligible for hydration according to its authority tier and validity window.
+    - value: superseded
+      description: Record has been replaced by a newer record linked via supersedes.
+    - value: revoked
+      description: Record was explicitly retracted and must not be hydrated into agent context.
+    - value: expired
+      description: Record passed its valid_to TTL without re-grounding.

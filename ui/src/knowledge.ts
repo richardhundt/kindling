@@ -19,6 +19,7 @@ import {
 } from "./api";
 
 const MEMORY_TYPES = new Set(["Convention", "AcceptanceCriterion", "PassNote", "Component"]);
+const MEDALLION_TYPES = new Set(["Component", "Document", "Section", "Convention", "PassNote"]);
 const PAGE_SIZE = 100;
 
 const SUMMARY_PRIORITY = [
@@ -27,8 +28,9 @@ const SUMMARY_PRIORITY = [
   "heading",
   "summary",
   "statement",
-  "kind",
+  "tier",
   "status",
+  "kind",
   "priority",
   "outcome",
   "path",
@@ -94,7 +96,11 @@ function tagVariant(value: string): string {
     case "P0":
     case "pitfall":
     case "deprecated":
+    case "revoked":
+    case "superseded":
+    case "expired":
       return "danger";
+    case "gold":
     case "pending":
     case "fixes":
     case "medium":
@@ -104,12 +110,14 @@ function tagVariant(value: string): string {
     case "proposed":
     case "hitl":
       return "warning";
+    case "silver":
     case "convention":
     case "feature":
     case "test":
     case "command":
     case "decision":
       return "brand";
+    case "bronze":
     default:
       return "neutral";
   }
@@ -147,8 +155,10 @@ export class KindlingKnowledge extends LitElement {
 
   @state() private searchQuery = "";
   @state() private searchScope: "all" | "type" = "all";
+  @state() private tierFilter: "all" | "gold" | "silver" | "bronze" = "all";
   @state() private searchHits: SearchHit[] | null = null;
   @state() private searching = false;
+  @state() private medallionBusy = false;
 
   @state() private drawerMode: "closed" | "edit" | "create" = "closed";
   @state() private activeType = "";
@@ -740,20 +750,24 @@ export class KindlingKnowledge extends LitElement {
 
   private summaryColumns(schema: OntologyEntityType): OntologyProperty[] {
     const nonIdentity = schema.properties.filter((p) => !p.identity);
+    const maxCols = MEDALLION_TYPES.has(schema.label) ? 4 : 3;
     const chosen: OntologyProperty[] = [];
     for (const name of SUMMARY_PRIORITY) {
       const found = nonIdentity.find((p) => p.name === name);
-      if (found && chosen.length < 3) chosen.push(found);
+      if (found && chosen.length < maxCols) chosen.push(found);
     }
     for (const prop of nonIdentity) {
-      if (chosen.length >= 3) break;
+      if (chosen.length >= maxCols) break;
       if (!chosen.includes(prop)) chosen.push(prop);
     }
     return chosen;
   }
 
   private filteredEntities(type: string): Entity[] {
-    const list = this.entitiesByType.get(type) ?? [];
+    let list = this.entitiesByType.get(type) ?? [];
+    if (MEDALLION_TYPES.has(type) && this.tierFilter !== "all") {
+      list = list.filter((entity) => String(entity.properties.tier ?? "") === this.tierFilter);
+    }
     const needle = this.searchQuery.trim().toLowerCase();
     if (!needle) return list;
     return list.filter((entity) => {
@@ -765,6 +779,38 @@ export class KindlingKnowledge extends LitElement {
       }
       return false;
     });
+  }
+
+  private async runMedallionAction(action: "silver" | "gold" | "revoke"): Promise<void> {
+    const entity = this.activeEntity;
+    if (!entity) return;
+    this.medallionBusy = true;
+    this.drawerError = "";
+    this.drawerNotice = "";
+    try {
+      const grounding = typeof this.formValues.grounding === "string" ? this.formValues.grounding.trim() : "";
+      const updated =
+        action === "revoke"
+          ? await api.revokeEntity(entity.type, entity.id, {})
+          : await api.promoteEntity(entity.type, entity.id, {
+              target_tier: action,
+              ...(grounding ? { grounding } : {}),
+            });
+      this.activeEntity = updated;
+      this.populateForm(updated);
+      const next = new Map(this.entitiesByType);
+      const items = (next.get(updated.type) ?? []).map((item) => (item.id === updated.id ? updated : item));
+      next.set(updated.type, items);
+      this.entitiesByType = next;
+      this.drawerNotice =
+        action === "revoke"
+          ? `Revoked ${updated.type}/${updated.id} (excluded from agent hydration).`
+          : `Promoted ${updated.type}/${updated.id} to ${action}.`;
+    } catch (error) {
+      this.drawerError = error instanceof Error ? error.message : String(error);
+    } finally {
+      this.medallionBusy = false;
+    }
   }
 
   // -- Render -------------------------------------------------------------------------
@@ -863,6 +909,23 @@ export class KindlingKnowledge extends LitElement {
                         <wa-option value="all">All types</wa-option>
                         <wa-option value="type">${this.selectedType || "Selected"} only</wa-option>
                       </wa-select>
+                      ${MEDALLION_TYPES.has(this.selectedType) && !showingSearch
+                        ? html`<wa-select
+                            class="kb-scope-select"
+                            size="small"
+                            aria-label="Authority tier filter"
+                            .value=${this.tierFilter}
+                            @change=${(event: Event) => {
+                              const next = valueOf(event);
+                              this.tierFilter = next === "gold" || next === "silver" || next === "bronze" ? next : "all";
+                            }}
+                          >
+                            <wa-option value="all">All tiers</wa-option>
+                            <wa-option value="gold">Gold (canon)</wa-option>
+                            <wa-option value="silver">Silver (verified)</wa-option>
+                            <wa-option value="bronze">Bronze (ephemeral)</wa-option>
+                          </wa-select>`
+                        : nothing}
                       ${this.searching ? html`<wa-spinner></wa-spinner>` : nothing}
                     </div>
 
@@ -1069,9 +1132,51 @@ export class KindlingKnowledge extends LitElement {
 
                 <form class="wa-stack wa-gap-m" @submit=${(event: SubmitEvent) => void this.saveForm(event)}>
                   ${this.drawerMode === "edit" && this.activeEntity
-                    ? html`<div class="wa-cluster wa-gap-xs wa-align-items-center">
-                        <wa-tag size="small" variant="brand">${this.activeEntity.type}</wa-tag>
-                        <span class="mono">${this.activeEntity.id}</span>
+                    ? html`<div class="wa-stack wa-gap-xs">
+                        <div class="wa-cluster wa-gap-xs wa-align-items-center">
+                          <wa-tag size="small" variant="brand">${this.activeEntity.type}</wa-tag>
+                          <span class="mono">${this.activeEntity.id}</span>
+                          ${this.activeEntity.properties.tier
+                            ? html`<wa-tag size="small" variant=${tagVariant(String(this.activeEntity.properties.tier))}>${String(this.activeEntity.properties.tier)}</wa-tag>`
+                            : nothing}
+                          ${this.activeEntity.properties.status
+                            ? html`<wa-tag size="small" variant=${tagVariant(String(this.activeEntity.properties.status))}>${String(this.activeEntity.properties.status)}</wa-tag>`
+                            : nothing}
+                        </div>
+                        ${writable && MEDALLION_TYPES.has(this.activeEntity.type)
+                          ? html`<div class="wa-cluster wa-gap-xs wa-align-items-center">
+                              <wa-button
+                                size="small"
+                                appearance="outlined"
+                                variant="brand"
+                                ?loading=${this.medallionBusy}
+                                ?disabled=${this.medallionBusy || this.activeEntity.properties.tier === "silver" || this.activeEntity.properties.tier === "gold"}
+                                @click=${() => void this.runMedallionAction("silver")}
+                              >
+                                Promote to Silver
+                              </wa-button>
+                              <wa-button
+                                size="small"
+                                appearance="outlined"
+                                variant="warning"
+                                ?loading=${this.medallionBusy}
+                                ?disabled=${this.medallionBusy || this.activeEntity.properties.tier === "gold"}
+                                @click=${() => void this.runMedallionAction("gold")}
+                              >
+                                Promote to Gold
+                              </wa-button>
+                              <wa-button
+                                size="small"
+                                appearance="outlined"
+                                variant="danger"
+                                ?loading=${this.medallionBusy}
+                                ?disabled=${this.medallionBusy || this.activeEntity.properties.status === "revoked" || this.activeEntity.properties.status === "superseded"}
+                                @click=${() => void this.runMedallionAction("revoke")}
+                              >
+                                Revoke
+                              </wa-button>
+                            </div>`
+                          : nothing}
                       </div>`
                     : nothing}
 

@@ -369,6 +369,9 @@
 - id: knowledge-routes
   name: knowledge-routes
 
+- id: medallion-routes
+  name: kindling.medallion:MedallionRoutes
+
 - id: runtime-routes
   name: runtime-routes
 

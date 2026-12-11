@@ -20,9 +20,11 @@ app = typer.Typer(name="kindling", help="Operate and inspect a Kindling software
 dep_app = typer.Typer(help="Manage task dependencies.")
 eval_app = typer.Typer(help="Run Tier 0 trace diagnostics and Tier 1 offline harness evaluations.", no_args_is_help=True)
 makeup_app = typer.Typer(help="Validate and import project architecture maps (primitives.yaml).", no_args_is_help=True)
+kb_app = typer.Typer(help="Manage Knowledge Base medallion tiers (Bronze / Silver / Gold) and revocations.", no_args_is_help=True)
 app.add_typer(dep_app, name="dep")
 app.add_typer(eval_app, name="eval")
 app.add_typer(makeup_app, name="makeup")
+app.add_typer(kb_app, name="kb")
 
 DEFAULT_API = "http://127.0.0.1:8765"
 DEFAULT_KEYS_DIR = Path(__file__).resolve().parents[2] / ".data" / "keys"
@@ -1174,6 +1176,59 @@ def verify_skills_cmd(
     typer.echo(format_verifier_results(results))
     if any(not r.passed for r in results):
         raise typer.Exit(code=1)
+
+
+@kb_app.command("promote")
+def kb_promote(
+    entity_type: Annotated[str, typer.Argument(help="Entity type (Convention, PassNote, Component, Document, Section).")],
+    entity_id: Annotated[str, typer.Argument(help="Entity ID to promote.")],
+    tier: Annotated[str, typer.Option("--tier", help="Target authority tier (silver or gold).")] = "silver",
+    grounding: Annotated[str | None, typer.Option("--grounding", help="Empirical grounding reference (required for silver).")] = None,
+    ttl_days: Annotated[int | None, typer.Option("--ttl-days", help="Re-verification TTL in days for silver.")] = 30,
+    principal: Annotated[str, typer.Option("--principal", help="Principal name.")] = "oscar",
+    role: Annotated[str | None, typer.Option("--role", help="Optional role override.")] = None,
+    api: ApiOpt = DEFAULT_API,
+    key: KeyOpt = None,
+    as_json: JsonOpt = False,
+) -> None:
+    """Promote a KB entity to Silver (requires grounding) or Gold (requires operator role)."""
+    client = _connect(api, principal, role, key)
+    body: dict[str, Any] = {"target_tier": tier, "ttl_days": ttl_days}
+    if grounding:
+        body["grounding"] = grounding
+    updated = client.post(f"/medallion/{entity_type}/{entity_id}/promote", json_body=body)
+    if as_json:
+        typer.echo(json.dumps(updated, indent=2))
+        return
+    props = updated.get("properties", {})
+    typer.echo(f"Promoted {entity_type}/{entity_id} -> tier={props.get('tier')} status={props.get('status')}")
+
+
+@kb_app.command("revoke")
+def kb_revoke(
+    entity_type: Annotated[str, typer.Argument(help="Entity type (Convention, PassNote, Component, Document, Section).")],
+    entity_id: Annotated[str, typer.Argument(help="Entity ID to revoke or supersede.")],
+    reason: Annotated[str | None, typer.Option("--reason", help="Optional retraction reason.")] = None,
+    superseded_by: Annotated[str | None, typer.Option("--superseded-by", help="Replacement entity ID (creates supersedes edge).")] = None,
+    principal: Annotated[str, typer.Option("--principal", help="Principal name.")] = "oscar",
+    role: Annotated[str | None, typer.Option("--role", help="Optional role override.")] = None,
+    api: ApiOpt = DEFAULT_API,
+    key: KeyOpt = None,
+    as_json: JsonOpt = False,
+) -> None:
+    """Immediately revoke or supersede a KB entity so it is excluded from agent hydration."""
+    client = _connect(api, principal, role, key)
+    body: dict[str, Any] = {}
+    if reason:
+        body["reason"] = reason
+    if superseded_by:
+        body["superseded_by"] = superseded_by
+    updated = client.post(f"/medallion/{entity_type}/{entity_id}/revoke", json_body=body)
+    if as_json:
+        typer.echo(json.dumps(updated, indent=2))
+        return
+    props = updated.get("properties", {})
+    typer.echo(f"Updated {entity_type}/{entity_id} -> status={props.get('status')} valid_to={props.get('valid_to')}")
 
 
 def main() -> None:

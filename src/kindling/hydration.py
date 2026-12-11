@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
+from datetime import datetime
 from typing import Any
 
 from pydantic_ai import RunContext
@@ -29,6 +30,7 @@ from tinderbox.tools.knowledge import DESCRIPTIONS as _KB_DEFAULT_DESCRIPTIONS
 from tinderbox.tools.knowledge import KnowledgeTools
 from tinderbox.tools.plugin import KnowledgeToolsPlugin
 
+from kindling.medallion import TIER_RANK, entity_tier, is_binding_convention, is_valid_at
 from kindling.workspace import parse_pass_id
 
 _CONVENTION_PRIORITY = {"invariant": 0, "pitfall": 1, "convention": 2}
@@ -96,7 +98,7 @@ def render_ontology_summary(ontology: Ontology, readable_types: Iterable[str] | 
         return ""
     lines = [
         "### Knowledge Base Schema (read-only via `knowledge_*` tools)",
-        "Repository code and docs live in Git (`shell_*` / `review_*`). Use the KB only for factory state (`Task`, `AcceptanceCriterion`), cross-run memory (`PassNote`, `Convention`), and pre-indexed `primitives.yaml` maps (`Component`, `Document`, `Section`) not already pushed in your Symbolic Context. Fetch a known entity by id with `knowledge_get(type, id)`.",
+        "Repository code and docs live in Git (`shell_*` / `review_*`). Use the KB only for factory state (`Task`, `AcceptanceCriterion`), cross-run memory (`PassNote`, `Convention`), and pre-indexed `primitives.yaml` maps (`Component`, `Document`, `Section`) not already pushed in your Symbolic Context. Authority tiers: `gold` = canon, `silver` = empirically verified, `bronze` = ephemeral/non-binding (ignore `revoked`/`superseded`/`expired` records). Fetch a known entity by id with `knowledge_get(type, id)`.",
         "| Entity | Purpose | Relationships |",
         "| --- | --- | --- |",
     ]
@@ -147,11 +149,16 @@ async def hydrate_project_catalog(
     project_id: str,
     *,
     max_components: int = 40,
+    as_of: datetime | None = None,
 ) -> str:
     """Tier 1: compact 1-line-per-component project map for Plan / Triage / Specifier turns."""
     if isinstance(knowledge, KnowledgeService):
         knowledge = knowledge.knowledge
-    components = await _safe_neighbours(knowledge, Ref(type="Project", id=project_id), "part_of", incoming=True)
+    components = [
+        c
+        for c in await _safe_neighbours(knowledge, Ref(type="Project", id=project_id), "part_of", incoming=True)
+        if is_valid_at(c, as_of=as_of)
+    ]
     if not components:
         return ""
     ordered = sorted(components, key=lambda e: (str(e.properties.get("group") or ""), e.id))
@@ -195,13 +202,16 @@ async def hydrate_task_context(
     max_conventions_per_component: int = 8,
     max_project_conventions: int = 6,
     max_pass_notes: int = 5,
+    as_of: datetime | None = None,
 ) -> str:
     """Query the KB graph for ``task_id`` and format a compact symbolic briefing.
 
     Combines explicit ``Task --[about]--> Component`` links with Tier-2
     longest-prefix matching of ``target_files`` against ``Component.code``.
-    Returns an empty string if no criteria, pass notes, components, catalog,
-    or conventions exist.
+    Enforces medallion authority tiers and valid-time ``as_of`` filtering:
+    only active, non-expired ``gold`` and ``silver`` conventions are hydrated;
+    ``bronze`` conventions are never hydrated as binding rules, and ``PassNote``
+    entries are bounded by TTL and labeled as ephemeral non-binding memory.
     """
     if isinstance(knowledge, KnowledgeService):
         knowledge = knowledge.knowledge
@@ -216,7 +226,7 @@ async def hydrate_task_context(
     # Tier 1: Optional project-wide compact component catalog (Plan / Triage / Specifier).
     if include_project_catalog:
         for pid in proj_ids:
-            catalog = await hydrate_project_catalog(knowledge, pid)
+            catalog = await hydrate_project_catalog(knowledge, pid, as_of=as_of)
             if catalog:
                 sections.append(catalog)
 
@@ -239,11 +249,15 @@ async def hydrate_task_context(
             lines.append(line)
         sections.append("\n".join(lines))
 
-    # 2. Prior Pass Notes & Dead Ends (note_of -> Task), capped to latest K passes.
-    notes = await _safe_neighbours(knowledge, task_ref, "note_of", incoming=True)
+    # 2. Prior Pass Notes & Dead Ends (note_of -> Task), capped to latest K valid passes.
+    notes = [
+        n
+        for n in await _safe_neighbours(knowledge, task_ref, "note_of", incoming=True)
+        if is_valid_at(n, as_of=as_of)
+    ]
     if notes:
         ordered_notes = sorted(notes, key=lambda e: (int(e.properties.get("attempt") or 0), e.id))[-max_pass_notes:]
-        lines = ["### Prior Pass Notes & Dead Ends (do not repeat failed approaches)"]
+        lines = ["### Prior Pass Notes & Dead Ends [bronze · ephemeral, non-binding — do not repeat failed approaches]"]
         for n in ordered_notes:
             p = n.properties
             attempt = p.get("attempt")
@@ -261,14 +275,25 @@ async def hydrate_task_context(
 
     # 3. Linked + Tier-2 path-matched Components, Test Commands, Invariants, Docs & Conventions
     components_by_id: dict[str, Entity] = {
-        comp.id: comp for comp in await _safe_neighbours(knowledge, task_ref, "about", incoming=False)
+        comp.id: comp
+        for comp in await _safe_neighbours(knowledge, task_ref, "about", incoming=False)
+        if is_valid_at(comp, as_of=as_of)
     }
     if target_files and proj_ids:
         project_components: list[Entity] = []
         for pid in proj_ids:
-            project_components.extend(await _safe_neighbours(knowledge, Ref(type="Project", id=pid), "part_of", incoming=True))
+            project_components.extend(
+                c
+                for c in await _safe_neighbours(knowledge, Ref(type="Project", id=pid), "part_of", incoming=True)
+                if is_valid_at(c, as_of=as_of)
+            )
         for comp in match_components_by_paths(project_components, target_files):
             components_by_id.setdefault(comp.id, comp)
+
+    def _conv_sort_key(e: Entity) -> tuple[int, int, str]:
+        tier = entity_tier(e, default="silver")
+        kind = str(e.properties.get("kind") or "convention")
+        return (TIER_RANK.get(tier, 9), _CONVENTION_PRIORITY.get(kind, 9), e.id)
 
     components = sorted(components_by_id.values(), key=lambda e: e.id)
     conventions: list[Entity] = []
@@ -278,19 +303,28 @@ async def hydrate_task_context(
             p = comp.properties
             name = p.get("name") or comp.id
             summary = p.get("summary") or ""
-            lines.append(f"- `{comp.id}` ({name})" + (f": {summary}" if summary else ""))
+            comp_tier = entity_tier(comp, default="gold")
+            lines.append(f"- [{comp_tier}] `{comp.id}` ({name})" + (f": {summary}" if summary else ""))
             if p.get("code"):
                 lines.append(f"  - Code: {p['code']}")
             if p.get("test_cmd"):
                 lines.append(f"  - Fast test command: `{p['test_cmd']}`")
             if p.get("invariants"):
                 lines.append(f"  - Invariants: {p['invariants']}")
-            docs = await _safe_neighbours(knowledge, Ref(type="Component", id=comp.id), "describes", incoming=True)
+            docs = [
+                d
+                for d in await _safe_neighbours(knowledge, Ref(type="Component", id=comp.id), "describes", incoming=True)
+                if is_valid_at(d, as_of=as_of)
+            ]
             if docs:
                 doc_parts: list[str] = []
                 for doc in sorted(docs, key=lambda e: e.id):
                     label = f"`{doc.properties.get('path') or doc.id}`"
-                    doc_sections = await _safe_neighbours(knowledge, Ref(type="Document", id=doc.id), "section_of", incoming=True)
+                    doc_sections = [
+                        s
+                        for s in await _safe_neighbours(knowledge, Ref(type="Document", id=doc.id), "section_of", incoming=True)
+                        if is_valid_at(s, as_of=as_of)
+                    ]
                     if doc_sections:
                         headings = [
                             str(s.properties.get("heading") or "").strip()
@@ -301,27 +335,41 @@ async def hydrate_task_context(
                             label += f" ({'; '.join(headings)})"
                     doc_parts.append(label)
                 lines.append(f"  - Docs: {', '.join(doc_parts)}")
-            comp_convs = await _safe_neighbours(knowledge, Ref(type="Component", id=comp.id), "applies_to", incoming=True)
-            comp_convs.sort(key=lambda e: (_CONVENTION_PRIORITY.get(str(e.properties.get("kind") or "convention"), 9), e.id))
+            comp_convs = [
+                c
+                for c in await _safe_neighbours(knowledge, Ref(type="Component", id=comp.id), "applies_to", incoming=True)
+                if is_binding_convention(c, as_of=as_of)
+            ]
+            comp_convs.sort(key=_conv_sort_key)
             conventions.extend(comp_convs[:max_conventions_per_component])
         sections.append("\n".join(lines))
 
-    # 4. Project-level Conventions / Pitfalls (capped per project)
+    # 4. Project-level Conventions / Pitfalls (capped per project; Bronze & invalid excluded)
     for pid in proj_ids:
-        proj_convs = await _safe_neighbours(knowledge, Ref(type="Project", id=pid), "applies_to_project", incoming=True)
-        proj_convs.sort(key=lambda e: (_CONVENTION_PRIORITY.get(str(e.properties.get("kind") or "convention"), 9), e.id))
+        proj_convs = [
+            c
+            for c in await _safe_neighbours(knowledge, Ref(type="Project", id=pid), "applies_to_project", incoming=True)
+            if is_binding_convention(c, as_of=as_of)
+        ]
+        proj_convs.sort(key=_conv_sort_key)
         conventions.extend(proj_convs[:max_project_conventions])
 
     if conventions:
         seen: set[str] = set()
         lines = ["### Conventions, Invariants & Known Pitfalls"]
-        for conv in sorted(conventions, key=lambda e: (_CONVENTION_PRIORITY.get(str(e.properties.get("kind") or "convention"), 9), e.id)):
+        for conv in sorted(conventions, key=_conv_sort_key):
             if conv.id in seen:
                 continue
             seen.add(conv.id)
             p = conv.properties
+            tier = entity_tier(conv, default="silver")
+            tier_badge = "gold · canon" if tier == "gold" else "silver · verified"
             kind = p.get("kind") or "convention"
-            lines.append(f"- [{kind}] `{conv.id}`: {p.get('summary', '')}")
+            grounding = str(p.get("grounding") or "").strip()
+            line = f"- [{tier_badge}] [{kind}] `{conv.id}`: {p.get('summary', '')}"
+            if grounding:
+                line += f" *(grounding: `{grounding}`)*"
+            lines.append(line)
         sections.append("\n".join(lines))
 
     if not sections:
