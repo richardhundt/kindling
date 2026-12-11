@@ -189,3 +189,18 @@ primitives:
                 assert (await client.delete("/projects/sample/onboard")).status_code == 204
                 assert "sample" not in workshop_info.repositories
                 assert "sample" not in json.loads((tmp_path / "projects.json").read_text(encoding="utf-8"))
+
+
+def test_git_auth_header_uses_basic_x_access_token_for_github() -> None:
+    import base64
+    from kindling.forge import _git_auth_header
+
+    gh_header, gh_secret = _git_auth_header("github", "ghp_secret123")
+    expected_b64 = base64.b64encode(b"x-access-token:ghp_secret123").decode("ascii")
+    assert gh_header == f"Authorization: Basic {expected_b64}"
+    assert gh_secret == expected_b64
+
+    fj_header, fj_secret = _git_auth_header("forgejo", "fj_secret456")
+    assert fj_header == "Authorization: token fj_secret456"
+    assert fj_secret == "fj_secret456"
+

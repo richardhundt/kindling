@@ -44,6 +44,7 @@ reviewer MCP tools stay strictly read-only.
 # No ``from __future__ import annotations``: FastAPI reads route annotations at runtime.
 
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -688,6 +689,14 @@ def _clone_url_for(provider: ForgeProvider, base_url: str, repo: str) -> str:
     return f"{base}/{repo}.git"
 
 
+def _git_auth_header(provider: ForgeProvider, token: str) -> tuple[str, str]:
+    """Return ``(Authorization header value, encoded secret)`` for Git Smart HTTP."""
+    if provider == "github":
+        encoded = base64.b64encode(f"x-access-token:{token}".encode("utf-8")).decode("ascii")
+        return f"Authorization: Basic {encoded}", encoded
+    return f"Authorization: token {token}", token
+
+
 def _git_clone(
     clone_url: str,
     dest: Path,
@@ -700,15 +709,18 @@ def _git_clone(
     dest.parent.mkdir(parents=True, exist_ok=True)
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     argv = ["git"]
+    encoded_secret: str | None = None
     if token:
-        scheme = "Bearer" if provider == "github" else "token"
-        argv.extend(["-c", f"http.extraHeader=Authorization: {scheme} {token}"])
+        header, encoded_secret = _git_auth_header(provider, token)
+        argv.extend(["-c", f"http.extraHeader={header}"])
     argv.extend(["clone", "--branch", branch, clone_url, str(dest)])
     ran = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=180)
     if ran.returncode != 0:
         detail = (ran.stderr or ran.stdout).strip()[:300]
         if token:
             detail = detail.replace(token, "***")
+        if encoded_secret:
+            detail = detail.replace(encoded_secret, "***")
         raise ForgeError(f"git clone {clone_url} failed (exit {ran.returncode}): {detail}")
 
 
@@ -726,18 +738,29 @@ def _git_head_sha(checkout: Path) -> str | None:
         return None
 
 
-def _git_push(checkout: Path, remote: str, branch: str) -> None:
+def _git_push(
+    checkout: Path,
+    remote: str,
+    branch: str,
+    *,
+    provider: ForgeProvider = "forgejo",
+    token: str | None = None,
+) -> None:
     """Push ``branch`` to ``remote`` from ``checkout`` without interactive prompts."""
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-    ran = subprocess.run(
-        ["git", "-C", str(checkout), "push", remote, f"refs/heads/{branch}:refs/heads/{branch}"],
-        capture_output=True,
-        text=True,
-        env=env,
-        timeout=60,
-    )
+    argv = ["git", "-C", str(checkout)]
+    encoded_secret: str | None = None
+    if token:
+        header, encoded_secret = _git_auth_header(provider, token)
+        argv.extend(["-c", f"http.extraHeader={header}"])
+    argv.extend(["push", remote, f"refs/heads/{branch}:refs/heads/{branch}"])
+    ran = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=60)
     if ran.returncode != 0:
         detail = (ran.stderr or ran.stdout).strip()[:300]
+        if token:
+            detail = detail.replace(token, "***")
+        if encoded_secret:
+            detail = detail.replace(encoded_secret, "***")
         raise ForgeError(f"git push {remote} {branch} failed (exit {ran.returncode}): {detail}")
 
 
@@ -1001,7 +1024,9 @@ class ForgeSync(Plugin[ForgeConfig]):
                 log.info("forge: skipping auto-publish for %s (project %s lacks 'push' grant)", task_id, project_id)
                 return None
 
-            await asyncio.to_thread(_git_push, checkout, cfg.remote, branch)
+            provider, _ = endpoints.get(project_id, (cfg.provider or self.config.provider, ""))
+            push_token = getattr(client, "_token", None)
+            await asyncio.to_thread(_git_push, checkout, cfg.remote, branch, provider=provider, token=push_token)
 
             pr_number: int | None = None
             pr_url: str | None = None
