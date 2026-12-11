@@ -1200,8 +1200,10 @@ def kb_promote(
     if as_json:
         typer.echo(json.dumps(updated, indent=2))
         return
-    props = updated.get("properties", {})
-    typer.echo(f"Promoted {entity_type}/{entity_id} -> tier={props.get('tier')} status={props.get('status')}")
+    typer.echo(
+        f"Promoted {entity_type}/{entity_id} (v{updated.get('version', '?')}) -> "
+        f"tier={updated.get('tier')} status={updated.get('status')}"
+    )
 
 
 @kb_app.command("revoke")
@@ -1227,8 +1229,67 @@ def kb_revoke(
     if as_json:
         typer.echo(json.dumps(updated, indent=2))
         return
-    props = updated.get("properties", {})
-    typer.echo(f"Updated {entity_type}/{entity_id} -> status={props.get('status')} valid_to={props.get('valid_to')}")
+    typer.echo(
+        f"Updated {entity_type}/{entity_id} (v{updated.get('version', '?')}) -> "
+        f"status={updated.get('status')} valid_to={updated.get('valid_to')}"
+    )
+
+
+@kb_app.command("history")
+def kb_history(
+    entity_type: Annotated[str, typer.Argument(help="Entity type.")],
+    entity_id: Annotated[str, typer.Argument(help="Entity ID.")],
+    principal: Annotated[str, typer.Option("--principal", help="Principal name.")] = "oscar",
+    role: Annotated[str | None, typer.Option("--role", help="Optional role override.")] = None,
+    api: ApiOpt = DEFAULT_API,
+    key: KeyOpt = None,
+    as_json: JsonOpt = False,
+) -> None:
+    """Show the append-only bi-temporal version history of a KB entity."""
+    client = _connect(api, principal, role, key)
+    versions = client.get(f"/history/{entity_type}/{entity_id}")
+    if as_json:
+        typer.echo(json.dumps(versions, indent=2))
+        return
+    if not versions:
+        typer.echo(f"No history recorded for {entity_type}/{entity_id}.")
+        return
+    for v in versions:
+        typer.echo(
+            f"v{v.get('version')} [{v.get('op')}] tier={v.get('tier')} status={v.get('status')} "
+            f"recorded={v.get('recorded_at')} valid=[{v.get('valid_from')} .. {v.get('valid_to') or '∞'}] "
+            f"by={v.get('authored_by') or '-'} grounding={v.get('grounding') or '-'}"
+        )
+
+
+@kb_app.command("at")
+def kb_at(
+    entity_type: Annotated[str, typer.Argument(help="Entity type.")],
+    entity_id: Annotated[str, typer.Argument(help="Entity ID.")],
+    valid_at: Annotated[str | None, typer.Option("--valid-at", help="Valid-time ISO-8601 UTC timestamp.")] = None,
+    recorded_at: Annotated[str | None, typer.Option("--recorded-at", help="Transaction-time ISO-8601 UTC timestamp.")] = None,
+    principal: Annotated[str, typer.Option("--principal", help="Principal name.")] = "oscar",
+    role: Annotated[str | None, typer.Option("--role", help="Optional role override.")] = None,
+    api: ApiOpt = DEFAULT_API,
+    key: KeyOpt = None,
+    as_json: JsonOpt = False,
+) -> None:
+    """Query the bi-temporal state of a KB entity at (valid_at, recorded_at)."""
+    client = _connect(api, principal, role, key)
+    params: dict[str, str] = {}
+    if valid_at:
+        params["valid_at"] = valid_at
+    if recorded_at:
+        params["recorded_at"] = recorded_at
+    version = client.get(f"/at/{entity_type}/{entity_id}", params=params or None)
+    if as_json:
+        typer.echo(json.dumps(version, indent=2))
+        return
+    typer.echo(
+        f"{entity_type}/{entity_id} v{version.get('version')} [{version.get('op')}] "
+        f"tier={version.get('tier')} status={version.get('status')} "
+        f"recorded={version.get('recorded_at')} valid=[{version.get('valid_from')} .. {version.get('valid_to') or '∞'}]"
+    )
 
 
 def main() -> None:

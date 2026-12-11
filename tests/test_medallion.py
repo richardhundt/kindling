@@ -12,14 +12,13 @@ import yaml
 from firebox import Context, Kernel, Plugin
 from tinderbox.gate import Gate
 from tinderbox.knowledge import Ontology, Ref
-from tinderbox.rest import RestApp
+from tinderbox.rest import KnowledgeRoutes, RestApp
 from tinderbox.service import KnowledgeService
 
 from kindling.hydration import hydrate_task_context
 from kindling.makeup import Reader
 from kindling.medallion import (
     AuthorityError,
-    MedallionRoutes,
     iso_utc,
     promote_record,
     revoke_record,
@@ -173,11 +172,13 @@ async def test_promotion_gates_require_grounding_for_silver_and_operator_for_gol
         assert silver.properties["valid_to"] == iso_utc(now + timedelta(days=30))
 
         # Non-operator cannot promote to Gold
-        with pytest.raises(AuthorityError, match="operator"):
+        with pytest.raises(AuthorityError, match="gold authority"):
             await promote_record(kb, "Convention", "c-cand", target_tier="gold", actor="Work/reviewer", is_operator=False, now=now)
 
         # Operator promotes to Gold and clears expiry
         gold = await promote_record(kb, "Convention", "c-cand", target_tier="gold", actor="oscar", is_operator=True, now=now)
+        assert gold.tier == "gold"
+        assert gold.valid_to is None
         assert gold.properties["tier"] == "gold"
         assert gold.properties.get("valid_to") is None
 
@@ -192,9 +193,15 @@ async def test_promotion_gates_require_grounding_for_silver_and_operator_for_gol
             },
         )
         revoked = await revoke_record(kb, "Convention", "c-cand", actor="oscar", superseded_by="c-v2", now=now)
+        assert revoked.status == "superseded"
         assert revoked.properties["status"] == "superseded"
         links = await kb.links(type="supersedes")
         assert any(lk.source.id == "c-v2" and lk.target.id == "c-cand" for lk in links)
+
+        # Append-only bi-temporal history preserved every state transition
+        history = await kb.history("Convention", "c-cand")
+        assert [v.op for v in history] == ["put", "promote", "promote", "revoke"]
+        assert [v.tier for v in history] == ["bronze", "silver", "gold", "gold"]
 
 
 def test_makeup_reader_stamps_gold_deterministically(tmp_path: Path) -> None:
@@ -223,7 +230,7 @@ def test_makeup_reader_stamps_gold_deterministically(tmp_path: Path) -> None:
 
 
 async def test_medallion_http_routes_enforce_operator_gold_gate(tmp_path: Path) -> None:
-    """In-process ASGI test verifying POST /medallion/{type}/{id}/promote & /revoke."""
+    """In-process ASGI test verifying Tinderbox 0.4.0 native /medallion and /history routes."""
     kb_dir = tmp_path / "kb"
     with KnowledgeService.create(kb_dir, _load_ontology()) as service:
         admin = service.administration
@@ -233,6 +240,7 @@ async def test_medallion_http_routes_enforce_operator_gold_gate(tmp_path: Path) 
         await admin.bind("worker-bot", "worker")
         await admin.grant("operator", "Convention:read")
         await admin.grant("operator", "Convention:write")
+        await admin.grant("operator", "knowledge.gold:write")
         await admin.grant("worker", "Convention:read")
         await admin.grant("worker", "Convention:write")
 
@@ -256,7 +264,7 @@ async def test_medallion_http_routes_enforce_operator_gold_gate(tmp_path: Path) 
                 ctx.provide(RestApp, rest)
                 ctx.provide(Gate, service.gate)
 
-        kernel = Kernel({"stub": _Stub(), "medallion-routes": MedallionRoutes()}, root=tmp_path)
+        kernel = Kernel({"stub": _Stub(), "knowledge-routes": KnowledgeRoutes()}, root=tmp_path)
         async with kernel:
             w_tok = (await service.token("worker-bot", worker_key, "worker")).text
             o_tok = (await service.token("oscar", oscar_key, "operator")).text
@@ -275,16 +283,24 @@ async def test_medallion_http_routes_enforce_operator_gold_gate(tmp_path: Path) 
                     headers=w_hdr,
                 )
                 assert r2.status_code == 200
+                assert r2.json()["tier"] == "silver"
                 assert r2.json()["properties"]["tier"] == "silver"
-                # Worker CANNOT promote to gold (403)
+                # Worker CANNOT promote to gold (403 — missing knowledge.gold:write)
                 r3 = await client.post("/medallion/Convention/conv-1/promote", json={"target_tier": "gold"}, headers=w_hdr)
                 assert r3.status_code == 403
 
-                # Operator principal CAN promote to gold (200) and revoke (200)
+                # Operator principal WITH knowledge.gold:write CAN promote to gold (200) and revoke (200)
                 r4 = await client.post("/medallion/Convention/conv-1/promote", json={"target_tier": "gold"}, headers=o_hdr)
                 assert r4.status_code == 200
-                assert r4.json()["properties"]["tier"] == "gold"
+                assert r4.json()["tier"] == "gold"
 
                 r5 = await client.post("/medallion/Convention/conv-1/revoke", json={"reason": "no longer applies"}, headers=o_hdr)
                 assert r5.status_code == 200
-                assert r5.json()["properties"]["status"] == "revoked"
+                assert r5.json()["status"] == "revoked"
+
+                # Bi-temporal append-only history endpoint returns every version in order
+                r6 = await client.get("/history/Convention/conv-1", headers=o_hdr)
+                assert r6.status_code == 200
+                hist = r6.json()
+                assert [v["op"] for v in hist] == ["put", "promote", "promote", "revoke"]
+                assert [v["tier"] for v in hist] == ["bronze", "silver", "gold", "gold"]

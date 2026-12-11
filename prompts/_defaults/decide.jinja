@@ -1,3 +1,0 @@
-Now decide.{% if tools %} Your tools are closed.{% endif %} Respond ONLY with a JSON object matching:
-{"decision": {"message": "<one of: {% for offer in offers %}{{ offer.label }}{{ ', ' if not loop.last }}{% endfor %}>", "out": {<fields to supply for that message>}}}
-Do NOT include "protocol", "keys", or any extra keys — the harness populates them automatically.

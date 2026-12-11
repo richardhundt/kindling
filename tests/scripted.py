@@ -66,20 +66,12 @@ class Script:
             return ModelResponse(parts=[TextPart("The task is about no component, so I have nothing to rest a patch on.")])
         held = info.model_request_parameters.output_object
         assert held is not None
-        # One message that the role can send is the schema of its
-        # transaction itself; several are Pydantic AI's union of kinds.
-        # friction 011
-        several = "result" in held.json_schema["properties"]
-        offered = {one["properties"]["kind"]["const"]: one["properties"]["data"] for one in held.json_schema["properties"]["result"]["anyOf"]} if several else {held.json_schema["properties"]["message"]["const"]: held.json_schema}
-        message = next(name for name in offered if name == "Patch")
-        properties = offered[message]["properties"]
-        keys = {name: schema["const"] for name, schema in properties["keys"]["properties"].items()}
+        assert "decision" in held.json_schema["properties"]
         component = read["about"][0]["properties"]["name"]
         document = read["documents"][0]["properties"]["path"]
         section = max(read["sections"], key=lambda one: one["properties"]["position"])["properties"]["heading"]
         patch = f"In {component}: what the task asks, resting on {document}, section '{section}'"
-        data = {"protocol": properties["protocol"]["const"], "message": message, "keys": keys, "out": {"patch": patch}}
-        return ModelResponse(parts=[TextPart(json.dumps({"result": {"kind": message, "data": data}} if several else data))])
+        return ModelResponse(parts=[TextPart(json.dumps({"decision": {"message": "Patch", "out": {"patch": patch}}}))])
 
 
 class ScriptedWorker(AgentRole):
@@ -117,23 +109,16 @@ class PlanScript:
     def decide(self, info: AgentInfo, said: str, components: list[Any]) -> ModelResponse:
         held = info.model_request_parameters.output_object
         assert held is not None
-        # Propose and Finish: Pydantic AI's union of kinds (friction 011).
-        offered = {one["properties"]["kind"]["const"]: one["properties"]["data"] for one in held.json_schema["properties"]["result"]["anyOf"]}
+        assert "decision" in held.json_schema["properties"]
         proposed = set(PROPOSED.findall(said))
         left = sorted(component["id"] for component in components if component["id"] not in proposed)
         if len(proposed) < self.PROPOSALS and left:
-            properties = offered["Propose"]["properties"]
-            keys = {name: schema["const"] for name, schema in properties["keys"]["properties"].items()}
             plan = PLAN.search(said)
             assert plan is not None
             component = next(one for one in components if one["id"] == left[0])
             out = {"taskId": f"{plan.group(1)}.agent{len(proposed) + 1}", "title": f"Mend {component['properties']['name']}", "brief": f"What the goal needs of {component['properties']['name']}.", "componentId": component["id"]}
-            data = {"protocol": properties["protocol"]["const"], "message": "Propose", "keys": keys, "out": out}
-            return ModelResponse(parts=[TextPart(json.dumps({"result": {"kind": "Propose", "data": data}}))])
-        properties = offered["Finish"]["properties"]
-        keys = {name: schema["const"] for name, schema in properties["keys"]["properties"].items()}
-        data = {"protocol": properties["protocol"]["const"], "message": "Finish", "keys": keys, "out": {"summary": f"Proposed {len(proposed)} tasks."}}
-        return ModelResponse(parts=[TextPart(json.dumps({"result": {"kind": "Finish", "data": data}}))])
+            return ModelResponse(parts=[TextPart(json.dumps({"decision": {"message": "Propose", "out": out}}))])
+        return ModelResponse(parts=[TextPart(json.dumps({"decision": {"message": "Finish", "out": {"summary": f"Proposed {len(proposed)} tasks."}}}))])
 
 
 class ScriptedPlanner(AgentRole):
@@ -233,14 +218,9 @@ class ShellScript:
     def decide(self, info: AgentInfo, workspace: str | None, steps: list[tuple[str, dict[str, str]]], got: dict[str, str]) -> ModelResponse:
         held = info.model_request_parameters.output_object
         assert held is not None
-        several = "result" in held.json_schema["properties"]
-        offered = {one["properties"]["kind"]["const"]: one["properties"]["data"] for one in held.json_schema["properties"]["result"]["anyOf"]} if several else {held.json_schema["properties"]["message"]["const"]: held.json_schema}
-        message = next(name for name in offered if name == "Patch")
-        properties = offered[message]["properties"]
-        keys = {name: schema["const"] for name, schema in properties["keys"]["properties"].items()}
+        assert "decision" in held.json_schema["properties"]
         patch = "; ".join([f"in {workspace}", f"found {got['list']}", *(got[f"step-{number}"] for number in range(len(steps)))])
-        data = {"protocol": properties["protocol"]["const"], "message": message, "keys": keys, "out": {"patch": patch}}
-        return ModelResponse(parts=[TextPart(json.dumps({"result": {"kind": message, "data": data}} if several else data))])
+        return ModelResponse(parts=[TextPart(json.dumps({"decision": {"message": "Patch", "out": {"patch": patch}}}))])
 
 
 class ShellWorker(AgentRole):
@@ -313,12 +293,9 @@ class ReviewScript:
     def decide(self, info: AgentInfo, commit: str, got: dict[str, str]) -> ModelResponse:
         held = info.model_request_parameters.output_object
         assert held is not None
-        offered = {one["properties"]["kind"]["const"]: one["properties"]["data"] for one in held.json_schema["properties"]["result"]["anyOf"]}
+        assert "decision" in held.json_schema["properties"]
         message, out = self.choice(commit, got)
-        properties = offered[message]["properties"]
-        keys = {name: schema["const"] for name, schema in properties["keys"]["properties"].items()}
-        data = {"protocol": properties["protocol"]["const"], "message": message, "keys": keys, "out": out}
-        return ModelResponse(parts=[TextPart(json.dumps({"result": {"kind": message, "data": data}}))])
+        return ModelResponse(parts=[TextPart(json.dumps({"decision": {"message": message, "out": out}}))])
 
 
 class AlwaysReturnScript(ReviewScript):

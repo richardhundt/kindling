@@ -18,6 +18,22 @@ export interface Entity {
   properties: Json;
 }
 
+export interface EntityVersion {
+  type: string;
+  id: string;
+  version: number;
+  op: "put" | "patch" | "promote" | "revoke" | "delete";
+  properties: Json;
+  tier: "gold" | "silver" | "bronze";
+  status: "active" | "superseded" | "revoked" | "expired";
+  valid_from: string;
+  valid_to: string | null;
+  recorded_at: string;
+  superseded_at: string | null;
+  authored_by: string | null;
+  grounding: string | null;
+}
+
 export interface Ref {
   type: string;
   id: string;
@@ -368,10 +384,21 @@ export const api = {
     call<Entity>("PATCH", `/entities/${encodeURIComponent(type)}/${encodeEntityPath(id)}`, properties),
   deleteEntity: (type: string, id: string) =>
     call<void>("DELETE", `/entities/${encodeURIComponent(type)}/${encodeEntityPath(id)}`),
+  entityHistory: (type: string, id: string) =>
+    call<EntityVersion[]>("GET", `/history/${encodeURIComponent(type)}/${encodeEntityPath(id)}`),
+  entityAt: (type: string, id: string, options: { valid_at?: string; recorded_at?: string } = {}) =>
+    call<EntityVersion>(
+      "GET",
+      `/at/${encodeURIComponent(type)}/${encodeEntityPath(id)}` +
+        query({
+          ...(options.valid_at ? { valid_at: options.valid_at } : {}),
+          ...(options.recorded_at ? { recorded_at: options.recorded_at } : {}),
+        }),
+    ),
   promoteEntity: (type: string, id: string, body: { target_tier: "gold" | "silver" | "bronze"; grounding?: string; ttl_days?: number | null }) =>
-    call<Entity>("POST", `/medallion/${encodeURIComponent(type)}/${encodeEntityPath(id)}/promote`, body),
+    call<EntityVersion>("POST", `/medallion/${encodeURIComponent(type)}/${encodeEntityPath(id)}/promote`, body),
   revokeEntity: (type: string, id: string, body: { reason?: string; superseded_by?: string } = {}) =>
-    call<Entity>("POST", `/medallion/${encodeURIComponent(type)}/${encodeEntityPath(id)}/revoke`, body),
+    call<EntityVersion>("POST", `/medallion/${encodeURIComponent(type)}/${encodeEntityPath(id)}/revoke`, body),
   links: (parameters: Record<string, string>) => call<Link[]>("GET", "/links" + query(parameters)),
   link: (link: Link) => call<void>("PUT", "/links", link),
   unlink: (link: Link) => call<void>("DELETE", "/links", link),

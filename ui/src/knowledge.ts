@@ -6,6 +6,7 @@ import { customElement, property, state } from "lit/decorators.js";
 import {
   api,
   type Entity,
+  type EntityVersion,
   type Json,
   type Link,
   type Me,
@@ -172,6 +173,8 @@ export class KindlingKnowledge extends LitElement {
   @state() private outgoingLinks: Link[] = [];
   @state() private incomingLinks: Link[] = [];
   @state() private loadingLinks = false;
+  @state() private entityHistory: EntityVersion[] = [];
+  @state() private loadingHistory = false;
   @state() private linkBusy = false;
   @state() private newLinkKey = "";
   @state() private newLinkPeerId = "";
@@ -438,23 +441,28 @@ export class KindlingKnowledge extends LitElement {
   private closeDrawer(): void {
     this.drawerMode = "closed";
     this.activeEntity = null;
+    this.entityHistory = [];
     this.drawerError = "";
     this.drawerNotice = "";
   }
 
   private async loadLinks(entity: Entity): Promise<void> {
     this.loadingLinks = true;
+    this.loadingHistory = true;
     try {
-      const [outgoing, incoming] = await Promise.all([
+      const [outgoing, incoming, history] = await Promise.all([
         api.links({ source_type: entity.type, source_id: entity.id }),
         api.links({ target_type: entity.type, target_id: entity.id }),
+        api.entityHistory(entity.type, entity.id).catch(() => [] as EntityVersion[]),
       ]);
       this.outgoingLinks = outgoing;
       this.incomingLinks = incoming;
+      this.entityHistory = history;
     } catch (error) {
       this.drawerError = error instanceof Error ? error.message : String(error);
     } finally {
       this.loadingLinks = false;
+      this.loadingHistory = false;
     }
   }
 
@@ -602,6 +610,7 @@ export class KindlingKnowledge extends LitElement {
         this.populateForm(updated);
         this.drawerNotice = "Saved changes.";
         this.flashNotice(`Updated ${updated.type} '${updated.id}'.`);
+        this.entityHistory = await api.entityHistory(updated.type, updated.id).catch(() => this.entityHistory);
       }
     } catch (error) {
       this.drawerError = error instanceof Error ? error.message : String(error);
@@ -789,23 +798,25 @@ export class KindlingKnowledge extends LitElement {
     this.drawerNotice = "";
     try {
       const grounding = typeof this.formValues.grounding === "string" ? this.formValues.grounding.trim() : "";
-      const updated =
+      const version =
         action === "revoke"
           ? await api.revokeEntity(entity.type, entity.id, {})
           : await api.promoteEntity(entity.type, entity.id, {
               target_tier: action,
               ...(grounding ? { grounding } : {}),
             });
+      const updated: Entity = { type: version.type, id: version.id, properties: version.properties };
       this.activeEntity = updated;
       this.populateForm(updated);
       const next = new Map(this.entitiesByType);
       const items = (next.get(updated.type) ?? []).map((item) => (item.id === updated.id ? updated : item));
       next.set(updated.type, items);
       this.entitiesByType = next;
+      this.entityHistory = await api.entityHistory(updated.type, updated.id).catch(() => this.entityHistory);
       this.drawerNotice =
         action === "revoke"
-          ? `Revoked ${updated.type}/${updated.id} (excluded from agent hydration).`
-          : `Promoted ${updated.type}/${updated.id} to ${action}.`;
+          ? `Revoked ${updated.type}/${updated.id} (v${version.version}, excluded from agent hydration).`
+          : `Promoted ${updated.type}/${updated.id} to ${action} (v${version.version}).`;
     } catch (error) {
       this.drawerError = error instanceof Error ? error.message : String(error);
     } finally {
@@ -1201,6 +1212,8 @@ export class KindlingKnowledge extends LitElement {
 
                 ${this.drawerMode === "edit" && this.activeEntity ? this.renderLinksPanel(this.activeEntity) : nothing}
 
+                ${this.drawerMode === "edit" && this.activeEntity ? this.renderHistoryPanel() : nothing}
+
                 ${this.drawerMode === "edit" && this.activeEntity && writable
                   ? html`
                       <wa-divider></wa-divider>
@@ -1464,6 +1477,48 @@ export class KindlingKnowledge extends LitElement {
               <wa-icon name="link-slash"></wa-icon>
             </wa-button>`
           : nothing}
+      </div>
+    `;
+  }
+
+  private renderHistoryPanel(): TemplateResult {
+    const versions = [...this.entityHistory].reverse();
+    return html`
+      <wa-divider></wa-divider>
+      <div class="wa-stack wa-gap-s">
+        <div class="wa-split wa-align-items-center">
+          <div class="wa-cluster wa-gap-xs wa-align-items-center">
+            <strong>Bi-Temporal History</strong>
+            <wa-badge variant="neutral" pill>${versions.length}</wa-badge>
+          </div>
+          ${this.loadingHistory ? html`<wa-spinner></wa-spinner>` : nothing}
+        </div>
+        ${versions.length === 0
+          ? html`<p class="muted">No version history recorded yet.</p>`
+          : html`
+              <div class="wa-stack wa-gap-xs">
+                ${versions.map(
+                  (v) => html`
+                    <div class="kb-link-row wa-stack wa-gap-2xs">
+                      <div class="wa-cluster wa-gap-xs wa-align-items-center">
+                        <wa-tag size="small" variant="neutral" class="mono">v${v.version}</wa-tag>
+                        <wa-tag size="small" variant=${v.op === "revoke" || v.op === "delete" ? "danger" : v.op === "promote" ? "success" : "brand"}>${v.op}</wa-tag>
+                        <wa-tag size="small" variant=${tagVariant(v.tier)}>${v.tier}</wa-tag>
+                        <wa-tag size="small" variant=${tagVariant(v.status)}>${v.status}</wa-tag>
+                        ${v.authored_by ? html`<span class="muted">by ${v.authored_by}</span>` : nothing}
+                      </div>
+                      <div class="muted mono" style="font-size: 0.78rem;">
+                        recorded: ${v.recorded_at}${v.superseded_at ? ` → ${v.superseded_at}` : " (current)"}
+                      </div>
+                      <div class="muted mono" style="font-size: 0.78rem;">
+                        valid: [${v.valid_from} .. ${v.valid_to ?? "∞"}]
+                      </div>
+                      ${v.grounding ? html`<div class="muted" style="font-size: 0.82rem;">grounding: <span class="mono">${v.grounding}</span></div>` : nothing}
+                    </div>
+                  `,
+                )}
+              </div>
+            `}
       </div>
     `;
   }

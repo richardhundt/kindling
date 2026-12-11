@@ -83,7 +83,7 @@
 # -- Shared agent toolsets (knowledge base, sandboxed shell, read-only review) ----
 
 - id: knowledge-tools
-  name: kindling.hydration:KindlingKnowledgeToolsPlugin
+  name: knowledge-tools
   config:
     roles: [Work/specifier, Work/worker, Plan/planner, Work/reviewer, Integrate/resolver, Integrate/reviewer, Slice/specifier, Slice/worker]
 
@@ -368,9 +368,6 @@
 
 - id: knowledge-routes
   name: knowledge-routes
-
-- id: medallion-routes
-  name: kindling.medallion:MedallionRoutes
 
 - id: runtime-routes
   name: runtime-routes

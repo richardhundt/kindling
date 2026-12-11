@@ -108,12 +108,12 @@ def minting(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
     held = info.model_request_parameters.output_object
     if held is None:
         return ModelResponse(parts=[TextPart("Nothing to read.")])
-    offered = {one["properties"]["kind"]["const"]: one["properties"]["data"] for one in held.json_schema["properties"]["result"]["anyOf"]}
-    propose = offered["Propose"]["properties"]
+    decision = held.json_schema["properties"]["decision"]
+    offered = {one["properties"]["message"]["const"]: one["properties"] for one in decision["anyOf"]}
+    propose = offered["Propose"]
     assert "taskId" in propose["out"]["properties"], "the schema of Propose asks the agent for the key"
-    keys = {name: schema["const"] for name, schema in propose["keys"]["properties"].items()}
-    data = {"protocol": propose["protocol"]["const"], "message": "Propose", "keys": keys, "out": {"taskId": "minted-by-the-agent", "title": "The board", "brief": "Show each task", "componentId": "small:board"}}
-    return ModelResponse(parts=[TextPart(json.dumps({"result": {"kind": "Propose", "data": data}}))])
+    out = {"taskId": "minted-by-the-agent", "title": "The board", "brief": "Show each task", "componentId": "small:board"}
+    return ModelResponse(parts=[TextPart(json.dumps({"decision": {"message": "Propose", "out": out}}))])
 
 
 async def test_an_agent_mints_the_key_of_a_round(tmp_path: Path) -> None:

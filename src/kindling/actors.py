@@ -17,14 +17,11 @@ import hashlib
 import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
-from pathlib import Path
 from typing import Any, ClassVar, cast
 
-from charter.engine.types import Transaction
 from charter.model.protocol import Protocol
 from firebox import Context, Plugin
-from jinja2 import ChoiceLoader, FileSystemLoader
-from pydantic_ai import Agent, ModelRetry, NativeOutput, RunContext, StructuredDict, capture_run_messages
+from pydantic_ai import Agent, RunContext, capture_run_messages
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.messages import ModelMessage, ModelResponse
@@ -85,106 +82,7 @@ def _with_request_limit(limits: UsageLimits, request_limit: int | None) -> Usage
     return replace(limits, request_limit=request_limit)
 
 
-class KindlingPrompts(Prompts):
-    """``Prompts`` loader that layers Kindling shared defaults between role overrides and Tinderbox defaults."""
-
-    def __init__(
-        self,
-        *,
-        directory: str | Path | None = None,
-        defaults_dir: str | Path | None = None,
-        templates: Mapping[str, str] | None = None,
-    ) -> None:
-        super().__init__(directory=directory, templates=templates)
-        if defaults_dir is not None and Path(defaults_dir).is_dir():
-            assert isinstance(self.environment.loader, ChoiceLoader)
-            loaders = list(self.environment.loader.loaders)
-            loaders.insert(-1, FileSystemLoader(str(defaults_dir)))
-            self.environment.loader = ChoiceLoader(loaders)
-
-
-class SupplyOnlyAgentActor(AgentActor):
-    """``AgentActor`` that populates fixed protocol headers deterministically and uses a flat XGrammar-safe decide schema.
-
-    Instead of passing a list of transaction schemas to ``NativeOutput`` (which
-    causes Pydantic AI to wrap multi-offer unions in an undocumented
-    ``{"result": {"kind": ..., "data": ...}}`` envelope) and asking the model to
-    echo ``protocol`` hashes and ``keys``, this actor asks ONLY for:
-
-        {"decision": {"message": "<offer.label>", "out": {<supply fields>}}}
-
-    ``validate_decision`` then stamps ``offer.copy`` (``protocol``, ``message``,
-    ``keys``) deterministically and validates the full ``Transaction`` through
-    Charter's engine.
-    """
-
-    def build_output_spec(self, context: TurnContext) -> NativeOutput[Any]:
-        """Build a single strict-compatible ``StructuredDict`` over ``offer.label`` + ``self.schemas.supply(template)``."""
-        branches = [
-            {
-                "type": "object",
-                "properties": {
-                    "message": {"type": "string", "const": offer.label},
-                    "out": self.schemas.supply(template),
-                },
-                "required": ["message", "out"],
-                "additionalProperties": False,
-            }
-            for offer, template in zip(context.offers, context.turn["templates"])
-        ]
-        decision_schema: dict[str, Any] = branches[0] if len(branches) == 1 else {"anyOf": branches}
-        root_schema: dict[str, Any] = {
-            "type": "object",
-            "properties": {"decision": decision_schema},
-            "required": ["decision"],
-            "additionalProperties": False,
-        }
-        return NativeOutput(StructuredDict(root_schema, name="decision"), name="decision")
-
-    def validate_decision(self, ctx: RunContext[TurnContext], payload: dict[str, Any]) -> Transaction:
-        """Assemble the full Charter ``Transaction`` from ``payload['decision']`` and validate via the engine."""
-        context = ctx.deps
-        turn = context.turn
-        inner = payload.get("decision") if isinstance(payload, dict) else None
-        if not isinstance(inner, dict) or set(inner) != {"message", "out"}:
-            raise ModelRetry(
-                self.prompts.refused(
-                    context,
-                    'expected {"decision": {"message": "<offer>", "out": {...}}} with no extra fields',
-                )
-            )
-        label = inner.get("message")
-        by_label = {offer.label: offer for offer in context.offers}
-        offer = by_label.get(label) if isinstance(label, str) else None
-        if offer is None:
-            valid = ", ".join(by_label)
-            raise ModelRetry(
-                self.prompts.refused(
-                    context,
-                    f"unknown message {label!r}; choose one of: {valid}",
-                )
-            )
-        out_values = inner.get("out")
-        if not isinstance(out_values, dict):
-            raise ModelRetry(self.prompts.refused(context, '"out" must be a JSON object'))
-        transaction: dict[str, Any] = {
-            "protocol": offer.copy["protocol"],
-            "message": offer.copy["message"],
-            "keys": dict(offer.copy["keys"]),
-            "out": out_values,
-        }
-        outcome = self.engine.decide(turn["record"], transaction)
-        if outcome["outcome"] != "accepted":
-            raise ModelRetry(
-                self.prompts.refused(
-                    context,
-                    "the engine does not accept it: " + json.dumps(outcome, ensure_ascii=False, sort_keys=True),
-                )
-            )
-        return cast(Transaction, transaction)
-
-
-class SpecThenImplementActor(SupplyOnlyAgentActor):
+class SpecThenImplementActor(AgentActor):
     """Two-stage ``AgentActor`` separating read-only spec expansion from fresh-context implementation."""
 
     def __init__(
@@ -330,23 +228,10 @@ def _has_knowledge_toolset(toolsets: Toolsets, role: str) -> bool:
 
 
 class SkillAwareAgentRole(AgentRole):
-    """``AgentRole`` subclass using ``SupplyOnlyAgentActor``, ``KindlingPrompts``,
-    ``SkillCatalog`` indexing, and ``KbHydrationCapability``.
-    """
+    """``AgentRole`` subclass adding ``SkillCatalog`` indexing and ``KbHydrationCapability``."""
 
     needs = (Runtime, Toolsets, SkillCatalog, KnowledgeService, WorkshopInfo)
-    kind: ClassVar[type[AgentActor]] = SupplyOnlyAgentActor
-
-    def prompts(self, root: Path) -> Prompts:
-        """Load role-specific prompts layered over Kindling shared supply-only defaults."""
-        directory = (Path(self.config.prompts) if Path(self.config.prompts).is_absolute() else root / self.config.prompts) if self.config.prompts is not None else None
-        candidates: list[Path] = []
-        if directory is not None:
-            candidates.append(directory.parent / "_defaults")
-        candidates.append(root / "prompts" / "_defaults")
-        candidates.append(Path(__file__).resolve().parents[2] / "prompts" / "_defaults")
-        defaults_dir = next((c for c in candidates if c.is_dir()), None)
-        return KindlingPrompts(directory=directory, defaults_dir=defaults_dir)
+    kind: ClassVar[type[AgentActor]] = AgentActor
 
     def _hidden_tool_names(self, catalog: SkillCatalog, *, has_kb_tools: bool) -> frozenset[str]:
         # Tier-0 ontology schema is already injected into the brief whenever KB tools

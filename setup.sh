@@ -108,7 +108,7 @@ done
 # entry of the log, the parked turns, and the consumers of the log.
 # kindling.parts:read is Kindling's own noun: the parts of the deployment and
 # their changes (src/kindling/parts.py).
-for scope in Project:read Project:write Component:read Component:write Document:read Document:write Section:read Section:write Task:read AcceptanceCriterion:read AcceptanceCriterion:write PassNote:read PassNote:write Convention:read Convention:write runtime.log:read runtime.parked:read runtime.parked:write runtime.consumers:read runtime.consumers:write trajectory.events:read kindling.parts:read forge.sync:read forge.sync:write health.models:read health.models:write integrate.queue:read integrate.queue:write; do
+for scope in Project:read Project:write Component:read Component:write Document:read Document:write Section:read Section:write Task:read AcceptanceCriterion:read AcceptanceCriterion:write PassNote:read PassNote:write Convention:read Convention:write knowledge.gold:write runtime.log:read runtime.parked:read runtime.parked:write runtime.consumers:read runtime.consumers:write trajectory.events:read kindling.parts:read forge.sync:read forge.sync:write health.models:read health.models:write integrate.queue:read integrate.queue:write; do
   service grant "$kb" operator "$scope"
 done
 

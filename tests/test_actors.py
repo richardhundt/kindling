@@ -195,37 +195,31 @@ def test_spec_then_implement_role_loads_config_and_injects_skill_catalog(tmp_pat
 
 @pytest.mark.asyncio
 async def test_supply_only_actor_prompts_and_strict_schema() -> None:
+    from pydantic_ai import Agent
     from pydantic_ai.profiles.openai import OpenAIJsonSchemaTransformer
-
-    from kindling.actors import KindlingPrompts, SupplyOnlyAgentActor
+    from tinderbox.actors import AgentActor, Prompts
 
     repo_root = Path(__file__).resolve().parent.parent
     protocol = _protocol()
     turn = _sample_turn(protocol)
-    prompts = KindlingPrompts(
-        directory=repo_root / "prompts" / "worker",
-        defaults_dir=repo_root / "prompts" / "_defaults",
-    )
-    actor = SupplyOnlyAgentActor(protocol, "test", prompts=prompts)
+    prompts = Prompts(directory=repo_root / "prompts" / "worker")
+    actor = AgentActor(protocol, "test", prompts=prompts)
     ctx = actor.context(turn)  # type: ignore[arg-type]
 
-    # 1. Deduplicated turn.jinja renders record once without repeating `It reads:` JSON or `Copy:`.
+    # 1. Tinderbox 0.4.0 turn.jinja renders record once without repeating `It reads:` JSON or `Copy:`.
     rendered_turn = prompts.turn(ctx)
     assert "It reads:" not in rendered_turn
     assert "Copy:" not in rendered_turn
     assert "Reads from record:" in rendered_turn
     assert rendered_turn.count("Update alpha.py line 10") == 1
 
-    # 2. decide.jinja states the exact flat JSON shape matching the XGrammar schema.
+    # 2. Tinderbox 0.4.0 decide.jinja states the exact flat JSON shape matching the XGrammar schema.
     rendered_decide = prompts.decide(ctx)
     assert '{"decision": {"message":' in rendered_decide
     assert 'Do NOT include "protocol", "keys"' in rendered_decide
 
     # 3. Output schema is OpenAI strict-compatible with no synthetic `result`/`kind`/`data` wrapper.
     spec = actor.build_output_spec(ctx)
-    schema = spec.outputs[0].__pydantic_core_schema__ if hasattr(spec.outputs[0], "__pydantic_core_schema__") else None
-    from pydantic_ai import Agent
-
     raw_schema = Agent("test", output_type=spec)._output_schema.object_def.json_schema
     assert "decision" in raw_schema["properties"]
     assert "result" not in raw_schema["properties"]
@@ -240,9 +234,9 @@ async def test_kindling_knowledge_tools_ergonomics_and_role_filtering(tmp_path: 
     from types import SimpleNamespace
     from tinderbox.knowledge import Ontology
     from tinderbox.service import KnowledgeService
+    from tinderbox.tools.knowledge import KnowledgeTools
 
     from kindling.actors import SliceAwareAgentRole, _filter_redundant_tools
-    from kindling.hydration import KindlingKnowledgeTools
 
     repo_root = Path(__file__).resolve().parent.parent
     ontology = Ontology.model_validate(yaml.safe_load((repo_root / "ontology.yml").read_text(encoding="utf-8")))
@@ -259,7 +253,7 @@ async def test_kindling_knowledge_tools_ergonomics_and_role_filtering(tmp_path: 
         from pydantic_ai.models.test import TestModel
         from pydantic_ai.usage import RunUsage
 
-        kb_tools = KindlingKnowledgeTools(service)
+        kb_tools = KnowledgeTools(service)
         fake_ctx: Any = RunContext(
             deps=SimpleNamespace(protocol=protocol, turn={"role": "worker"}),
             model=TestModel(),

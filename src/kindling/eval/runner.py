@@ -524,7 +524,7 @@ async def run_eval_with_actor(
                             **(workshop_overrides or {}),
                         },
                     ),
-                    Entry(id="knowledge-tools", name="kindling.hydration:KindlingKnowledgeToolsPlugin", config={"roles": ["Work/specifier", "Work/worker", "Work/reviewer"]}),
+                    Entry(id="knowledge-tools", name="knowledge-tools", config={"roles": ["Work/specifier", "Work/worker", "Work/reviewer"]}),
                     Entry(
                         id="bridge",
                         name="bridge",
@@ -888,7 +888,7 @@ async def run_eval_with_slice(
                             "merge_root_to_target": True,
                         },
                     ),
-                    Entry(id="knowledge-tools", name="kindling.hydration:KindlingKnowledgeToolsPlugin", config={"roles": ["Slice/specifier", "Slice/worker"]}),
+                    Entry(id="knowledge-tools", name="knowledge-tools", config={"roles": ["Slice/specifier", "Slice/worker"]}),
                     Entry(id="shell-readonly", name="kindling.shell:ShellMcp", config={"roles": ["Slice/specifier"], "module": "kindling.shell", "prefix": "shell", "read_only": True, "run_limit": 30}),
                     Entry(id="shell", name="kindling.shell:ShellMcp", config={"roles": ["Slice/worker"], "module": "kindling.shell", "prefix": "shell", "run_limit": 30}),
                     Entry(id="review", name="kindling.review:ReviewMcp", config={"roles": ["Slice/reducer"], "module": "kindling.review", "prefix": "review"}),
