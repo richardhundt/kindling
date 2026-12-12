@@ -1,6 +1,6 @@
 ---
 name: implement-and-verify
-description: Reproduce, implement, verify with repo-native tests, and inspect the diff step by step.
+description: Reproduce the issue, implement the minimal verified fix from a specification, and confirm a clean diff.
 roles: [Work/worker, Slice/worker]
 tags: [implementation, testing]
 when: [leaf]
@@ -14,23 +14,39 @@ verifiers:
     question: "Do all modified files stay strictly within the scope of the task brief without removing unrelated functionality?"
 ---
 
-# Procedure
+# Implement and Verify (Solution Space)
 
-Follow these five steps in order using the `spec` and codebase map from your turn record:
+## Goal
+Resolve every acceptance criterion in the problem-space specification with a minimal, clean, well-tested patch verified via the repository's native test runner, leaving a clean scoped diff ready for review.
 
-1. **Read target lines:** call `shell_read_file(path, start_line=..., end_line=...)` on the exact ranges listed in the spec.
-2. **Reproduce first:** run the verification command from the spec via `shell_run` (or a small reproducer test) to confirm the failure and test setup.
-3. **Edit surgically:** apply the minimal fix and add/update tests using `shell_edit_file` (or `shell_write_file` for new files).
-4. **Verify green:** re-run the targeted test command via `shell_run` until all relevant tests pass.
-5. **Inspect diff & conclude:** call `shell_changes()` to verify your diff is clean and scoped, then finish with no tool call using the template below.
-   - If tests still fail as you approach the turn limit, choose `Checkpoint` and fill in the **Checkpoint Template** so Pass 2 continues from a fresh context.
+## Inputs
+- `spec` / `parentSpec` (problem statement, acceptance criteria, verified codebase map, verification command).
+- `brief`, `priorFix`, `PassNote` dead ends, and any pre-hydrated Silver/Gold `Convention`s.
 
-# Completion Template (`Patch`)
+## Procedure
+1. **Inspect target lines:** call `shell_read_file(path, start_line=..., end_line=...)` on the exact ranges from the specification's Codebase Map.
+2. **Reproduce first:** run the specification's test command (or a minimal reproducer) via `shell_run` to confirm the baseline failure and environment.
+3. **Design and apply the minimal fix:** edit the relevant source files with `shell_edit_file` (or `shell_write_file` for new files), and add/update tests covering every acceptance criterion.
+4. **Verify green:** re-run the targeted test command via `shell_run` after your final edit; inspect tracebacks and iterate until all relevant tests pass.
+5. **Audit diff and conclude:** call `shell_changes()` to confirm your diff is clean and strictly in scope, then stop calling tools and fill in the Completion Template (or Checkpoint Template if partial work remains near the turn budget).
+
+## Output Templates
+
+### On Success (`Patch`)
+```markdown
 - **Root cause:** <1–2 sentences>
-- **Files changed:** `<path>`: <what changed>
-- **Verification:** `<exact shell_run command>` -> `<result>`
+- **Changes:** `<path>`: <what changed and why>
+- **Verification:** `<exact shell_run command>` -> `<pass summary>`
+```
 
-# Checkpoint Template (`Checkpoint`)
-- **Completed:** <edits and passing tests so far>
-- **Remaining:** <exact failing test and traceback summary>
+### On Partial Progress (`Checkpoint`)
+```markdown
+- **Completed:** <edits applied and tests currently passing>
+- **Remaining:** <exact failing test and root-cause hypothesis>
 - **Dead ends ruled out:** <approaches already tested that failed>
+```
+
+## Guidelines
+- **Verify experimentally:** use `shell_run` early to test hypotheses instead of guessing runtime behavior.
+- **Stay strictly in scope:** change only files required by the acceptance criteria and keep existing tests intact.
+- **Checkpoint cleanly when stuck:** if tests still fail near the turn budget, emit `Checkpoint` with concrete dead ends so a fresh Pass 2 can converge quickly instead of submitting a broken `Patch`.

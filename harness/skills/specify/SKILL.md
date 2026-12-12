@@ -1,40 +1,81 @@
 ---
 name: specify
-description: Produce a problem-space specification and factual codebase map using a fixed template.
+description: Expand a task brief into a testable problem-space specification and verified codebase map.
 roles: [Work/specifier, Work/worker]
 tags: [spec, planning]
 ---
 
-# Procedure
+# Specify (Problem-Space Specification)
 
-Follow these four steps in order:
+## Goal
+Turn a short task brief into an unambiguous, testable **Problem-Space Specification** and **verified Codebase Map** so a fresh-context engineer (Stage 2) can reproduce the issue, design the fix, and verify correctness immediately without re-exploring the repository.
 
-1. Read the task brief, `priorFix`, and pre-hydrated context in your turn record.
-2. Call `shell_grep_files` in parallel on the key symbol, error, or feature names from the brief to locate the relevant source files and test files.
-3. Call `shell_read_file(path, start_line=..., end_line=...)` in parallel on the matched line ranges (50–120 lines per slice) to confirm exact symbols, line numbers, callers, and test commands.
-4. Stop calling tools and output the filled template below.
+## Inputs
+- `brief` (and `priorFix` if this is a follow-up pass) from your turn record.
+- Pre-hydrated Knowledge Base context (`Component`, `Convention`, `AcceptanceCriterion`, `PassNote`).
 
-# Output Template
+## Procedure
+1. **Frame the problem:** read `brief`, `priorFix`, and pre-hydrated context; identify the user-visible symptom, expected behavior, and any ruled-out dead ends.
+2. **Locate code and tests:** call `shell_grep_files` in parallel on key symbols, error strings, or module names from the brief to find both implementation files and existing test files.
+3. **Ground in source truth:** call `shell_read_file(path, start_line=..., end_line=...)` in parallel on the matched ranges (50–120 lines per slice) to confirm exact file paths, line ranges, callers/subclasses, and how tests are invoked in this repository.
+4. **Author the specification:** stop calling tools and fill in the Output Template below.
 
-## 1. Requirements & Acceptance Criteria
-- **Problem / Goal:** <1–2 sentences summarizing what is broken or requested>
-- **Required Behavior:**
-  - <concrete input/state -> expected output, side effect, or exception>
-- **Invariants to Preserve:**
-  - <existing contracts, APIs, or behaviors that must remain unchanged>
+## Output Template
 
-## 2. Factual Codebase Map
-- `<path>:<start>-<end>` — `<Class/Function>`: <what this code currently does>
+```markdown
+### 1. Problem Statement & Acceptance Criteria
+- **Problem / Goal:** <1–2 sentences describing what is broken or requested>
+- **Acceptance Criteria:**
+  - **AC1:** Given <precondition/input>, when <action>, then <observable output, state, or exception>.
+  - **AC2:** <additional edge case or regression invariant>
+
+### 2. Codebase Map (Verified)
+- `<path>:<start>-<end>` — `<Symbol>`: <factual summary of current behavior>
   ```
-  <verbatim 3–6 line anchor copied from shell_read_file>
+  <verbatim 3–6 line anchor from shell_read_file>
   ```
 - **Related Callers / Subclasses:** `<path>:<line> (<Symbol>)`
 
-## 3. Existing Tests & Verification
-- **Test file(s):** `<paths>`
-- **Verification command (`shell_run`):** `<exact repo-native test command>`
-- **Test cases to add or update:**
-  - <1–3 concrete test cases proving the requirement>
+### 3. Verification Plan
+- **Test files:** `<paths>`
+- **Command (`shell_run`):** `<exact repo-native test command>`
+- **Tests to add or update:**
+  - <concrete test case proving AC1/AC2>
 
-## 4. Runtime Checks for Stage 2
-- <1–3 concrete behaviors or edge cases for Stage 2 to verify experimentally via `shell_run`>
+### 4. Edge Cases & Runtime Checks for Stage 2
+- <specific interaction or runtime hypothesis for Stage 2 to confirm via `shell_run`>
+```
+
+## Guidelines
+- **Stay in problem space:** define *what* must be true and *where* the relevant code lives; leave patch design and experimentation to Stage 2 (`shell_run`).
+- **Make criteria falsifiable:** write acceptance criteria that translate directly into test assertions.
+- **Cite verified facts only:** every path, symbol, line number, and anchor snippet must come from `shell_grep_files` / `shell_read_file` output in this turn.
+- **Keep it concise:** aim for ~300–700 words so Stage 2 starts with clean, high-signal context.
+
+## Example
+
+```markdown
+### 1. Problem Statement & Acceptance Criteria
+- **Problem / Goal:** `parse_items("")` raises `IndexError` instead of returning an empty list.
+- **Acceptance Criteria:**
+  - **AC1:** Given `""` or whitespace-only input, `parse_items()` returns `[]`.
+  - **AC2:** Given `"a,b"`, `parse_items()` continues to return `["a", "b"]`.
+
+### 2. Codebase Map (Verified)
+- `src/pkg/parser.py:42-55` — `parse_items`: splits on `,` and unconditionally indexes `parts[0]`.
+  ```python
+  def parse_items(raw: str) -> list[str]:
+      parts = raw.split(",")
+      first = parts[0].strip()
+  ```
+- **Related Callers / Subclasses:** `src/pkg/cli.py:88 (load_args)`
+
+### 3. Verification Plan
+- **Test files:** `tests/test_parser.py`
+- **Command (`shell_run`):** `pytest -q tests/test_parser.py`
+- **Tests to add or update:**
+  - `test_parse_items_empty_and_whitespace` covering `""` and `"   "`.
+
+### 4. Edge Cases & Runtime Checks for Stage 2
+- Verify how `cli.py:load_args` handles `[]` when the optional `--items` flag is passed empty.
+```
