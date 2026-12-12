@@ -33,7 +33,7 @@ from typing import Any, Literal
 import yaml
 from charter.engine import Engine
 from firebox import Entry, Kernel, plugins
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from tinderbox.knowledge import Ontology, Ref
 from tinderbox.log import Log, SqliteLog
@@ -65,12 +65,16 @@ class BenchmarkTask(BaseModel):
     difficulty: Literal["easy", "medium", "hard"] = "medium"
     repo: str
     base_commit: str
-    fix_commit: str
+    fix_commit: str = ""
     title: str
     brief: str
-    test_files: list[str]
+    test_files: list[str] = Field(default_factory=list)
+    test_patch: str | None = None
+    gold_patch: str | None = None
     test_cmd: str
     image: str | None = None
+    version: str | None = None
+    created_at: str | None = None
     repo_check: str | None = None
     fast_check: str | None = None
     scoped_check: str | None = None
@@ -223,19 +227,54 @@ def _prepare_test_command(test_cmd: str, python: Path) -> list[str]:
     parts = shlex.split(test_cmd)
     if parts and parts[0] == "pytest":
         return [str(python), "-m", "pytest", *parts[1:]]
+    if parts and parts[0] in ("python", "python3"):
+        return [str(python), *parts[1:]]
     return parts
+
+
+def _patch_touched_files(unified_diff: str) -> tuple[list[str], set[str]]:
+    """Return ``(all_paths, new_files)`` touched by a unified git diff."""
+    paths: list[str] = []
+    new_files: set[str] = set()
+    prev_dev_null = False
+    for line in unified_diff.splitlines():
+        if line.startswith("--- "):
+            prev_dev_null = line.strip() == "--- /dev/null"
+        elif line.startswith("+++ b/"):
+            rel = line[6:].strip()
+            if rel and rel not in paths:
+                paths.append(rel)
+            if prev_dev_null and rel:
+                new_files.add(rel)
+            prev_dev_null = False
+    return paths, new_files
+
+
+def _apply_unified_patch(tree: Path, unified_diff: str) -> None:
+    """Apply *unified_diff* to *tree* using ``git apply``."""
+    proc = subprocess.run(
+        ["git", "apply", "--whitespace=nowarn", "-"],
+        cwd=str(tree),
+        input=unified_diff,
+        text=True,
+        capture_output=True,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"git apply failed ({proc.returncode}): {proc.stderr.strip()}")
 
 
 def grade_workspace(
     candidate_tree: Path,
     *,
     source_repo: Path,
-    fix_commit: str,
-    test_files: Sequence[str],
+    fix_commit: str = "",
+    test_files: Sequence[str] = (),
     test_cmd: str,
+    base_commit: str = "",
+    test_patch: str | None = None,
     timeout: float = 120.0,
 ) -> GradeResult:
-    """Overlay hidden ``test_files`` from ``fix_commit`` onto a copy of ``candidate_tree`` and run ``test_cmd``."""
+    """Overlay hidden ``test_files`` or ``test_patch`` onto a copy of ``candidate_tree`` and run ``test_cmd``."""
     with tempfile.TemporaryDirectory(prefix="kindling-grade-") as tmp:
         grading = Path(tmp) / "tree"
         shutil.copytree(candidate_tree, grading, ignore=shutil.ignore_patterns(".git", ".venv", "__pycache__", ".pytest_cache"))
@@ -244,12 +283,28 @@ def grade_workspace(
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(_git_show_bytes(source_repo, fix_commit, rel))
 
+        if test_patch:
+            touched, new_files = _patch_touched_files(test_patch)
+            if base_commit:
+                for rel in touched:
+                    dest = grading / rel
+                    if rel in new_files:
+                        if dest.exists():
+                            dest.unlink()
+                    else:
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        dest.write_bytes(_git_show_bytes(source_repo, base_commit, rel))
+            _apply_unified_patch(grading, test_patch)
+
         python = _repo_python(source_repo)
         cmd = _prepare_test_command(test_cmd, python)
+        py_paths = [str(grading)]
+        if (grading / "src").is_dir():
+            py_paths.insert(0, str(grading / "src"))
         env = {
             **os.environ,
             "PYDANTIC_AI_NO_BANNER": "1",
-            "PYTHONPATH": str(grading / "src"),
+            "PYTHONPATH": os.pathsep.join(py_paths),
         }
         started = time.monotonic()
         try:
@@ -281,19 +336,25 @@ def grade_workspace(
 
 
 def verify_task(task: BenchmarkTask, root: Path, *, timeout: float = 120.0) -> VerifyResult:
-    """Verify that ``task`` fails ``test_cmd`` at ``base_commit`` and passes at ``fix_commit``."""
+    """Verify that ``task`` fails ``test_cmd`` at ``base_commit`` and passes at ``fix_commit`` / ``gold_patch``."""
     repo = resolve_repo(task, root)
     with tempfile.TemporaryDirectory(prefix=f"kindling-verify-{task.id}-") as tmp:
         base_dir = Path(tmp) / "base"
         fix_dir = Path(tmp) / "fix"
         _checkout_archive(repo, task.base_commit, base_dir)
-        _checkout_archive(repo, task.fix_commit, fix_dir)
+        if task.gold_patch:
+            _checkout_archive(repo, task.base_commit, fix_dir)
+            _apply_unified_patch(fix_dir, task.gold_patch)
+        else:
+            _checkout_archive(repo, task.fix_commit, fix_dir)
         base_grade = grade_workspace(
             base_dir,
             source_repo=repo,
             fix_commit=task.fix_commit,
             test_files=task.test_files,
             test_cmd=task.test_cmd,
+            base_commit=task.base_commit,
+            test_patch=task.test_patch,
             timeout=timeout,
         )
         fix_grade = grade_workspace(
@@ -302,6 +363,8 @@ def verify_task(task: BenchmarkTask, root: Path, *, timeout: float = 120.0) -> V
             fix_commit=task.fix_commit,
             test_files=task.test_files,
             test_cmd=task.test_cmd,
+            base_commit=task.base_commit,
+            test_patch=task.test_patch,
             timeout=timeout,
         )
     return VerifyResult(
@@ -522,6 +585,7 @@ async def run_eval_with_actor(
                             "passes": passes,
                             "containers": 1,
                             **(workshop_overrides or {}),
+                            **({"image": task.image} if task.image else {}),
                         },
                     ),
                     Entry(id="knowledge-tools", name="knowledge-tools", config={"roles": ["Work/specifier", "Work/worker", "Work/reviewer"]}),
@@ -674,6 +738,8 @@ async def run_eval_with_actor(
                     fix_commit=task.fix_commit,
                     test_files=task.test_files,
                     test_cmd=task.test_cmd,
+                    base_commit=task.base_commit,
+                    test_patch=task.test_patch,
                 )
                 outcome_label = "timeout" if task_timed_out else (rep.outcome if rep else "missing")
                 status_tag = "PASS" if grade.passed else "FAIL"
@@ -1039,6 +1105,8 @@ async def run_eval_with_slice(
                     fix_commit=task.fix_commit,
                     test_files=task.test_files,
                     test_cmd=task.test_cmd,
+                    base_commit=task.base_commit,
+                    test_patch=task.test_patch,
                 )
                 outcome_label = "timeout" if task_timed_out else (rep.outcome if rep else "missing")
                 status_tag = "PASS" if grade.passed else "FAIL"

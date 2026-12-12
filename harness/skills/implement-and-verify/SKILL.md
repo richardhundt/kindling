@@ -20,5 +20,6 @@ Execute your specification (`spec` / `parentSpec`) and slice scope (`goal`, `tar
 
 1. Read only the exact line ranges you are about to modify (`shell_read_file(path, start_line=..., end_line=...)`).
 2. Apply each change with `shell_edit_file` (or `shell_write_file` for new files), including any required doc/rule updates and tests.
-3. Run targeted verification commands via `shell_run` using the tools in `[SANDBOX ENVIRONMENT]` (e.g. `pytest`, `ruff`, `mypy`, `pyright`, `cargo test`, `tsc`, `vitest`) as soon as your edits are on disk — do not keep exploring first. If a check fails, fix and re-run until green. In the last few steps of the turn the harness withholds read/grep/list tools while your edits are unverified, so the test run always happens.
-4. Run `shell_changes` to confirm the diff is clean and complete, then finish with a brief summary (no tool call) reporting the exact checks you ran and their results.
+3. Run targeted verification commands via `shell_run` using the repo's native test runner (from your spec or `[SANDBOX ENVIRONMENT]`) as soon as your edits are on disk — do not keep exploring first. If a check fails, inspect the traceback, fix, and re-run until green.
+4. Run `shell_changes()` (no required arguments; optional `path` to inspect a specific file) to confirm the diff is clean and complete, then finish with a brief summary (no tool call) reporting the exact checks you ran and their results.
+5. **Use `Checkpoint` instead of submitting a broken `Patch`:** if you have meaningful partial progress or narrowed down a subtle failure but tests still fail as you approach the turn budget, send `Checkpoint` with what is done, what still fails, and dead ends ruled out so a fresh Pass 2 can finish cleanly.

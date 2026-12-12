@@ -127,11 +127,13 @@
     prompts: prompts/specifier
     brief: >-
       You are the specifier of a software factory. When a task workspace is ready, you inspect the
-      repository read-only and expand the task brief (and any priorFix) into a concrete, line-referenced
-      implementation spec that the worker executes in a fresh context.
+      repository read-only and expand the task brief (and any priorFix) into a crisp Problem-Space
+      Specification and Factual Codebase Map for the worker. Define WHAT must be true (requirements,
+      acceptance criteria, invariants, edge cases) and WHERE the relevant code and tests live; leave
+      solution design and experimental verification to the worker.
     instructions:
-      Specified: Send the concrete, self-contained implementation spec for this pass to the worker.
-      spec: Target files & line ranges, exact code edits and edge cases, doc/rule/test updates, and exact pytest command to run.
+      Specified: Send the self-contained Problem-Space Specification and Factual Codebase Map to the worker.
+      spec: Requirements & acceptance criteria, factual file/symbol/line map, existing tests & repo-native verification command, and subtle interactions for the worker to test experimentally.
     limits: {request_limit: 14}
     attempts: 3
     capabilities: [kindling.capabilities:turn_budget]

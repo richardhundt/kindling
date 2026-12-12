@@ -834,7 +834,7 @@ def eval_run(
             cfg["limits"] = limits
         return entry.model_copy(update={"config": cfg})
 
-    root = corpus.resolve().parent.parent
+    root = deployment.resolve().parent
     selected = load_corpus(corpus, split=split, task_ids=task)  # type: ignore[arg-type]
     out_dir = out or next_iteration_dir(corpus.resolve().parent)
     patch_text = patch.read_text(encoding="utf-8") if patch is not None and patch.is_file() else None
@@ -1036,7 +1036,7 @@ def eval_promote(
     import asyncio
     from kindling.eval import format_eval_result, load_corpus, promote_iteration
 
-    root = corpus.resolve().parent.parent
+    root = deployment.resolve().parent
     held_out = load_corpus(corpus, split="held_out")
     worker_entry, specifier_entry, reviewer_entry, _, extra, workshop_overrides = _load_eval_entries(
         deployment, patch, with_reviewer=with_reviewer

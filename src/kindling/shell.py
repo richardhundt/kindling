@@ -172,6 +172,10 @@ class Shell:
         workspace = self.workspace(ctx)
         root = Path(workspace.tree).resolve()
         start = self.path(workspace, path)
+        if not start.exists():
+            return [f"error: '{path}' does not exist in the workspace"]
+        if start.is_file():
+            return [str(start.relative_to(root))]
         found: list[str] = []
         for directory, directories, files in os.walk(start):
             directories[:] = sorted(one for one in directories if one != ".git")
@@ -190,7 +194,7 @@ class Shell:
         """
         target = self.path(self.workspace(ctx), path)
         if not target.is_file():
-            raise NotAFile(f"'{path}' is no file of the workspace")
+            return f"error: '{path}' is not a file in the workspace (call list_files or grep_files to check the path)"
         if start_line < 1:
             start_line = 1
         if end_line is not None and end_line < start_line:
@@ -250,7 +254,7 @@ class Shell:
                         continue
                     targets.append(Path(directory) / fname)
         else:
-            raise NotAFile(f"'{path}' is not a file or directory of the workspace")
+            return f"error: '{path}' does not exist in the workspace (call list_files to inspect available paths)"
 
         matches: list[str] = []
         total_matches = 0
@@ -309,15 +313,27 @@ class Shell:
         target.write_text(text, encoding="utf-8")
         return f"wrote {len(text)} characters to {path}"
 
-    def changes(self, ctx: McpContext) -> str:
-        """Return a unified git diff of all changes since the workspace's base commit."""
+    def changes(self, ctx: McpContext, path: str = ".") -> str:
+        """Return a unified git diff of changes since the workspace's base commit.
+
+        Pass optional *path* (relative to the workspace root, default ``"."``)
+        to scope the diff to a specific file or directory.
+        """
         workspace = self.workspace(ctx)
-        tree = Git(Path(workspace.tree))
+        root = Path(workspace.tree).resolve()
+        tree = Git(root)
+        diff_args = ["diff", "--cached", workspace.base]
+        clean_path = (path or ".").strip()
+        if clean_path and clean_path != ".":
+            target = self.path(workspace, clean_path)
+            rel = str(target.relative_to(root))
+            if rel and rel != ".":
+                diff_args.extend(["--", rel])
         # Use a temporary index file so the worktree's real git index stays untouched.
         with tempfile.TemporaryDirectory() as scratch:
             index = {"GIT_INDEX_FILE": str(Path(scratch) / "index")}
             tree.run("add", "-A", extra=index)
-            return tree.out("diff", "--cached", workspace.base, extra=index) or "nothing changed"
+            return tree.out(*diff_args, extra=index) or "nothing changed"
 
     async def run(
         self,

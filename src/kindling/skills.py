@@ -286,11 +286,13 @@ class SkillCatalog:
         """Build a read-only Pydantic AI ``FunctionToolset`` exposing skills visible to ``role``."""
         visible = {skill.name: skill for skill in self.for_role(role)}
 
-        def skills_list() -> list[dict[str, Any]]:
-            """List procedural skills available for your role."""
+        def skills_list(tag: str = "") -> list[dict[str, Any]]:
+            """List procedural skills available for your role (optional *tag* filter)."""
+            clean = (tag or "").strip().lower()
             return [
                 {"name": s.name, "description": s.description, "tags": list(s.tags)}
                 for s in visible.values()
+                if not clean or any(t.lower() == clean for t in s.tags)
             ]
 
         def skills_read(name: str) -> str:

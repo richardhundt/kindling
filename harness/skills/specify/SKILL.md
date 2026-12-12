@@ -1,17 +1,18 @@
 ---
 name: specify
-description: Expand a short task brief into a concrete, line-referenced implementation spec (read-only).
+description: Expand a task brief into a problem-space specification and factual codebase map (read-only).
 roles: [Work/specifier, Work/worker]
 tags: [spec, planning]
 ---
 
-# Specify (Read-Only Stage)
+# Specify (Read-Only Problem Space)
 
-Turn the task brief into an actionable implementation spec for Stage 2. Do not modify files or ask interactive questions — resolve routine details from the repository's own docs, rules, and tests.
+Turn the task brief into a clear **Problem-Space Specification & Factual Codebase Map** for Stage 2. Stay strictly in problem space (WHAT must be true) and verified repository facts (WHERE it lives); leave solution design and patch authoring to Stage 2, which has `shell_run` to reproduce and verify experimentally.
 
-1. Locate target code, docs/spec rules, and existing tests with `shell_grep_files` + targeted `shell_read_file` slices (avoid reading long design docs end-to-end).
-2. Stop exploring once you know the exact change and output a concise spec with four sections:
-   - **Files & lines:** exact paths and line ranges to change.
-   - **Code edits:** exact functions, signatures, data flow, and edge cases.
-   - **Docs & tests:** any numbered specification rules, doc tables, or test cases that must stay in sync.
-   - **Verify:** exact `pytest -q ...` command for Stage 2 to run via `shell_run`.
+1. Locate the relevant modules, symbols, callers, docs/invariants, and existing test suites using `shell_grep_files` and targeted `shell_read_file` slices (avoid reading long docs end-to-end).
+2. Stop exploring as soon as the requirements and relevant code locations are clear — do **not** try to mentally design or prove the implementation patch without executing code.
+3. Output a concise specification with four sections:
+   - **Requirements & Acceptance Criteria:** exact observable behavior required (inputs, outputs, error contracts, edge cases) and invariants/specs that must not regress.
+   - **Factual Codebase Map:** exact file paths, line ranges, key functions/classes/callers, and short verbatim anchor lines verified from `shell_read_file`.
+   - **Tests & Verification:** existing test files/classes covering this area, new test cases required to prove the fix, and the exact repo-native test command for `shell_run` (e.g. `python tests/runtests.py --settings=test_sqlite --parallel 1 <module>` for Django, `pytest -q <tests>` for pytest repos).
+   - **Subtle Interactions to Verify:** non-obvious callers, subclass overrides, or runtime behaviors Stage 2 should test directly via `shell_run`.
