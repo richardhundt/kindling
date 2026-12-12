@@ -10,7 +10,7 @@ import httpx
 import pytest
 import yaml
 from firebox import Context, Kernel, Plugin
-from tinderbox.gate import Gate
+from tinderbox.gate import Gate, PermissionDeniedError
 from tinderbox.knowledge import Grounding, Merge, Ontology, Put, Ref
 from tinderbox.promotion import GatedPromoter, build_classifier
 from tinderbox.rest import KnowledgeRoutes, RestApp
@@ -371,3 +371,144 @@ async def test_medallion_http_routes_enforce_silver_and_gold_gates(tmp_path: Pat
                 assert hist.status_code == 200 and len(hist.json()) == 3
                 vers = await client.get("/versions/Convention?min_tier=gold", headers=w_hdr)
                 assert vers.status_code == 200 and [v["id"] for v in vers.json()] == ["conv-1"]
+
+
+async def test_operating_profile_skill_artifact_and_bronze_only_reflector(tmp_path: Path) -> None:
+    """OperatingProfile, SkillArtifact, and task-clock extensions validate cleanly,
+    and a Bronze-only reflector role can propose hypotheses + persist Elephant marks
+    without ever being able to self-promote to Silver or Gold."""
+    ontology = _load_ontology()
+    for label, expected_silver_tasks in (("Convention", 15), ("OperatingProfile", 20), ("SkillArtifact", 20)):
+        et = ontology.entity_type(label)
+        k_ext = et.extensions["kindling"]
+        assert k_ext["clock"] == "tasks"
+        assert k_ext["bronze_ttl_tasks"] == 5
+        assert k_ext["silver_ttl_tasks"] == expected_silver_tasks
+        assert k_ext["hydrate_min_tier"] == "silver"
+
+    with KnowledgeService.create(tmp_path / "kb", ontology) as service:
+        admin = service.administration
+        for scope in (
+            "Project:read",
+            "Component:read",
+            "Task:read",
+            "Convention:read",
+            "Convention:write",
+            "OperatingProfile:read",
+            "OperatingProfile:write",
+            "SkillArtifact:read",
+            "SkillArtifact:write",
+            "knowledge.marks:read",
+            "knowledge.marks:write",
+        ):
+            await admin.grant("reflector", scope)
+
+        await service.knowledge.put("Project", {"project_id": "demo", "name": "Demo", "task_seq": 3})
+        await service.knowledge.apply(
+            [
+                Put(
+                    type="Component",
+                    properties={
+                        "component_id": "demo:auth",
+                        "name": "Auth",
+                        "criticality": "critical",
+                        "sensitive_paths": ["src/auth/**"],
+                        "task_seq": 2,
+                    },
+                    tier="gold",
+                    authored_by="makeup:primitives.yaml",
+                ),
+            ]
+        )
+        await service.knowledge.put(
+            "Task",
+            {
+                "task_id": "T-1",
+                "title": "Tighten token checks",
+                "kind": "bug",
+                "risk": "low",
+                "blast_radius": "high",
+                "blast_reason": "touched src/auth/jwt.py",
+                "stop_reason": "budget_progress",
+                "tokens_used": 42000,
+            },
+        )
+
+        reflector_kb = await service.for_role("reflector")
+        # Reflector can propose Bronze OperatingProfile, SkillArtifact, and role-scoped Convention
+        await reflector_kb.apply(
+            [
+                Put(
+                    type="OperatingProfile",
+                    properties={
+                        "profile_id": "demo:auth:bug:low",
+                        "task_kind": "bug",
+                        "risk": "low",
+                        "passes": 3,
+                        "max_depth": 1,
+                        "turn_limit": 40,
+                        "timeout_s": 600,
+                        "token_budget": 120000,
+                        "auto_merge_max_blast": "low",
+                        "created_epoch": 3,
+                        "valid_until_epoch": 8,
+                    },
+                    authored_by="reflector",
+                ),
+                Put(
+                    type="SkillArtifact",
+                    properties={
+                        "skill_id": "auth-checks-v1",
+                        "artifact_kind": "skill",
+                        "target_roles": ["Work/worker"],
+                        "summary": "Verify JWT expiry edge cases",
+                        "body": "# Auth checks\nAlways test expired and malformed tokens.",
+                        "token_estimate": 45,
+                        "created_epoch": 3,
+                        "valid_until_epoch": 8,
+                    },
+                    authored_by="reflector",
+                ),
+                Put(
+                    type="Convention",
+                    properties={
+                        "convention_id": "conv-lint-1",
+                        "kind": "pitfall",
+                        "summary": "Always include from __future__ import annotations.",
+                        "target_roles": ["Work/worker"],
+                        "severity": "low",
+                        "check_kind": "lint",
+                        "created_epoch": 3,
+                        "valid_until_epoch": 8,
+                    },
+                    authored_by="reflector",
+                ),
+            ]
+        )
+        await reflector_kb.link(Ref(type="OperatingProfile", id="demo:auth:bug:low"), "profile_for_component", Ref(type="Component", id="demo:auth"))
+        await reflector_kb.link(Ref(type="OperatingProfile", id="demo:auth:bug:low"), "profile_grounded_by", Ref(type="Task", id="T-1"))
+
+        # Reflector persists Elephant memory/cursor in marks
+        await reflector_kb.apply([], mark=("reflector:foreman", {"last_seq": 10, "summary": "Auth tasks clipped at turn 30."}))
+        assert (await reflector_kb.mark("reflector:foreman"))["last_seq"] == 10
+
+        # Reflector CANNOT self-promote any proposal to Silver or Gold
+        with pytest.raises(PermissionDeniedError):
+            await reflector_kb.promote(
+                "OperatingProfile",
+                "demo:auth:bug:low",
+                tier="silver",
+                actor="reflector",
+                grounding="self-promotion",
+            )
+        with pytest.raises(PermissionDeniedError):
+            await reflector_kb.apply(
+                [
+                    Put(
+                        type="OperatingProfile",
+                        properties={"profile_id": "demo:ceiling", "is_ceiling": True, "passes": 10},
+                        tier="gold",
+                        authored_by="reflector",
+                    )
+                ]
+            )

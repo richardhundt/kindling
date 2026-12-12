@@ -36,7 +36,7 @@ service load "$kb" "$here/protocols/slice.protocol.json"
 # it is about.  She reads a project's makeup, follows every message of the
 # log and what the agent did in each turn, and sees the parked turns;
 # releasing one stays the operator's.
-for scope in Project:read Project:write Task:read Task:write Component:read Document:read Section:read AcceptanceCriterion:read AcceptanceCriterion:write PassNote:read Convention:read Convention:write knowledge.silver:write runtime.log:read runtime.parked:read trajectory.events:read forge.sync:read forge.sync:write health.models:read health.models:write integrate.queue:read integrate.queue:write; do
+for scope in Project:read Project:write Task:read Task:write Component:read Document:read Section:read AcceptanceCriterion:read AcceptanceCriterion:write PassNote:read Convention:read Convention:write OperatingProfile:read OperatingProfile:write SkillArtifact:read SkillArtifact:write knowledge.silver:write runtime.log:read runtime.parked:read trajectory.events:read forge.sync:read forge.sync:write health.models:read health.models:write integrate.queue:read integrate.queue:write; do
   service grant "$kb" Work/lead "$scope"
 done
 # The lead is also the lead of Plan, a role of its own with grants of its
@@ -104,6 +104,12 @@ done
 for scope in Convention:read Convention:write Task:read knowledge.marks:read knowledge.marks:write knowledge.silver:write; do
   service grant "$kb" promoter-conventions "$scope"
 done
+# The reflector observes completed enactments and proposes Bronze hypotheses
+# (Convention, OperatingProfile, SkillArtifact). It deliberately holds NO
+# knowledge.silver:write or knowledge.gold:write so it can propose but never ratify.
+for scope in Project:read Component:read Task:read PassNote:read Convention:read Convention:write OperatingProfile:read OperatingProfile:write SkillArtifact:read SkillArtifact:write knowledge.marks:read knowledge.marks:write runtime.log:read trajectory.events:read; do
+  service grant "$kb" reflector "$scope"
+done
 # The forge reconciler mirrors configured Forgejo projects, imports open
 # issues as tasks, and records opened pull requests on those tasks.
 for scope in Project:read Project:write Task:read Task:write runtime.log:read; do
@@ -114,7 +120,7 @@ done
 # entry of the log, the parked turns, and the consumers of the log.
 # kindling.parts:read is Kindling's own noun: the parts of the deployment and
 # their changes (src/kindling/parts.py).
-for scope in Project:read Project:write Component:read Component:write Document:read Document:write Section:read Section:write Task:read AcceptanceCriterion:read AcceptanceCriterion:write PassNote:read PassNote:write Convention:read Convention:write knowledge.silver:write knowledge.gold:write runtime.log:read runtime.parked:read runtime.parked:write runtime.consumers:read runtime.consumers:write trajectory.events:read kindling.parts:read forge.sync:read forge.sync:write health.models:read health.models:write integrate.queue:read integrate.queue:write; do
+for scope in Project:read Project:write Component:read Component:write Document:read Document:write Section:read Section:write Task:read AcceptanceCriterion:read AcceptanceCriterion:write PassNote:read PassNote:write Convention:read Convention:write OperatingProfile:read OperatingProfile:write SkillArtifact:read SkillArtifact:write knowledge.silver:write knowledge.gold:write runtime.log:read runtime.parked:read runtime.parked:write runtime.consumers:read runtime.consumers:write trajectory.events:read kindling.parts:read forge.sync:read forge.sync:write health.models:read health.models:write integrate.queue:read integrate.queue:write; do
   service grant "$kb" operator "$scope"
 done
 

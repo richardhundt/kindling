@@ -15,6 +15,7 @@ entity_types:
       - {name: branch}
       - {name: grants, type: json}
       - {name: checkout}
+      - {name: task_seq, type: integer}
 
   - label: Component
     description: A coarse codebase subsystem or primitive synced from primitives.yaml (code roots, test command, invariants).
@@ -29,6 +30,9 @@ entity_types:
       - {name: code, type: json}
       - {name: test_cmd}
       - {name: invariants, type: json}
+      - {name: criticality, type: Severity}
+      - {name: sensitive_paths, type: json}
+      - {name: task_seq, type: integer}
 
   - label: Document
     description: An architecture document or decision record (ADR) describing one or more components.
@@ -81,6 +85,10 @@ entity_types:
       - {name: merge}
       - {name: reason}
       - {name: outcome, type: Outcome}
+      - {name: blast_radius, type: Risk}
+      - {name: blast_reason}
+      - {name: stop_reason, type: StopReason}
+      - {name: tokens_used, type: integer}
 
   - label: AcceptanceCriterion
     description: A typed verification requirement (test, command, rubric, or hitl) attached to a Task.
@@ -111,15 +119,76 @@ entity_types:
     extensions:
       tinderbox:
         default_tier: bronze
-        bronze_ttl: 7d
-        silver_ttl: 30d
+        bronze_ttl: 30d
+        silver_ttl: 180d
       kindling:
         hydrate_min_tier: silver
+        clock: tasks
+        bronze_ttl_tasks: 5
+        silver_ttl_tasks: 15
     properties:
       - {name: convention_id, identity: true}
       - {name: kind, type: ConventionKind}
       - {name: summary, required: true}
       - {name: source}
+      - {name: target_roles, type: json}
+      - {name: severity, type: Severity}
+      - {name: check_kind, type: Checkability}
+      - {name: created_epoch, type: integer}
+      - {name: valid_until_epoch, type: integer}
+
+  - label: OperatingProfile
+    description: Scoped control parameters (budgets, timeouts, fan-out limits, model routing, merge ceiling) calibrated per Project/Component and task (kind, risk), clamped by Gold ceilings.
+    extensions:
+      tinderbox:
+        default_tier: bronze
+        bronze_ttl: 30d
+        silver_ttl: 180d
+      kindling:
+        hydrate_min_tier: silver
+        clock: tasks
+        bronze_ttl_tasks: 5
+        silver_ttl_tasks: 20
+    properties:
+      - {name: profile_id, identity: true}
+      - {name: task_kind, type: TaskKind}
+      - {name: risk, type: Risk}
+      - {name: is_ceiling, type: boolean}
+      - {name: passes, type: integer}
+      - {name: max_depth, type: integer}
+      - {name: max_children, type: integer}
+      - {name: max_slices, type: integer}
+      - {name: max_repairs, type: integer}
+      - {name: turn_limit, type: integer}
+      - {name: timeout_s, type: integer}
+      - {name: token_budget, type: integer}
+      - {name: model_tier}
+      - {name: auto_merge_max_blast, type: Risk}
+      - {name: created_epoch, type: integer}
+      - {name: valid_until_epoch, type: integer}
+      - {name: notes}
+
+  - label: SkillArtifact
+    description: Versioned procedural skill or role prompt overlay governed through the Medallion KB lifecycle.
+    extensions:
+      tinderbox:
+        default_tier: bronze
+        bronze_ttl: 30d
+        silver_ttl: 180d
+      kindling:
+        hydrate_min_tier: silver
+        clock: tasks
+        bronze_ttl_tasks: 5
+        silver_ttl_tasks: 20
+    properties:
+      - {name: skill_id, identity: true}
+      - {name: artifact_kind, type: ArtifactKind, required: true}
+      - {name: target_roles, type: json}
+      - {name: summary}
+      - {name: body, required: true}
+      - {name: token_estimate, type: integer}
+      - {name: created_epoch, type: integer}
+      - {name: valid_until_epoch, type: integer}
 
 relationships:
   - {type: of_project, source: Task, target: Project, description: Links a Task to its owning Project.}
@@ -135,6 +204,14 @@ relationships:
   - {type: grounded_by, source: Convention, target: Task, description: Links a Convention to a completed Task whose passing checks witness it.}
   - {type: supersedes, source: Convention, target: Convention, description: Records that a newer Convention replaces an older one.}
   - {type: supersedes_document, source: Document, target: Document, description: Records that a newer Document or ADR replaces an older one.}
+  - {type: profile_for_project, source: OperatingProfile, target: Project, description: Scopes an OperatingProfile to a Project.}
+  - {type: profile_for_component, source: OperatingProfile, target: Component, description: Scopes an OperatingProfile to a Component.}
+  - {type: profile_grounded_by, source: OperatingProfile, target: Task, description: Links an OperatingProfile calibration to a witness Task.}
+  - {type: supersedes_profile, source: OperatingProfile, target: OperatingProfile, description: Records that a newer OperatingProfile replaces an older one.}
+  - {type: skill_for_project, source: SkillArtifact, target: Project, description: Scopes a SkillArtifact to a Project.}
+  - {type: skill_for_component, source: SkillArtifact, target: Component, description: Scopes a SkillArtifact to a Component.}
+  - {type: skill_grounded_by, source: SkillArtifact, target: Task, description: Links a SkillArtifact revision to a witness Task.}
+  - {type: supersedes_skill, source: SkillArtifact, target: SkillArtifact, description: Records that a newer SkillArtifact replaces an older one.}
 
 enumerations:
   Outcome:
@@ -222,3 +299,45 @@ enumerations:
       description: Known recurring failure mode or gotcha distilled from past reviews or bugs.
     - value: invariant
       description: Hard rule or contract that changes must never violate.
+
+  Severity:
+    - value: low
+      description: Routine polish or low-impact preference; safe to expire silently when unused.
+    - value: medium
+      description: Meaningful reliability or maintainability concern; bounded rework cost.
+    - value: high
+      description: Significant failure mode or sensitive subsystem boundary; escalate on first incident or expiry.
+    - value: critical
+      description: Irreversible or catastrophic risk (data loss, security, auth); never silently expire.
+
+  StopReason:
+    - value: completed
+      description: Enactment reached a clean terminal outcome within budget.
+    - value: budget_progress
+      description: Stopped at a pass, turn, token, or wall-clock cap while still making measurable progress.
+    - value: budget_thrash
+      description: Stopped at a cap or early-stopped while repeating errors without measurable progress.
+    - value: review_exhausted
+      description: Exhausted the configured pass budget on reviewer returns.
+    - value: dropped
+      description: Explicitly dropped by the reviewer or lead.
+    - value: error
+      description: Aborted due to an unhandled runtime, model, or container error.
+
+  Checkability:
+    - value: prose
+      description: Judgment-based guidance that remains in hydrated prose context.
+    - value: lint
+      description: Mechanically enforceable via a static linter or formatter rule.
+    - value: test
+      description: Mechanically enforceable via a unit or integration regression test.
+    - value: gate
+      description: Mechanically enforceable via a Gate scope or permission boundary.
+    - value: protocol
+      description: Mechanically enforceable via a Charter protocol guard or transition.
+
+  ArtifactKind:
+    - value: skill
+      description: On-demand procedural skill document loaded by role agents.
+    - value: prompt_overlay
+      description: Role prompt overlay customizing instructions for a specific role and scope.

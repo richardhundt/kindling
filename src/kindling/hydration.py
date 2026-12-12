@@ -28,6 +28,7 @@ from tinderbox.knowledge import Entity, EntityVersion, Knowledge, Ontology, Ref
 from tinderbox.service import KnowledgeService
 
 from kindling.medallion import BINDING_TIERS, TIER_RANK, active_version_at
+from kindling.profiles import current_scope_epoch, is_epoch_active
 from kindling.workspace import parse_pass_id
 
 _CONVENTION_PRIORITY = {"invariant": 0, "pitfall": 1, "convention": 2}
@@ -188,12 +189,28 @@ async def _safe_neighbours(knowledge: Knowledge, ref: Ref, rel: str, *, incoming
         return []
 
 
+def _role_matches(target_roles: Any, role: str | None) -> bool:
+    """Return True if a Convention/SkillArtifact applies to ``role`` (empty/None = all roles)."""
+    if not role or not target_roles:
+        return True
+    if not isinstance(target_roles, list):
+        return True
+    short = role.rsplit("/", 1)[-1]
+    for item in target_roles:
+        if not isinstance(item, str):
+            continue
+        if item == role or item == short or item.rsplit("/", 1)[-1] == short:
+            return True
+    return False
+
+
 async def hydrate_task_context(
     knowledge: Knowledge | KnowledgeService,
     task_id: str,
     *,
     target_files: Sequence[str] = (),
     project_id: str | None = None,
+    role: str | None = None,
     include_project_catalog: bool = False,
     max_conventions_per_component: int = 8,
     max_project_conventions: int = 6,
@@ -328,21 +345,33 @@ async def hydrate_task_context(
                             label += f" ({'; '.join(headings)})"
                     doc_parts.append(label)
                 lines.append(f"  - Docs: {', '.join(doc_parts)}")
+            comp_epoch = int(p["task_seq"]) if p.get("task_seq") is not None else await current_scope_epoch(knowledge, project_id=proj_ids[0] if proj_ids else None)
             comp_convs: list[tuple[Entity, EntityVersion]] = []
             for c in await _safe_neighbours(knowledge, Ref(type="Component", id=comp.id), "applies_to", incoming=True):
                 c_ver = await active_version_at(knowledge, c.type, c.id, as_of=as_of)
-                if c_ver is not None and c_ver.tier in BINDING_TIERS:
+                if (
+                    c_ver is not None
+                    and c_ver.tier in BINDING_TIERS
+                    and _role_matches(c.properties.get("target_roles"), role)
+                    and is_epoch_active(c.properties, comp_epoch)
+                ):
                     comp_convs.append((c, c_ver))
             comp_convs.sort(key=_conv_sort_key)
             conventions.extend(comp_convs[:max_conventions_per_component])
         sections.append("\n".join(lines))
 
-    # 4. Project-level Conventions / Pitfalls (capped per project; Bronze & invalid excluded via entity_versions)
+    # 4. Project-level Conventions / Pitfalls (capped per project; Bronze, role-mismatched & expired excluded)
     for pid in proj_ids:
+        proj_epoch = await current_scope_epoch(knowledge, project_id=pid)
         proj_convs: list[tuple[Entity, EntityVersion]] = []
         for c in await _safe_neighbours(knowledge, Ref(type="Project", id=pid), "applies_to_project", incoming=True):
             c_ver = await active_version_at(knowledge, c.type, c.id, as_of=as_of)
-            if c_ver is not None and c_ver.tier in BINDING_TIERS:
+            if (
+                c_ver is not None
+                and c_ver.tier in BINDING_TIERS
+                and _role_matches(c.properties.get("target_roles"), role)
+                and is_epoch_active(c.properties, proj_epoch)
+            ):
                 proj_convs.append((c, c_ver))
         proj_convs.sort(key=_conv_sort_key)
         conventions.extend(proj_convs[:max_project_conventions])
@@ -418,6 +447,7 @@ class KbHydrationCapability(AbstractCapability[Any]):
                 task_id,
                 target_files=target_files,
                 project_id=project_id,
+                role=turn.get("role") if isinstance(turn.get("role"), str) else None,
                 include_project_catalog=want_catalog,
             )
         elif project_id and want_catalog:

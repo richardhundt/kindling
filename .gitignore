@@ -1,6 +1,7 @@
 # Python environments & caches.
 _venv/
 .venv/
+.venv-*/
 __pycache__/
 *.pyc
 *.egg-info/
