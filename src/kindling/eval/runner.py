@@ -615,6 +615,11 @@ async def run_eval_with_actor(
                     ),
                     Entry(id="shell-readonly", name="kindling.shell:ShellMcp", config={"roles": ["Work/specifier"], "module": "kindling.shell", "prefix": "shell", "read_only": True, "run_limit": 30}),
                     Entry(id="shell", name="kindling.shell:ShellMcp", config={"roles": ["Work/worker"], "module": "kindling.shell", "prefix": "shell", "run_limit": 30}),
+                    *(
+                        [Entry(id="review", name="kindling.review:ReviewMcp", config={"roles": ["Work/reviewer"], "module": "kindling.review", "prefix": "review"})]
+                        if reviewer_entry is not None
+                        else []
+                    ),
                     specifier,
                     worker_entry,
                     reviewer,
@@ -873,6 +878,9 @@ async def run_eval_with_slice(
                     repo_entry["image"] = task.image
                 if task.repo_check:
                     repo_entry["check"] = task.repo_check
+                elif (clone_dir / "tests" / "runtests.py").is_file():
+                    # Django repos use tests/runtests.py rather than pytest; avoid bogus pytest auto-checks.
+                    pass
                 elif (clone_dir / "pyproject.toml").is_file() and (clone_dir / "tests").is_dir():
                     if (clone_dir / "tests" / "wire").is_dir() and (clone_dir / "tests" / "bspl").is_dir():
                         repo_entry["check"] = (
@@ -891,6 +899,8 @@ async def run_eval_with_slice(
                     repo_entry["check"] = "cargo test --offline"
                 if task.scoped_check:
                     repo_entry["scoped_check"] = task.scoped_check
+                elif (clone_dir / "tests" / "runtests.py").is_file():
+                    pass
                 elif (clone_dir / "pyproject.toml").is_file() and (clone_dir / "tests").is_dir():
                     repo_entry["scoped_check"] = "python -m pytest -q {test_files}"
                 if task.fast_check:
@@ -937,6 +947,7 @@ async def run_eval_with_slice(
                             "passes": 1,
                             "containers": 2,
                             **(workshop_overrides or {}),
+                            **({"image": task.image} if task.image else {}),
                         },
                     ),
                     Entry(
