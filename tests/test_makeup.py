@@ -45,10 +45,9 @@ async def test_the_import_twice_is_the_same(deployment: Deployment, tmp_path: Pa
             "summary": "The tasks of a project, and the state of each: blocked, ready, with the worker, in review, done.",
             "group": "What people see",
             "code": ["ui/src/board.ts"],
-            "tier": "gold",
-            "status": "active",
-            "authored_by": "makeup:primitives.yaml",
         }
+        ver = await oscar.client.get("/at/Component/small:board")
+        assert ver.status_code == 200 and ver.json()["tier"] == "gold" and ver.json()["authored_by"] == "makeup:primitives.yaml"
         assert len([link for link in links if link["type"] == "describes"]) == 4
 
         # The board's document loses its last heading: the next import takes that section away.

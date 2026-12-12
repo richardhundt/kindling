@@ -65,6 +65,7 @@ async def test_hydrate_task_context_pushes_criteria_pass_notes_component_and_con
                 "source": "review",
             },
         )
+        await kb.promote("Convention", "conv:top-level-ids", tier="silver", actor="promoter", grounding="task:T-42")
         await kb.put(
             "Convention",
             {
@@ -73,6 +74,7 @@ async def test_hydrate_task_context_pushes_criteria_pass_notes_component_and_con
                 "summary": "Keep public docs synced with rule tables.",
             },
         )
+        await kb.promote("Convention", "conv:no-pydantic-in-core", tier="silver", actor="promoter", grounding="task:T-42")
         await kb.put("Task", {"task_id": "T-42", "title": "Nested apply", "brief": "Detect nested changes"})
         await kb.put(
             "AcceptanceCriterion",

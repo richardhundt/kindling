@@ -1,5 +1,5 @@
-"""Unit and in-process ASGI tests for Medallion authority tiers (Bronze / Silver / Gold)
-and valid-time epistemic hydration governance."""
+"""Unit and in-process ASGI tests for Tinderbox 0.5.0 Medallion authority tiers
+(Bronze / Silver / Gold), native entity_versions hydration, and PromoterPlugin."""
 
 from __future__ import annotations
 
@@ -11,7 +11,8 @@ import pytest
 import yaml
 from firebox import Context, Kernel, Plugin
 from tinderbox.gate import Gate
-from tinderbox.knowledge import Ontology, Ref
+from tinderbox.knowledge import Grounding, Merge, Ontology, Put, Ref
+from tinderbox.promotion import GatedPromoter, build_classifier
 from tinderbox.rest import KnowledgeRoutes, RestApp
 from tinderbox.service import KnowledgeService
 
@@ -22,8 +23,6 @@ from kindling.medallion import (
     iso_utc,
     promote_record,
     revoke_record,
-    stamp_bronze,
-    stamp_gold,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,8 +34,8 @@ def _load_ontology() -> Ontology:
 
 async def test_hydration_enforces_medallion_wall_and_valid_time_revocation(tmp_path: Path) -> None:
     """Bronze conventions never hydrate; Gold sorts before Silver; TTL expiry and
-    revocation remove conventions and pass notes instantaneously at ``as_of``."""
-    now = datetime(2026, 12, 11, 12, 0, 0, tzinfo=timezone.utc)
+    revocation remove conventions and pass notes instantaneously via native ``entity_versions``."""
+    now = datetime.now(timezone.utc)
     with KnowledgeService.create(tmp_path / "kb", _load_ontology()) as service:
         kb = service.knowledge
         await kb.put("Project", {"project_id": "demo", "name": "Demo"})
@@ -44,38 +43,45 @@ async def test_hydration_enforces_medallion_wall_and_valid_time_revocation(tmp_p
         await kb.link(Ref(type="Task", id="T-1"), "of_project", Ref(type="Project", id="demo"))
 
         # Gold canon convention
-        await kb.put(
-            "Convention",
-            {
-                "convention_id": "c-gold",
-                "kind": "invariant",
-                "summary": "Never write secrets into tracked YAML.",
-                **stamp_gold(authored_by="operator", grounding="docs/security.md"),
-            },
+        await kb.apply(
+            [
+                Put(
+                    type="Convention",
+                    properties={
+                        "convention_id": "c-gold",
+                        "kind": "invariant",
+                        "summary": "Never write secrets into tracked YAML.",
+                    },
+                    tier="gold",
+                    authored_by="operator",
+                    grounding="docs/security.md",
+                )
+            ]
         )
-        # Silver grounded convention (30d TTL)
+        # Silver grounded convention (10d valid window)
         await kb.put(
             "Convention",
             {
                 "convention_id": "c-silver",
                 "kind": "pitfall",
                 "summary": "Pass strict=True to GroupOf checks.",
-                "tier": "silver",
-                "status": "active",
-                "valid_from": iso_utc(now - timedelta(days=1)),
-                "valid_to": iso_utc(now + timedelta(days=10)),
-                "authored_by": "Work/reviewer",
-                "grounding": "commit:abc1234",
             },
         )
-        # Bronze agent hunch — MUST NEVER hydrate as binding convention!
+        await kb.promote(
+            "Convention",
+            "c-silver",
+            tier="silver",
+            actor="promoter-conventions",
+            grounding=Grounding(scheme="witness", summary="commit:abc1234", refs=[Ref(type="Task", id="T-1")]),
+            valid_to=iso_utc(now + timedelta(days=10)),
+        )
+        # Bronze agent hunch — default_tier=bronze from ontology.yml; MUST NEVER hydrate!
         await kb.put(
             "Convention",
             {
                 "convention_id": "c-bronze",
                 "kind": "convention",
                 "summary": "Heresy: build a second shadow database.",
-                **stamp_bronze(authored_by="Work/worker", now=now),
             },
         )
         # Expired Silver convention
@@ -85,40 +91,47 @@ async def test_hydration_enforces_medallion_wall_and_valid_time_revocation(tmp_p
                 "convention_id": "c-expired",
                 "kind": "pitfall",
                 "summary": "Stale workaround from last quarter.",
-                "tier": "silver",
-                "status": "active",
-                "valid_from": iso_utc(now - timedelta(days=40)),
-                "valid_to": iso_utc(now - timedelta(days=1)),
-                "authored_by": "Work/reviewer",
-                "grounding": "commit:old000",
             },
+        )
+        await kb.promote(
+            "Convention",
+            "c-expired",
+            tier="silver",
+            actor="promoter-conventions",
+            grounding="commit:old000",
+            valid_to=iso_utc(now - timedelta(days=1)),
         )
         for cid in ("c-gold", "c-silver", "c-bronze", "c-expired"):
             await kb.link(Ref(type="Convention", id=cid), "applies_to_project", Ref(type="Project", id="demo"))
 
-        # Active vs expired Bronze PassNotes
+        # Active (auto 7d bronze_ttl) vs expired Bronze PassNotes
         await kb.put(
             "PassNote",
             {
                 "pass_id": "T-1.p1",
                 "attempt": 1,
                 "dead_ends": "Do not mock sqlite cursor.",
-                **stamp_bronze(authored_by="Work/worker", now=now, ttl=timedelta(days=7)),
             },
         )
-        await kb.put(
-            "PassNote",
-            {
-                "pass_id": "T-1.p0",
-                "attempt": 0,
-                "dead_ends": "Old expired dead end.",
-                **stamp_bronze(authored_by="Work/worker", now=now - timedelta(days=14), ttl=timedelta(days=7)),
-            },
+        await kb.apply(
+            [
+                Put(
+                    type="PassNote",
+                    properties={
+                        "pass_id": "T-1.p0",
+                        "attempt": 0,
+                        "dead_ends": "Old expired dead end.",
+                    },
+                    tier="bronze",
+                    valid_to=iso_utc(now - timedelta(days=1)),
+                    authored_by="Work/worker",
+                )
+            ]
         )
         await kb.link(Ref(type="PassNote", id="T-1.p1"), "note_of", Ref(type="Task", id="T-1"))
         await kb.link(Ref(type="PassNote", id="T-1.p0"), "note_of", Ref(type="Task", id="T-1"))
 
-        text = await hydrate_task_context(kb, "T-1", as_of=now)
+        text = await hydrate_task_context(kb, "T-1", as_of=now + timedelta(seconds=1))
         assert "[gold · canon]" in text
         assert "c-gold" in text
         assert "[silver · verified]" in text
@@ -132,15 +145,16 @@ async def test_hydration_enforces_medallion_wall_and_valid_time_revocation(tmp_p
         assert "Do not mock sqlite cursor." in text
         assert "Old expired dead end." not in text
 
-        # Instant revocation removes c-silver immediately at now + 1s, while time-travel as_of=now-1m still sees it!
+        # Instant revocation removes c-silver immediately
         await revoke_record(kb, "Convention", "c-silver", actor="oscar", reason="superseded by fix", now=now)
-        after = await hydrate_task_context(kb, "T-1", as_of=now + timedelta(seconds=1))
+        after = await hydrate_task_context(kb, "T-1", as_of=now + timedelta(seconds=2))
         assert "c-silver" not in after
         assert "c-gold" in after
 
 
 async def test_promotion_gates_require_grounding_for_silver_and_operator_for_gold(tmp_path: Path) -> None:
-    """Bronze -> Silver requires empirical grounding; -> Gold requires operator authority."""
+    """Bronze -> Silver requires empirical grounding; -> Gold requires operator authority;
+    append-only ``entity_versions`` preserves every state transition without mutating domain properties."""
     now = datetime(2026, 12, 11, 12, 0, 0, tzinfo=timezone.utc)
     with KnowledgeService.create(tmp_path / "kb", _load_ontology()) as service:
         kb = service.knowledge
@@ -150,13 +164,15 @@ async def test_promotion_gates_require_grounding_for_silver_and_operator_for_gol
                 "convention_id": "c-cand",
                 "kind": "pitfall",
                 "summary": "Always normalize paths before prefix matching.",
-                **stamp_bronze(authored_by="Work/worker", now=now),
             },
         )
+        v0 = await kb.at("Convention", "c-cand")
+        assert v0.tier == "bronze"
+        assert v0.valid_to is not None  # auto 7d bronze_ttl from ontology.yml extensions.tinderbox
 
         # Ungrounded Silver promotion fails mechanically
         with pytest.raises(AuthorityError, match="empirical grounding"):
-            await promote_record(kb, "Convention", "c-cand", target_tier="silver", actor="Work/reviewer", now=now)
+            await promote_record(kb, "Convention", "c-cand", target_tier="silver", actor="promoter", now=now)
 
         # Grounded Silver promotion succeeds and sets 30d TTL
         silver = await promote_record(
@@ -164,48 +180,108 @@ async def test_promotion_gates_require_grounding_for_silver_and_operator_for_gol
             "Convention",
             "c-cand",
             target_tier="silver",
-            actor="Work/reviewer",
+            actor="promoter",
             grounding="commit:1234567; pytest tests/test_hydration.py",
             now=now,
         )
-        assert silver.properties["tier"] == "silver"
-        assert silver.properties["valid_to"] == iso_utc(now + timedelta(days=30))
+        assert silver.tier == "silver"
+        assert silver.valid_to == iso_utc(now + timedelta(days=30))
+        assert "tier" not in (silver.properties or {})
 
         # Non-operator cannot promote to Gold
         with pytest.raises(AuthorityError, match="gold authority"):
-            await promote_record(kb, "Convention", "c-cand", target_tier="gold", actor="Work/reviewer", is_operator=False, now=now)
+            await promote_record(kb, "Convention", "c-cand", target_tier="gold", actor="promoter", is_operator=False, now=now)
 
         # Operator promotes to Gold and clears expiry
         gold = await promote_record(kb, "Convention", "c-cand", target_tier="gold", actor="oscar", is_operator=True, now=now)
         assert gold.tier == "gold"
         assert gold.valid_to is None
-        assert gold.properties["tier"] == "gold"
-        assert gold.properties.get("valid_to") is None
 
         # Superseding creates a supersedes edge
-        await kb.put(
-            "Convention",
-            {
-                "convention_id": "c-v2",
-                "kind": "invariant",
-                "summary": "Normalized paths v2.",
-                **stamp_gold(authored_by="oscar"),
-            },
+        await kb.apply(
+            [
+                Put(
+                    type="Convention",
+                    properties={"convention_id": "c-v2", "kind": "invariant", "summary": "Normalized paths v2."},
+                    tier="gold",
+                    authored_by="oscar",
+                )
+            ]
         )
         revoked = await revoke_record(kb, "Convention", "c-cand", actor="oscar", superseded_by="c-v2", now=now)
         assert revoked.status == "superseded"
-        assert revoked.properties["status"] == "superseded"
         links = await kb.links(type="supersedes")
         assert any(lk.source.id == "c-v2" and lk.target.id == "c-cand" for lk in links)
 
-        # Append-only bi-temporal history preserved every state transition
         history = await kb.history("Convention", "c-cand")
         assert [v.op for v in history] == ["put", "promote", "promote", "revoke"]
         assert [v.tier for v in history] == ["bronze", "silver", "gold", "gold"]
 
 
-def test_makeup_reader_stamps_gold_deterministically(tmp_path: Path) -> None:
-    """Git-synced primitives.yaml entities carry deterministic Gold stamps without wall-clock churn."""
+async def test_convention_promoter_requires_corroboration_and_done_task_witness(tmp_path: Path) -> None:
+    """Kindling's declarative ``promote-conventions`` classifier requires both >=2 distinct authors
+    AND a ``grounded_by`` link to a completed (``outcome == 'done'``) Task."""
+    with KnowledgeService.create(tmp_path / "kb", _load_ontology()) as svc:
+        admin = svc.administration
+        for scope in (
+            "Convention:read",
+            "Convention:write",
+            "Task:read",
+            "knowledge.marks:read",
+            "knowledge.marks:write",
+            "knowledge.silver:write",
+        ):
+            await admin.grant("promoter-conventions", scope)
+
+        clf = build_classifier(
+            {
+                "kind": "all_of",
+                "rules": [
+                    {"kind": "corroboration", "min_sources": 2, "distinct_authors": True},
+                    {"kind": "witness", "link_type": "grounded_by", "target_property": "outcome", "expected_value": "done"},
+                ],
+            }
+        )
+        promoter = GatedPromoter(svc, "promoter-conventions", ["Convention"], clf, name="promoter:conventions")
+        await promoter.check()
+
+        await svc.knowledge.put("Task", {"task_id": "T-10", "title": "Fix race", "outcome": "done"})
+        await svc.knowledge.apply(
+            [
+                Put(
+                    type="Convention",
+                    properties={"convention_id": "conv-race", "kind": "pitfall", "summary": "Hold lock across read+apply."},
+                    authored_by="Work/worker",
+                )
+            ]
+        )
+        await svc.knowledge.link(Ref(type="Convention", id="conv-race"), "grounded_by", Ref(type="Task", id="T-10"))
+
+        # Single author -> stays Bronze!
+        out1 = await promoter.step()
+        assert [(r.id, d.action) for r, d in out1] == [("conv-race", "keep_bronze")]
+        assert (await svc.knowledge.at("Convention", "conv-race")).tier == "bronze"
+
+        # Independent reviewer corroborates -> auto-promoted to Silver with structured Grounding!
+        await svc.knowledge.apply(
+            [
+                Merge(
+                    type="Convention",
+                    properties={"convention_id": "conv-race", "summary": "Hold lock across read+apply."},
+                    authored_by="Work/reviewer",
+                )
+            ]
+        )
+        out2 = await promoter.step()
+        assert [(r.id, d.action) for r, d in out2] == [("conv-race", "promote")]
+        promoted = await svc.knowledge.at("Convention", "conv-race")
+        assert promoted.tier == "silver"
+        assert promoted.grounding_detail is not None
+        assert Ref(type="Task", id="T-10") in promoted.grounding_detail.refs
+
+
+def test_makeup_reader_emits_pure_domain_properties_deterministically(tmp_path: Path) -> None:
+    """Git-synced primitives.yaml entities emit pure domain properties without polluting them with medallion fields."""
     (tmp_path / "docs").mkdir()
     (tmp_path / "docs" / "arch.md").write_text("# Architecture\n\nCore rules.\n", encoding="utf-8")
     manifest = tmp_path / "primitives.yaml"
@@ -221,37 +297,33 @@ def test_makeup_reader_stamps_gold_deterministically(tmp_path: Path) -> None:
     second = Reader(tmp_path).read(manifest, "demo", "Demo")
     assert first.entities == second.entities
     comp = first.entities[("Component", "demo:core")]
-    assert comp["tier"] == "gold"
-    assert comp["status"] == "active"
-    assert comp["authored_by"] == "makeup:primitives.yaml"
+    assert "tier" not in comp and "status" not in comp and "authored_by" not in comp
     doc = first.entities[("Document", "demo:docs/arch.md")]
-    assert doc["tier"] == "gold"
-    assert doc["grounding"] == "docs/arch.md"
+    assert doc["path"] == "docs/arch.md" and "grounding" not in doc
 
 
-async def test_medallion_http_routes_enforce_operator_gold_gate(tmp_path: Path) -> None:
-    """In-process ASGI test verifying Tinderbox 0.4.0 native /medallion and /history routes."""
+async def test_medallion_http_routes_enforce_silver_and_gold_gates(tmp_path: Path) -> None:
+    """In-process ASGI test verifying Tinderbox 0.5.0 /medallion, /versions, and /history routes."""
     kb_dir = tmp_path / "kb"
     with KnowledgeService.create(kb_dir, _load_ontology()) as service:
         admin = service.administration
         oscar_key = await admin.add("oscar")
         await admin.bind("oscar", "operator")
+        promo_key = await admin.add("promo-bot")
+        await admin.bind("promo-bot", "promoter")
         worker_key = await admin.add("worker-bot")
         await admin.bind("worker-bot", "worker")
-        await admin.grant("operator", "Convention:read")
-        await admin.grant("operator", "Convention:write")
-        await admin.grant("operator", "knowledge.gold:write")
-        await admin.grant("worker", "Convention:read")
-        await admin.grant("worker", "Convention:write")
+
+        for scope in ("Convention:read", "Convention:write", "knowledge.gold:write"):
+            await admin.grant("operator", scope)
+        for scope in ("Convention:read", "Convention:write", "knowledge.silver:write"):
+            await admin.grant("promoter", scope)
+        for scope in ("Convention:read", "Convention:write"):
+            await admin.grant("worker", scope)
 
         await service.knowledge.put(
             "Convention",
-            {
-                "convention_id": "conv-1",
-                "kind": "pitfall",
-                "summary": "Check empty input.",
-                **stamp_bronze(authored_by="worker-bot"),
-            },
+            {"convention_id": "conv-1", "kind": "pitfall", "summary": "Check empty input."},
         )
 
         rest = RestApp(service.identity, service.gate, title="Medallion Test")
@@ -267,40 +339,35 @@ async def test_medallion_http_routes_enforce_operator_gold_gate(tmp_path: Path) 
         kernel = Kernel({"stub": _Stub(), "knowledge-routes": KnowledgeRoutes()}, root=tmp_path)
         async with kernel:
             w_tok = (await service.token("worker-bot", worker_key, "worker")).text
+            p_tok = (await service.token("promo-bot", promo_key, "promoter")).text
             o_tok = (await service.token("oscar", oscar_key, "operator")).text
             w_hdr = {"Authorization": f"Bearer {w_tok}"}
+            p_hdr = {"Authorization": f"Bearer {p_tok}"}
             o_hdr = {"Authorization": f"Bearer {o_tok}"}
 
             transport = httpx.ASGITransport(app=rest.serving())
             async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-                # Worker cannot promote to silver without grounding (422)
-                r1 = await client.post("/medallion/Convention/conv-1/promote", json={"target_tier": "silver"}, headers=w_hdr)
+                # Worker cannot self-promote to silver (403)
+                r0 = await client.post("/medallion/Convention/conv-1/promote", json={"target_tier": "silver", "grounding": "self"}, headers=w_hdr)
+                assert r0.status_code == 403
+                # Promoter without grounding -> 422
+                r1 = await client.post("/medallion/Convention/conv-1/promote", json={"target_tier": "silver"}, headers=p_hdr)
                 assert r1.status_code == 422
-                # Worker can promote to silver WITH grounding (200)
+                # Promoter with grounding -> 200
                 r2 = await client.post(
                     "/medallion/Convention/conv-1/promote",
                     json={"target_tier": "silver", "grounding": "commit:deadbeef"},
-                    headers=w_hdr,
+                    headers=p_hdr,
                 )
-                assert r2.status_code == 200
-                assert r2.json()["tier"] == "silver"
-                assert r2.json()["properties"]["tier"] == "silver"
-                # Worker CANNOT promote to gold (403 — missing knowledge.gold:write)
-                r3 = await client.post("/medallion/Convention/conv-1/promote", json={"target_tier": "gold"}, headers=w_hdr)
+                assert r2.status_code == 200 and r2.json()["tier"] == "silver"
+                # Promoter cannot promote to Gold (403)
+                r3 = await client.post("/medallion/Convention/conv-1/promote", json={"target_tier": "gold"}, headers=p_hdr)
                 assert r3.status_code == 403
-
-                # Operator principal WITH knowledge.gold:write CAN promote to gold (200) and revoke (200)
+                # Operator promotes to Gold (200)
                 r4 = await client.post("/medallion/Convention/conv-1/promote", json={"target_tier": "gold"}, headers=o_hdr)
-                assert r4.status_code == 200
-                assert r4.json()["tier"] == "gold"
-
-                r5 = await client.post("/medallion/Convention/conv-1/revoke", json={"reason": "no longer applies"}, headers=o_hdr)
-                assert r5.status_code == 200
-                assert r5.json()["status"] == "revoked"
-
-                # Bi-temporal append-only history endpoint returns every version in order
-                r6 = await client.get("/history/Convention/conv-1", headers=o_hdr)
-                assert r6.status_code == 200
-                hist = r6.json()
-                assert [v["op"] for v in hist] == ["put", "promote", "promote", "revoke"]
-                assert [v["tier"] for v in hist] == ["bronze", "silver", "gold", "gold"]
+                assert r4.status_code == 200 and r4.json()["tier"] == "gold"
+                # Versions & history routes expose bi-temporal audit log
+                hist = await client.get("/history/Convention/conv-1", headers=w_hdr)
+                assert hist.status_code == 200 and len(hist.json()) == 3
+                vers = await client.get("/versions/Convention?min_tier=gold", headers=w_hdr)
+                assert vers.status_code == 200 and [v["id"] for v in vers.json()] == ["conv-1"]

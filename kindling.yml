@@ -86,6 +86,7 @@
   name: knowledge-tools
   config:
     roles: [Work/specifier, Work/worker, Plan/planner, Work/reviewer, Integrate/resolver, Integrate/reviewer, Slice/specifier, Slice/worker]
+    active_only: true
 
 - id: shell-readonly
   name: kindling.shell:ShellMcp
@@ -358,6 +359,17 @@
           - {entity: Task, id: taskId, set: {merge: merge, outcome: outcome}}
         MergeFailed:
           - {entity: Task, id: taskId, set: {reason: reason, outcome: outcome}}
+
+- id: promote-conventions
+  name: promoter
+  config:
+    as: promoter-conventions
+    types: [Convention]
+    classifier:
+      kind: all_of
+      rules:
+        - {kind: corroboration, min_sources: 2, distinct_authors: true}
+        - {kind: witness, link_type: grounded_by, target_property: outcome, expected_value: done}
 
 # -- HTTP / SSE surface, health monitoring, and supervision -----------------------
 

@@ -384,6 +384,15 @@ export const api = {
     call<Entity>("PATCH", `/entities/${encodeURIComponent(type)}/${encodeEntityPath(id)}`, properties),
   deleteEntity: (type: string, id: string) =>
     call<void>("DELETE", `/entities/${encodeURIComponent(type)}/${encodeEntityPath(id)}`),
+  entityVersions: (type: string, options: { limit?: number; offset?: number } = {}) =>
+    call<EntityVersion[]>(
+      "GET",
+      `/versions/${encodeURIComponent(type)}` +
+        query({
+          limit: String(options.limit ?? 200),
+          ...(options.offset ? { offset: String(options.offset) } : {}),
+        }),
+    ),
   entityHistory: (type: string, id: string) =>
     call<EntityVersion[]>("GET", `/history/${encodeURIComponent(type)}/${encodeEntityPath(id)}`),
   entityAt: (type: string, id: string, options: { valid_at?: string; recorded_at?: string } = {}) =>

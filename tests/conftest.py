@@ -41,7 +41,7 @@ class NotCameAbout(AssertionError):
     """What a test waited for did not come about within ``WAIT`` seconds."""
 
 
-PORT = 8765
+PORT = int(os.environ.get("KINDLING_TEST_PORT", "8765"))
 """The API's port, the one that Kindling may use."""
 
 

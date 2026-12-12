@@ -32,8 +32,7 @@ from typing import Any
 
 import httpx
 import yaml
-
-from kindling.medallion import stamp_gold
+from tinderbox.knowledge import Grounding
 
 type Json = dict[str, Any]
 type Key = tuple[str, str]
@@ -132,7 +131,6 @@ class Reader:
             "summary": " ".join(summary.split()),
             "group": groups.get(primitive.get("group", ""), primitive.get("group", "")),
             "code": list(primitive.get("code") or []),
-            **stamp_gold(authored_by="makeup:primitives.yaml"),
         }
         if primitive.get("test_cmd"):
             props["test_cmd"] = str(primitive["test_cmd"]).strip()
@@ -152,13 +150,12 @@ class Reader:
             raise NoSuchDocument(f"{path}, which the makeup names, is not under {self.root}")
         text = file.read_text(encoding="utf-8")
         sections = list(self.sections(text, path))
-        gold_meta = stamp_gold(authored_by="makeup:primitives.yaml", grounding=path)
-        made.add("Document", id, {"path": path, "title": sections[0][0] if sections else path, "kind": kind, **gold_meta})
+        made.add("Document", id, {"path": path, "title": sections[0][0] if sections else path, "kind": kind})
         for position, (heading, body) in enumerate(sections):
             section = made.add(
                 "Section",
                 f"{id}:{position}",
-                {"heading": heading, "position": position, "text": body, **gold_meta},
+                {"heading": heading, "position": position, "text": body},
             )
             made.links.add(("section_of", section, key))
         return key
@@ -218,7 +215,17 @@ class Changes:
         """Compute an ordered ``/batch`` payload: puts, then links, unlinks,
         and deletes so every operation sees its referenced endpoints."""
         entities, links = self.had(makeup)
-        puts = [{"op": "put", "type": type, "properties": properties} for (type, id), properties in makeup.entities.items() if entities.get((type, id)) != properties]
+        puts: list[Json] = []
+        for (type, id), properties in makeup.entities.items():
+            if entities.get((type, id)) == properties:
+                continue
+            item: Json = {"op": "put", "type": type, "properties": properties}
+            if type in ("Component", "Document", "Section"):
+                item["tier"] = "gold"
+                item["authored_by"] = "makeup:primitives.yaml"
+                if type == "Document" and properties.get("path"):
+                    item["grounding"] = Grounding(scheme="manifest", summary=str(properties["path"]), verifier="makeup").model_dump(mode="json", exclude_none=True)
+            puts.append(item)
         joins = [self.edge("link", edge) for edge in sorted(makeup.links - links)]
         gone = [key for key in entities if key not in makeup.entities]
         parts = [self.edge("unlink", edge) for edge in sorted(links - makeup.links) if edge[1] not in gone and edge[2] not in gone]
@@ -376,7 +383,23 @@ async def sync_makeup_to_knowledge(
     counts = {"put": 0, "link": 0, "unlink": 0, "delete": 0}
     for (etype, eid), properties in makeup.entities.items():
         if existing_entities.get((etype, eid)) != properties:
-            changes.append(Put(type=etype, properties=properties))
+            if etype in ("Component", "Document", "Section"):
+                doc_grounding = (
+                    Grounding(scheme="manifest", summary=str(properties["path"]), verifier="makeup")
+                    if etype == "Document" and properties.get("path")
+                    else None
+                )
+                changes.append(
+                    Put(
+                        type=etype,
+                        properties=properties,
+                        tier="gold",
+                        authored_by="makeup:primitives.yaml",
+                        grounding=doc_grounding,
+                    )
+                )
+            else:
+                changes.append(Put(type=etype, properties=properties))
             counts["put"] += 1
     for kind, src, dst in sorted(makeup.links - existing_links):
         changes.append(Join(type=kind, source=Ref(type=src[0], id=src[1]), target=Ref(type=dst[0], id=dst[1])))

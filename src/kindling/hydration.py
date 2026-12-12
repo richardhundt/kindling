@@ -24,10 +24,10 @@ from pydantic_ai import RunContext
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import ModelRequest, UserPromptPart
 from pydantic_ai.models import ModelRequestContext
-from tinderbox.knowledge import Entity, Knowledge, Ontology, Ref
+from tinderbox.knowledge import Entity, EntityVersion, Knowledge, Ontology, Ref
 from tinderbox.service import KnowledgeService
 
-from kindling.medallion import TIER_RANK, entity_tier, is_binding_convention, is_valid_at
+from kindling.medallion import BINDING_TIERS, TIER_RANK, active_version_at
 from kindling.workspace import parse_pass_id
 
 _CONVENTION_PRIORITY = {"invariant": 0, "pitfall": 1, "convention": 2}
@@ -151,11 +151,10 @@ async def hydrate_project_catalog(
     """Tier 1: compact 1-line-per-component project map for Plan / Triage / Specifier turns."""
     if isinstance(knowledge, KnowledgeService):
         knowledge = knowledge.knowledge
-    components = [
-        c
-        for c in await _safe_neighbours(knowledge, Ref(type="Project", id=project_id), "part_of", incoming=True)
-        if is_valid_at(c, as_of=as_of)
-    ]
+    components: list[Entity] = []
+    for c in await _safe_neighbours(knowledge, Ref(type="Project", id=project_id), "part_of", incoming=True):
+        if await active_version_at(knowledge, c.type, c.id, as_of=as_of) is not None:
+            components.append(c)
     if not components:
         return ""
     ordered = sorted(components, key=lambda e: (str(e.properties.get("group") or ""), e.id))
@@ -247,11 +246,11 @@ async def hydrate_task_context(
         sections.append("\n".join(lines))
 
     # 2. Prior Pass Notes & Dead Ends (note_of -> Task), capped to latest K valid passes.
-    notes = [
-        n
-        for n in await _safe_neighbours(knowledge, task_ref, "note_of", incoming=True)
-        if is_valid_at(n, as_of=as_of)
-    ]
+    # 2. Prior PassNotes (most recent attempts, capped; expired/revoked filtered via native entity_versions)
+    notes: list[Entity] = []
+    for n in await _safe_neighbours(knowledge, task_ref, "note_of", incoming=True):
+        if await active_version_at(knowledge, n.type, n.id, as_of=as_of) is not None:
+            notes.append(n)
     if notes:
         ordered_notes = sorted(notes, key=lambda e: (int(e.properties.get("attempt") or 0), e.id))[-max_pass_notes:]
         lines = ["### Prior Pass Notes & Dead Ends [bronze · ephemeral, non-binding — do not repeat failed approaches]"]
@@ -271,57 +270,54 @@ async def hydrate_task_context(
         sections.append("\n".join(lines))
 
     # 3. Linked + Tier-2 path-matched Components, Test Commands, Invariants, Docs & Conventions
-    components_by_id: dict[str, Entity] = {
-        comp.id: comp
-        for comp in await _safe_neighbours(knowledge, task_ref, "about", incoming=False)
-        if is_valid_at(comp, as_of=as_of)
-    }
+    components_by_id: dict[str, tuple[Entity, EntityVersion]] = {}
+    for comp in await _safe_neighbours(knowledge, task_ref, "about", incoming=False):
+        ver = await active_version_at(knowledge, comp.type, comp.id, as_of=as_of)
+        if ver is not None:
+            components_by_id[comp.id] = (comp, ver)
     if target_files and proj_ids:
-        project_components: list[Entity] = []
+        project_components: list[tuple[Entity, EntityVersion]] = []
         for pid in proj_ids:
-            project_components.extend(
-                c
-                for c in await _safe_neighbours(knowledge, Ref(type="Project", id=pid), "part_of", incoming=True)
-                if is_valid_at(c, as_of=as_of)
-            )
-        for comp in match_components_by_paths(project_components, target_files):
-            components_by_id.setdefault(comp.id, comp)
+            for c in await _safe_neighbours(knowledge, Ref(type="Project", id=pid), "part_of", incoming=True):
+                ver = await active_version_at(knowledge, c.type, c.id, as_of=as_of)
+                if ver is not None:
+                    project_components.append((c, ver))
+        ver_by_comp = {c.id: v for c, v in project_components}
+        for comp in match_components_by_paths([c for c, _ in project_components], target_files):
+            components_by_id.setdefault(comp.id, (comp, ver_by_comp[comp.id]))
 
-    def _conv_sort_key(e: Entity) -> tuple[int, int, str]:
-        tier = entity_tier(e, default="silver")
+    def _conv_sort_key(item: tuple[Entity, EntityVersion]) -> tuple[int, int, str]:
+        e, ver = item
         kind = str(e.properties.get("kind") or "convention")
-        return (TIER_RANK.get(tier, 9), _CONVENTION_PRIORITY.get(kind, 9), e.id)
+        return (TIER_RANK.get(ver.tier, 9), _CONVENTION_PRIORITY.get(kind, 9), e.id)
 
-    components = sorted(components_by_id.values(), key=lambda e: e.id)
-    conventions: list[Entity] = []
+    components = sorted(components_by_id.values(), key=lambda pair: pair[0].id)
+    conventions: list[tuple[Entity, EntityVersion]] = []
     if components:
         lines = ["### Linked Component(s)"]
-        for comp in components:
+        for comp, comp_ver in components:
             p = comp.properties
             name = p.get("name") or comp.id
             summary = p.get("summary") or ""
-            comp_tier = entity_tier(comp, default="gold")
-            lines.append(f"- [{comp_tier}] `{comp.id}` ({name})" + (f": {summary}" if summary else ""))
+            lines.append(f"- [{comp_ver.tier}] `{comp.id}` ({name})" + (f": {summary}" if summary else ""))
             if p.get("code"):
                 lines.append(f"  - Code: {p['code']}")
             if p.get("test_cmd"):
                 lines.append(f"  - Fast test command: `{p['test_cmd']}`")
             if p.get("invariants"):
                 lines.append(f"  - Invariants: {p['invariants']}")
-            docs = [
-                d
-                for d in await _safe_neighbours(knowledge, Ref(type="Component", id=comp.id), "describes", incoming=True)
-                if is_valid_at(d, as_of=as_of)
-            ]
+            docs: list[Entity] = []
+            for d in await _safe_neighbours(knowledge, Ref(type="Component", id=comp.id), "describes", incoming=True):
+                if await active_version_at(knowledge, d.type, d.id, as_of=as_of) is not None:
+                    docs.append(d)
             if docs:
                 doc_parts: list[str] = []
                 for doc in sorted(docs, key=lambda e: e.id):
                     label = f"`{doc.properties.get('path') or doc.id}`"
-                    doc_sections = [
-                        s
-                        for s in await _safe_neighbours(knowledge, Ref(type="Document", id=doc.id), "section_of", incoming=True)
-                        if is_valid_at(s, as_of=as_of)
-                    ]
+                    doc_sections: list[Entity] = []
+                    for s in await _safe_neighbours(knowledge, Ref(type="Document", id=doc.id), "section_of", incoming=True):
+                        if await active_version_at(knowledge, s.type, s.id, as_of=as_of) is not None:
+                            doc_sections.append(s)
                     if doc_sections:
                         headings = [
                             str(s.properties.get("heading") or "").strip()
@@ -332,37 +328,36 @@ async def hydrate_task_context(
                             label += f" ({'; '.join(headings)})"
                     doc_parts.append(label)
                 lines.append(f"  - Docs: {', '.join(doc_parts)}")
-            comp_convs = [
-                c
-                for c in await _safe_neighbours(knowledge, Ref(type="Component", id=comp.id), "applies_to", incoming=True)
-                if is_binding_convention(c, as_of=as_of)
-            ]
+            comp_convs: list[tuple[Entity, EntityVersion]] = []
+            for c in await _safe_neighbours(knowledge, Ref(type="Component", id=comp.id), "applies_to", incoming=True):
+                c_ver = await active_version_at(knowledge, c.type, c.id, as_of=as_of)
+                if c_ver is not None and c_ver.tier in BINDING_TIERS:
+                    comp_convs.append((c, c_ver))
             comp_convs.sort(key=_conv_sort_key)
             conventions.extend(comp_convs[:max_conventions_per_component])
         sections.append("\n".join(lines))
 
-    # 4. Project-level Conventions / Pitfalls (capped per project; Bronze & invalid excluded)
+    # 4. Project-level Conventions / Pitfalls (capped per project; Bronze & invalid excluded via entity_versions)
     for pid in proj_ids:
-        proj_convs = [
-            c
-            for c in await _safe_neighbours(knowledge, Ref(type="Project", id=pid), "applies_to_project", incoming=True)
-            if is_binding_convention(c, as_of=as_of)
-        ]
+        proj_convs: list[tuple[Entity, EntityVersion]] = []
+        for c in await _safe_neighbours(knowledge, Ref(type="Project", id=pid), "applies_to_project", incoming=True):
+            c_ver = await active_version_at(knowledge, c.type, c.id, as_of=as_of)
+            if c_ver is not None and c_ver.tier in BINDING_TIERS:
+                proj_convs.append((c, c_ver))
         proj_convs.sort(key=_conv_sort_key)
         conventions.extend(proj_convs[:max_project_conventions])
 
     if conventions:
         seen: set[str] = set()
         lines = ["### Conventions, Invariants & Known Pitfalls"]
-        for conv in sorted(conventions, key=_conv_sort_key):
+        for conv, conv_ver in sorted(conventions, key=_conv_sort_key):
             if conv.id in seen:
                 continue
             seen.add(conv.id)
             p = conv.properties
-            tier = entity_tier(conv, default="silver")
-            tier_badge = "gold · canon" if tier == "gold" else "silver · verified"
+            tier_badge = "gold · canon" if conv_ver.tier == "gold" else "silver · verified"
             kind = p.get("kind") or "convention"
-            grounding = str(p.get("grounding") or "").strip()
+            grounding = (conv_ver.grounding or "").strip()
             line = f"- [{tier_badge}] [{kind}] `{conv.id}`: {p.get('summary', '')}"
             if grounding:
                 line += f" *(grounding: `{grounding}`)*"

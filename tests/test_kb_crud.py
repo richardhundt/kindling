@@ -27,6 +27,8 @@ async def _setup_kb(root: Path) -> tuple[str, str]:
         for entity_type in ("Project", "Component", "Document", "Section", "AcceptanceCriterion", "PassNote", "Convention"):
             await admin.grant("operator", f"{entity_type}:read")
             await admin.grant("operator", f"{entity_type}:write")
+        await admin.grant("operator", "knowledge.silver:write")
+        await admin.grant("operator", "knowledge.gold:write")
         await admin.grant("operator", "Task:read")
 
         for entity_type in ("Project", "Task", "AcceptanceCriterion", "Convention"):
