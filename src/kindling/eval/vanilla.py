@@ -256,6 +256,7 @@ async def run_vanilla_eval(
                     test_cmd=task.test_cmd,
                     base_commit=task.base_commit,
                     test_patch=task.test_patch,
+                    image=task.image,
                 )
                 elapsed = round(time.monotonic() - started, 2)
                 tag = "PASS" if grade.passed else "FAIL"

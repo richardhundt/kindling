@@ -213,23 +213,8 @@ def _checkout_archive(source_repo: Path, commit: str, dest: Path) -> None:
     _git(dest, "commit", "-q", "-m", f"base {commit[:7]}")
 
 
-def _repo_python(source_repo: Path) -> Path:
-    """Return the repository's local virtualenv Python if it has ``pytest``, else ``sys.executable``."""
-    candidate = source_repo / ".venv" / "bin" / "python"
-    if candidate.is_file():
-        probe = subprocess.run([str(candidate), "-c", "import pytest"], capture_output=True)
-        if probe.returncode == 0:
-            return candidate
-    return Path(sys.executable)
-
-
-def _prepare_test_command(test_cmd: str, python: Path) -> list[str]:
-    parts = shlex.split(test_cmd)
-    if parts and parts[0] == "pytest":
-        return [str(python), "-m", "pytest", *parts[1:]]
-    if parts and parts[0] in ("python", "python3"):
-        return [str(python), *parts[1:]]
-    return parts
+def _find_docker() -> str:
+    return shutil.which("docker") or str(Path.home() / ".docker" / "bin" / "docker")
 
 
 def _patch_touched_files(unified_diff: str) -> tuple[list[str], set[str]]:
@@ -272,9 +257,16 @@ def grade_workspace(
     test_cmd: str,
     base_commit: str = "",
     test_patch: str | None = None,
+    image: str | None = None,
+    docker: str | None = None,
     timeout: float = 120.0,
 ) -> GradeResult:
-    """Overlay hidden ``test_files`` or ``test_patch`` onto a copy of ``candidate_tree`` and run ``test_cmd``."""
+    """Overlay hidden ``test_files`` or ``test_patch`` onto a copy of ``candidate_tree`` and run ``test_cmd``.
+
+    When *image* is specified, executes *test_cmd* inside an isolated ``--network none``
+    Docker container of *image* so grading is language-agnostic and matches the worker
+    sandbox. Otherwise executes *test_cmd* directly via ``/bin/sh -lc`` in the grading tree.
+    """
     with tempfile.TemporaryDirectory(prefix="kindling-grade-") as tmp:
         grading = Path(tmp) / "tree"
         shutil.copytree(candidate_tree, grading, ignore=shutil.ignore_patterns(".git", ".venv", "__pycache__", ".pytest_cache"))
@@ -296,26 +288,56 @@ def grade_workspace(
                         dest.write_bytes(_git_show_bytes(source_repo, base_commit, rel))
             _apply_unified_patch(grading, test_patch)
 
-        python = _repo_python(source_repo)
-        cmd = _prepare_test_command(test_cmd, python)
-        py_paths = [str(grading)]
-        if (grading / "src").is_dir():
-            py_paths.insert(0, str(grading / "src"))
-        env = {
-            **os.environ,
-            "PYDANTIC_AI_NO_BANNER": "1",
-            "PYTHONPATH": os.pathsep.join(py_paths),
-        }
         started = time.monotonic()
         try:
-            proc = subprocess.run(
-                cmd,
-                cwd=str(grading),
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-            )
+            if image:
+                docker_bin = docker or _find_docker()
+                container_pypath = "/workspace/src:/workspace" if (grading / "src").is_dir() else "/workspace"
+                cmd = [
+                    docker_bin,
+                    "run",
+                    "--rm",
+                    "--pull",
+                    "never",
+                    "--network",
+                    "none",
+                    "--memory",
+                    "2g",
+                    "--pids-limit",
+                    "256",
+                    "-v",
+                    f"{grading}:/workspace",
+                    "-w",
+                    "/workspace",
+                    "-e",
+                    "PYDANTIC_AI_NO_BANNER=1",
+                    "-e",
+                    f"PYTHONPATH={container_pypath}",
+                    image,
+                    "sh",
+                    "-lc",
+                    test_cmd,
+                ]
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            else:
+                py_paths = [str(grading)]
+                if (grading / "src").is_dir():
+                    py_paths.insert(0, str(grading / "src"))
+                venv_bin = str(Path(sys.executable).parent)
+                env = {
+                    **os.environ,
+                    "PATH": f"{venv_bin}{os.pathsep}{os.environ.get('PATH', '')}",
+                    "PYDANTIC_AI_NO_BANNER": "1",
+                    "PYTHONPATH": os.pathsep.join(py_paths),
+                }
+                proc = subprocess.run(
+                    ["/bin/sh", "-lc", test_cmd],
+                    cwd=str(grading),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
+                )
             elapsed = round(time.monotonic() - started, 3)
             return GradeResult(
                 passed=proc.returncode == 0,
@@ -355,6 +377,7 @@ def verify_task(task: BenchmarkTask, root: Path, *, timeout: float = 120.0) -> V
             test_cmd=task.test_cmd,
             base_commit=task.base_commit,
             test_patch=task.test_patch,
+            image=task.image,
             timeout=timeout,
         )
         fix_grade = grade_workspace(
@@ -365,6 +388,7 @@ def verify_task(task: BenchmarkTask, root: Path, *, timeout: float = 120.0) -> V
             test_cmd=task.test_cmd,
             base_commit=task.base_commit,
             test_patch=task.test_patch,
+            image=task.image,
             timeout=timeout,
         )
     return VerifyResult(
@@ -745,6 +769,7 @@ async def run_eval_with_actor(
                     test_cmd=task.test_cmd,
                     base_commit=task.base_commit,
                     test_patch=task.test_patch,
+                    image=task.image,
                 )
                 outcome_label = "timeout" if task_timed_out else (rep.outcome if rep else "missing")
                 status_tag = "PASS" if grade.passed else "FAIL"
@@ -878,31 +903,8 @@ async def run_eval_with_slice(
                     repo_entry["image"] = task.image
                 if task.repo_check:
                     repo_entry["check"] = task.repo_check
-                elif (clone_dir / "tests" / "runtests.py").is_file():
-                    # Django repos use tests/runtests.py rather than pytest; avoid bogus pytest auto-checks.
-                    pass
-                elif (clone_dir / "pyproject.toml").is_file() and (clone_dir / "tests").is_dir():
-                    if (clone_dir / "tests" / "wire").is_dir() and (clone_dir / "tests" / "bspl").is_dir():
-                        repo_entry["check"] = (
-                            "python -m pytest -q -m 'not slow' "
-                            "--ignore-glob='tests/wire/test_*safety*.py' "
-                            "--ignore-glob='tests/wire/test_*liveness*.py' "
-                            "--ignore-glob='tests/wire/test_chain*.py' "
-                            "--ignore-glob='tests/wire/test_generated.py' "
-                            "--ignore-glob='tests/wire/test_search.py' "
-                            "--ignore-glob='tests/wire/test_one_*.py' "
-                            "--ignore-glob='tests/wire/test_synthetic.py'"
-                        )
-                    else:
-                        repo_entry["check"] = "python -m pytest -q -m 'not slow'"
-                elif (clone_dir / "Cargo.toml").is_file():
-                    repo_entry["check"] = "cargo test --offline"
                 if task.scoped_check:
                     repo_entry["scoped_check"] = task.scoped_check
-                elif (clone_dir / "tests" / "runtests.py").is_file():
-                    pass
-                elif (clone_dir / "pyproject.toml").is_file() and (clone_dir / "tests").is_dir():
-                    repo_entry["scoped_check"] = "python -m pytest -q {test_files}"
                 if task.fast_check:
                     repo_entry["fast_check"] = task.fast_check
                 repo_map = {task.id: repo_entry}
@@ -1118,6 +1120,7 @@ async def run_eval_with_slice(
                     test_cmd=task.test_cmd,
                     base_commit=task.base_commit,
                     test_patch=task.test_patch,
+                    image=task.image,
                 )
                 outcome_label = "timeout" if task_timed_out else (rep.outcome if rep else "missing")
                 status_tag = "PASS" if grade.passed else "FAIL"
