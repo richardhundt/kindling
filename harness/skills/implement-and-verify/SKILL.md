@@ -1,6 +1,6 @@
 ---
 name: implement-and-verify
-description: Apply edits surgically from an implementation spec, run targeted verification checks, and verify the diff.
+description: Reproduce, implement, verify with repo-native tests, and inspect the diff step by step.
 roles: [Work/worker, Slice/worker]
 tags: [implementation, testing]
 when: [leaf]
@@ -14,12 +14,23 @@ verifiers:
     question: "Do all modified files stay strictly within the scope of the task brief without removing unrelated functionality?"
 ---
 
-# Implement and Verify (Fresh-Context Stage)
+# Procedure
 
-Execute your specification (`spec` / `parentSpec`) and slice scope (`goal`, `targetFiles`, `contract`) directly — do not re-explore the whole codebase.
+Follow these five steps in order using the `spec` and codebase map from your turn record:
 
-1. Read only the exact line ranges you are about to modify (`shell_read_file(path, start_line=..., end_line=...)`).
-2. Apply each change with `shell_edit_file` (or `shell_write_file` for new files), including any required doc/rule updates and tests.
-3. Run targeted verification commands via `shell_run` using the repo's native test runner (from your spec or `[SANDBOX ENVIRONMENT]`) as soon as your edits are on disk — do not keep exploring first. If a check fails, inspect the traceback, fix, and re-run until green.
-4. Run `shell_changes()` (no required arguments; optional `path` to inspect a specific file) to confirm the diff is clean and complete, then finish with a brief summary (no tool call) reporting the exact checks you ran and their results.
-5. **Use `Checkpoint` instead of submitting a broken `Patch`:** if you have meaningful partial progress or narrowed down a subtle failure but tests still fail as you approach the turn budget, send `Checkpoint` with what is done, what still fails, and dead ends ruled out so a fresh Pass 2 can finish cleanly.
+1. **Read target lines:** call `shell_read_file(path, start_line=..., end_line=...)` on the exact ranges listed in the spec.
+2. **Reproduce first:** run the verification command from the spec via `shell_run` (or a small reproducer test) to confirm the failure and test setup.
+3. **Edit surgically:** apply the minimal fix and add/update tests using `shell_edit_file` (or `shell_write_file` for new files).
+4. **Verify green:** re-run the targeted test command via `shell_run` until all relevant tests pass.
+5. **Inspect diff & conclude:** call `shell_changes()` to verify your diff is clean and scoped, then finish with no tool call using the template below.
+   - If tests still fail as you approach the turn limit, choose `Checkpoint` and fill in the **Checkpoint Template** so Pass 2 continues from a fresh context.
+
+# Completion Template (`Patch`)
+- **Root cause:** <1–2 sentences>
+- **Files changed:** `<path>`: <what changed>
+- **Verification:** `<exact shell_run command>` -> `<result>`
+
+# Checkpoint Template (`Checkpoint`)
+- **Completed:** <edits and passing tests so far>
+- **Remaining:** <exact failing test and traceback summary>
+- **Dead ends ruled out:** <approaches already tested that failed>
