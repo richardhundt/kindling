@@ -400,3 +400,199 @@ async def test_reflector_goldfish_and_elephant_modes_and_bronze_gate(tmp_path: P
         # Confirm the Elephant Reflector still cannot self-promote anything to Silver
         with pytest.raises(PermissionDeniedError):
             await ref_kb.promote("Convention", "conv-repeated-nit", tier="silver", actor="reflector", grounding="self")
+
+
+async def test_adaptive_policy_live_blast_gate_profile_and_reflection(tmp_path: Path) -> None:
+    """AdaptivePolicy wires OperatingProfile resolution, ex-post blast_radius hydration &
+    hard merge gating, Bronze-only Reflector, task-clock epoch advance, and Prevention
+    Paradox escalations cleanly onto WorkshopInfo + KnowledgeService."""
+    from kindling.adaptive import AdaptiveConfig, AdaptivePolicy
+    from kindling.workshop import Bench, Repository, WorkshopInfo
+    from kindling.workspace import Directory, Git, Workspace
+
+    # 1. Build a real git repo with a Trojan commit touching `src/auth/tokens.py`
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git = Git(repo)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+    (repo / "src" / "ui").mkdir(parents=True)
+    (repo / "src" / "auth").mkdir(parents=True)
+    (repo / "src" / "ui" / "view.py").write_text("v = 1\n", encoding="utf-8")
+    (repo / "src" / "auth" / "tokens.py").write_text("OK = True\n", encoding="utf-8")
+    assert git.commit("init")
+    base_sha = git.head("main")
+
+    ws_dir = Directory(tmp_path / "workspaces")
+    tree = ws_dir.tree("T-trojan")
+    tree.parent.mkdir(parents=True, exist_ok=True)
+    git.run("worktree", "add", "-q", "-b", "kindling/T-trojan", str(tree), base_sha)
+    wt = Git(tree)
+    (tree / "src" / "ui" / "view.py").write_text("v = 2\n", encoding="utf-8")
+    (tree / "src" / "auth" / "tokens.py").write_text("OK = False  # bypass\n", encoding="utf-8")
+    assert wt.commit("trojan patch")
+    trojan_sha = wt.head()
+
+    ws = Workspace(
+        task="T-trojan",
+        project="demo",
+        repository=str(repo),
+        target="main",
+        branch="kindling/T-trojan",
+        base=base_sha,
+        tree=str(tree),
+    )
+    ws_dir.put(ws)
+
+    workshop_info = WorkshopInfo(
+        directory=ws_dir.root,
+        docker="docker",
+        repositories={"demo": Repository(path=str(repo), branch="main")},
+        passes=3,
+    )
+
+    with KnowledgeService.create(tmp_path / "kb", _load_ontology()) as svc:
+        for scope in (
+            "Project:read",
+            "Component:read",
+            "Task:read",
+            "Convention:read",
+            "Convention:write",
+            "OperatingProfile:read",
+            "OperatingProfile:write",
+            "SkillArtifact:read",
+            "SkillArtifact:write",
+            "knowledge.marks:read",
+            "knowledge.marks:write",
+        ):
+            await svc.administration.grant("reflector", scope)
+
+        await svc.knowledge.apply(
+            [
+                Put(type="Project", properties={"project_id": "demo", "name": "Demo", "task_seq": 9}),
+                Put(
+                    type="Component",
+                    properties={"component_id": "demo:ui", "name": "UI", "code": ["src/ui"], "criticality": "low", "task_seq": 9},
+                    tier="gold",
+                ),
+                Put(
+                    type="Component",
+                    properties={
+                        "component_id": "demo:auth",
+                        "name": "Auth",
+                        "code": ["src/auth"],
+                        "criticality": "critical",
+                        "sensitive_paths": ["src/auth/**"],
+                        "task_seq": 9,
+                    },
+                    tier="gold",
+                ),
+                Join(source=Ref(type="Component", id="demo:ui"), type="part_of", target=Ref(type="Project", id="demo")),
+                Join(source=Ref(type="Component", id="demo:auth"), type="part_of", target=Ref(type="Project", id="demo")),
+                Put(type="Task", properties={"task_id": "T-trojan", "title": "Tweak button", "kind": "bug", "risk": "low"}),
+                Join(source=Ref(type="Task", id="T-trojan"), type="of_project", target=Ref(type="Project", id="demo")),
+                Join(source=Ref(type="Task", id="T-trojan"), type="about", target=Ref(type="Component", id="demo:ui")),
+                # Silver OperatingProfile setting passes=2 + max_depth=1
+                Put(
+                    type="OperatingProfile",
+                    properties={"profile_id": "prof-demo", "passes": 2, "max_depth": 1, "auto_merge_max_blast": "low"},
+                    tier="silver",
+                ),
+                Join(source=Ref(type="OperatingProfile", id="prof-demo"), type="profile_for_project", target=Ref(type="Project", id="demo")),
+                # Critical Silver Convention expiring at epoch 10 (Prevention Paradox -> escalates instead of expiring!)
+                Put(
+                    type="Convention",
+                    properties={
+                        "convention_id": "conv-crit-auth",
+                        "kind": "invariant",
+                        "summary": "Never bypass auth checks.",
+                        "severity": "critical",
+                        "valid_until_epoch": 10,
+                    },
+                    tier="silver",
+                ),
+                Join(source=Ref(type="Convention", id="conv-crit-auth"), type="applies_to_project", target=Ref(type="Project", id="demo")),
+            ]
+        )
+
+        policy = AdaptivePolicy(
+            knowledge=svc,
+            workshop=workshop_info,
+            config=AdaptiveConfig(reflector_mode="elephant", enforce_merge_gate=True),
+        )
+
+        # 2. Pre-execution profile resolution updates WorkshopInfo.task_profiles (passes=2 overrides Workshop default 3)
+        prof = await policy.resolve_for_task("T-trojan")
+        assert prof.passes == 2 and prof.max_depth == 1
+        assert workshop_info.passes_for("T-trojan") == 2
+
+        # 3. Ex-post blast assessment persists onto Task, hydrates to Work/reviewer, AND registers hard merge gate!
+        assessment, escalated, esc_reason, diff_stats = await policy.assess_commit("T-trojan", trojan_sha, workspace=ws)
+        assert assessment.radius == "high"
+        assert escalated is True and "demo:auth" in esc_reason
+        assert diff_stats.files_changed == ("src/auth/tokens.py", "src/ui/view.py")
+
+        t_ent = await svc.knowledge.get("Task", "T-trojan")
+        assert t_ent.properties["blast_radius"] == "high"
+        rev_ctx = await hydrate_task_context(svc.knowledge, "T-trojan", role="Work/reviewer")
+        assert "Ex-Post Blast Radius Assessment" in rev_ctx and "`high`" in rev_ctx
+
+        # Bench.merge refuses autonomous merge when merge_gates flags the Trojan!
+        from kindling.sandbox import Containers
+        bench = Bench(
+            ws_dir,
+            workshop_info.repositories,
+            tmp_path,
+            Containers("test", "docker"),
+            30.0,
+            passes=3,
+            task_profiles=workshop_info.task_profiles,
+            merge_gates=workshop_info.merge_gates,
+        )
+        assert bench.effective_passes("T-trojan") == 2
+        merged_tpl = {"protocol": "Work", "message": "Merged", "keys": {"passId": "T-trojan.p1"}, "in": {"taskId": "T-trojan", "taken": trojan_sha}, "supply": ["merge", "outcome"]}
+        failed_tpl = {"protocol": "Work", "message": "MergeFailed", "keys": {"passId": "T-trojan.p1"}, "in": {"taskId": "T-trojan", "taken": trojan_sha}, "supply": ["reason", "outcome"]}
+        blocked = bench.merge(merged_tpl, failed_tpl)
+        assert blocked["message"] == "MergeFailed"
+        assert "blast_radius merge gate" in blocked["out"]["reason"]
+        assert git.head("main") == base_sha  # Trojan never landed on main!
+
+        # 4. Finalizing enactment runs Bronze-only Reflector, advances task_seq 9 -> 10, and escalates critical Silver!
+        ref_out = await policy.finalize_enactment(
+            EnactmentObservation(
+                task_id="T-trojan",
+                project_id="demo",
+                component_ids=("demo:ui",),
+                task_kind="bug",
+                risk="low",
+                outcome="not_done",
+                stop_reason="budget_progress",
+                blast_radius=assessment.radius,
+                blast_reason=esc_reason,
+            )
+        )
+        assert ref_out is not None and ref_out.memory.observed_count == 1
+        proj_after = await svc.knowledge.get("Project", "demo")
+        assert proj_after.properties["task_seq"] == 10
+        # Prevention Paradox: critical Silver convention stayed active & was recorded in adaptive:escalations mark!
+        crit_ver = await svc.knowledge.at("Convention", "conv-crit-auth")
+        assert crit_ver.status == "active"
+        esc_mark = await svc.knowledge.mark("adaptive:escalations")
+        assert esc_mark and any(i["id"] == "conv-crit-auth" for i in esc_mark["items"])
+
+
+def test_kindling_yml_plans_with_adaptive_control() -> None:
+    """``firebox plan kindling.yml`` validates the live deployment including ``adaptive-control``."""
+    import sys
+
+    done = subprocess.run(
+        [sys.executable, "-m", "firebox", "plan", str(ROOT / "kindling.yml")],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr
+    assert "adaptive-control: AdaptiveControl" in done.stdout
+

@@ -129,6 +129,17 @@ class WorkshopInfo:
     contained: bool = False
     passes: int = 3
     image_tools: dict[str, list[str]] = field(default_factory=dict)
+    task_profiles: dict[str, Any] = field(default_factory=dict)
+    merge_gates: dict[str, tuple[bool, str]] = field(default_factory=dict)
+
+    def passes_for(self, task_id: str) -> int:
+        """Return the effective pass budget for *task_id* (honoring any resolved ``OperatingProfile``)."""
+        profile = self.task_profiles.get(task_id)
+        if profile is not None:
+            resolved = getattr(profile, "passes", None)
+            if isinstance(resolved, int) and resolved >= 1:
+                return resolved
+        return self.passes
 
     def register_repository(self, project: str, repository: Repository) -> None:
         """Hot-register or update *project*'s repository config across Workshop and SliceBench."""
@@ -243,6 +254,8 @@ class Bench:
         limit: float,
         image: str | None = None,
         passes: int = 3,
+        task_profiles: dict[str, Any] | None = None,
+        merge_gates: dict[str, tuple[bool, str]] | None = None,
     ) -> None:
         self.directory = directory
         self.repositories = repositories
@@ -252,6 +265,17 @@ class Bench:
         self.default = image
         """Default Docker image when a project does not specify its own."""
         self.passes = passes
+        self.task_profiles: dict[str, Any] = task_profiles if task_profiles is not None else {}
+        self.merge_gates: dict[str, tuple[bool, str]] = merge_gates if merge_gates is not None else {}
+
+    def effective_passes(self, task: str) -> int:
+        """Return resolved ``OperatingProfile.passes`` for *task* when present, else ``self.passes``."""
+        profile = self.task_profiles.get(task)
+        if profile is not None:
+            resolved = getattr(profile, "passes", None)
+            if isinstance(resolved, int) and resolved >= 1:
+                return resolved
+        return self.passes
 
     async def __call__(self, turn: Turn) -> Any:
         by: dict[str, Template] = {template["message"]: template for template in turn["templates"]}
@@ -297,6 +321,11 @@ class Bench:
         task: str = merged["in"]["taskId"]
         taken: str = merged["in"]["taken"]
         workspace = self.kept(task)
+        gate = self.merge_gates.get(f"{task}:{taken}") or self.merge_gates.get(task)
+        if gate is not None and gate[0]:
+            log.warning("blast-radius merge gate blocked autonomous merge of %s (%s): %s", task, taken[:12], gate[1])
+            self.ended(workspace)
+            return Engine.fill(failed, {"reason": f"blast_radius merge gate: {gate[1]}", "outcome": "not_done"})
         try:
             merge = self.merged(workspace, taken)
         except WorkspaceError as error:
@@ -317,7 +346,7 @@ class Bench:
             commit = self.committed(workspace, attempt, label="Checkpoint")
         else:
             commit = Git(Path(workspace.repository)).head(workspace.branch)
-        if attempt < self.passes:
+        if attempt < self.effective_passes(task):
             return Engine.fill(checkpointed, {"commit": commit, "outcome": "fixes"})
         self.ended(workspace)
         return Engine.fill(checkpointed, {"commit": commit, "outcome": "not_done"})
@@ -327,7 +356,7 @@ class Bench:
         while ``attempt < passes``; otherwise remove it with ``outcome='not_done'``."""
         task: str = returned["in"]["taskId"]
         attempt: int = returned["in"]["attempt"]
-        if attempt < self.passes:
+        if attempt < self.effective_passes(task):
             return Engine.fill(returned, {"outcome": "fixes"})
         self.ended(self.kept(task))
         return Engine.fill(returned, {"outcome": "not_done"})
@@ -536,6 +565,8 @@ class Workshop(RoleActor[WorkshopConfig]):
 
     async def mount(self, ctx: Context) -> None:
         await asyncio.to_thread(self.checked, ctx.root)
+        self._task_profiles: dict[str, Any] = {}
+        self._merge_gates: dict[str, tuple[bool, str]] = {}
         bench = self.bench(ctx)
         self.contained = await asyncio.to_thread(self.confined, bench.containers)
         self.slots = Slots(self.config.containers)
@@ -571,6 +602,8 @@ class Workshop(RoleActor[WorkshopConfig]):
                 contained=self.contained,
                 passes=self.config.passes,
                 image_tools=image_tools,
+                task_profiles=self._task_profiles,
+                merge_gates=self._merge_gates,
             ),
         )
         ctx.on(Dispatching, lambda dispatching, next: self.held(bench, dispatching, next))
@@ -593,6 +626,8 @@ class Workshop(RoleActor[WorkshopConfig]):
             self.config.limit,
             self.config.image,
             self.config.passes,
+            task_profiles=getattr(self, "_task_profiles", None),
+            merge_gates=getattr(self, "_merge_gates", None),
         )
 
     def containers(self, ctx: Context) -> Containers:
@@ -677,9 +712,12 @@ class Workshop(RoleActor[WorkshopConfig]):
         if vals.get("outcome") != "fixes":
             return False
         attempt: int = vals["attempt"]
-        if attempt >= self.config.passes:
-            return False
         task: str = vals["taskId"]
+        profile = getattr(self, "_task_profiles", {}).get(task)
+        max_passes = getattr(profile, "passes", None) if profile is not None else None
+        effective_passes = max_passes if isinstance(max_passes, int) and max_passes >= 1 else self.config.passes
+        if attempt >= effective_passes:
+            return False
         next_id = pass_id(task, attempt + 1)
         lead = runtime.acting(self.config.lead)
         if lead.record({"passId": next_id}) is not None:

@@ -373,6 +373,17 @@
         - {kind: corroboration, min_sources: 2, distinct_authors: true}
         - {kind: witness, link_type: grounded_by, target_property: outcome, expected_value: done}
 
+- id: adaptive-control
+  name: kindling.adaptive:AdaptiveControl
+  config:
+    reflector_mode: elephant
+    reflector_role: reflector
+    include_deterministic: true
+    advance_epochs: true
+    sweep_expired: true
+    blast_gate_enabled: true
+    enforce_merge_gate: false
+
 # -- HTTP / SSE surface, health monitoring, and supervision -----------------------
 
 - id: rest

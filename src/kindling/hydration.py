@@ -243,6 +243,19 @@ async def hydrate_task_context(
             if catalog:
                 sections.append(catalog)
 
+    # 0. Ex-post blast radius telemetry (surfaced to reviewers/reducers or whenever medium/high)
+    try:
+        task_entity = await knowledge.get("Task", task_id)
+    except Exception:
+        task_entity = None
+    if task_entity is not None:
+        blast_rad = str(task_entity.properties.get("blast_radius") or "").strip().lower()
+        blast_rsn = str(task_entity.properties.get("blast_reason") or "").strip()
+        is_review_role = bool(role and any(tok in role.lower() for tok in ("reviewer", "reducer")))
+        if blast_rad and (blast_rad in ("medium", "high") or is_review_role):
+            detail = f" — {blast_rsn}" if blast_rsn else ""
+            sections.append(f"### Ex-Post Blast Radius Assessment\n- **Blast Radius:** `{blast_rad}`{detail}")
+
     # 1. Typed Acceptance Criteria (criterion_of -> Task)
     criteria = await _safe_neighbours(knowledge, task_ref, "criterion_of", incoming=True)
     if criteria:

@@ -649,14 +649,17 @@ class SliceBench:
         if existing is not None:
             return Engine.fill(ok_tpl, {"outcome": "decomposed"})
 
+        prof = self.info.task_profiles.get(task_id)
+        eff_max_depth = prof.max_depth if (prof is not None and isinstance(getattr(prof, "max_depth", None), int)) else self.max_depth
+        eff_max_children = prof.max_children if (prof is not None and isinstance(getattr(prof, "max_children", None), int)) else self.max_children
         try:
             specs = parse_and_validate_dag(
                 dag,
                 depth=depth,
-                max_depth=self.max_depth,
+                max_depth=eff_max_depth,
                 existing_slices=self.store.count_for_task(task_id),
                 max_slices=self.max_slices,
-                max_children=self.max_children,
+                max_children=eff_max_children,
                 parent_id=sid,
                 task_id=task_id,
             )
@@ -1478,27 +1481,30 @@ class SliceDepthCapability(AbstractCapability[Any]):
                 )
         elif "Decompose" in templates:
             task_id = str(vals.get("taskId") or "")
+            prof = self.workshop.task_profiles.get(task_id) if (self.workshop is not None and task_id) else None
+            eff_max_depth = prof.max_depth if (prof is not None and isinstance(getattr(prof, "max_depth", None), int)) else self.info.max_depth
+            eff_max_children = prof.max_children if (prof is not None and isinstance(getattr(prof, "max_children", None), int)) else self.info.max_children
             allocated = self.info.count_for_task(task_id) if (self.info.count_for_task is not None and task_id) else 1
             remaining_slices = max(0, self.info.max_slices - allocated)
-            fanout_cap = min(self.info.max_children, remaining_slices)
+            fanout_cap = min(eff_max_children, remaining_slices)
             circuit_tripped = remaining_slices < 2
 
-            if depth >= self.info.max_depth or circuit_tripped:
+            if depth >= eff_max_depth or circuit_tripped:
                 phase = "leaf"
                 why = (
-                    f"max recursion depth ({self.info.max_depth}) reached"
-                    if depth >= self.info.max_depth
+                    f"max recursion depth ({eff_max_depth}) reached"
+                    if depth >= eff_max_depth
                     else f"task slice circuit-breaker reached ({allocated}/{self.info.max_slices} slices allocated)"
                 )
                 notices.append(
-                    f"[LEAF SLICE (depth {depth} of {self.info.max_depth}): {why}. "
+                    f"[LEAF SLICE (depth {depth} of {eff_max_depth}): {why}. "
                     "Implement and verify this slice directly and choose `Implemented` — do NOT choose `Decompose`.]"
                 )
             elif depth == 0 and self.info.force_root_decompose:
                 phase = "root_decompose"
                 if has_spec:
                     notices.append(
-                        f"[ROOT DECOMPOSER (depth 0 of {self.info.max_depth}): a concrete specification is ALREADY "
+                        f"[ROOT DECOMPOSER (depth 0 of {eff_max_depth}): a concrete specification is ALREADY "
                         f"in your turn record under `parentSpec` (and will be passed automatically to every child slice "
                         f"and the reducer). Do NOT re-read the codebase from scratch — do at most 1–2 quick line checks "
                         f"if needed, then emit `Decompose` with a crisp, thin DAG of 2–{fanout_cap} child slices "
@@ -1506,13 +1512,13 @@ class SliceDepthCapability(AbstractCapability[Any]):
                     )
                 else:
                     notices.append(
-                        f"[ROOT DECOMPOSER (depth 0 of {self.info.max_depth}): inspect the repo read-only, pin exact "
+                        f"[ROOT DECOMPOSER (depth 0 of {eff_max_depth}): inspect the repo read-only, pin exact "
                         f"interface contracts, and choose `Decompose` with a clean DAG of 2–{fanout_cap} child slices — do NOT choose `Implemented`.]"
                     )
             elif not is_decide:
                 phase = "recursive"
                 notices.append(
-                    f"[RECURSIVE SLICE (depth {depth} of {self.info.max_depth}): if this slice fits cleanly in <=12 steps, "
+                    f"[RECURSIVE SLICE (depth {depth} of {eff_max_depth}): if this slice fits cleanly in <=12 steps, "
                     "implement and verify it directly (`Implemented`). If it spans multiple files or concerns, choose "
                     f"`Decompose` with a small DAG of up to {fanout_cap} child slices.]"
                 )
@@ -1592,25 +1598,28 @@ class SliceDepthCapability(AbstractCapability[Any]):
             if isinstance(depth, int):
                 task_id = str(vals.get("taskId") or "")
                 slice_id = str((turn.get("keys") or {}).get("sliceId") or vals.get("sliceId") or "")
+                prof = self.workshop.task_profiles.get(task_id) if (self.workshop is not None and task_id) else None
+                eff_max_depth = prof.max_depth if (prof is not None and isinstance(getattr(prof, "max_depth", None), int)) else self.info.max_depth
+                eff_max_children = prof.max_children if (prof is not None and isinstance(getattr(prof, "max_children", None), int)) else self.info.max_children
                 allocated = self.info.count_for_task(task_id) if (self.info.count_for_task is not None and task_id) else 1
                 remaining = max(0, self.info.max_slices - allocated)
-                fanout_cap = min(self.info.max_children, remaining)
+                fanout_cap = min(eff_max_children, remaining)
                 dag = (output.get("out") or {}).get("dag")
                 try:
                     parse_and_validate_dag(
                         dag,
                         depth=depth,
-                        max_depth=self.info.max_depth,
+                        max_depth=eff_max_depth,
                         existing_slices=allocated,
                         max_slices=self.info.max_slices,
-                        max_children=self.info.max_children,
+                        max_children=eff_max_children,
                         parent_id=slice_id,
                         task_id=task_id,
                     )
                 except DagValidationError as err:
                     hint = (
                         "Emit `Implemented` instead of `Decompose`."
-                        if depth >= self.info.max_depth or remaining < 1
+                        if depth >= eff_max_depth or remaining < 1
                         else f"Adjust your DAG to at most {fanout_cap} acyclic child slice(s) and try again."
                     )
                     raise ModelRetry(f"Invalid Decompose DAG: {err}. {hint}") from None
