@@ -120,3 +120,27 @@ The same primitives generalize directly to regulated domains requiring auditable
 - **Calibrated extraction gates:** combine `ConfidencePromoter` + `logit_calibrated_score` / `expected_distribution_score` (catching overconfident VLM/LLM self-ratings via token logprobs) with `risk = cost × exposure` to set per-type `min_promote` and `min_escalate` bands.
 - **Full audit trail:** bi-temporal `entity_versions` (`valid_time × transaction_time`) plus structured `Grounding` (`scheme`, `score`, `refs`, `verifier`, `metadata`) answer *"what did the system believe at time $t$, on what evidence, and who authorized promoting or revoking it?"*
 - **Escalation as workflow:** route `PromotionDecision(action="escalate")` through `on_escalate` into Charter dual-control approval enactments rather than polluting `RecordStatus`.
+
+---
+
+## 6. Vertical Epistemic LID & Bidirectional Clarification Channels
+
+### Beyond Unidirectional Top-Down Decomposition
+Horizontal file-splitting (`Slice` carving a multi-file task into parallel leaf worktrees) only applies when a task naturally partitions across files. Subtle single-file bugs expose a different failure mode: a zoomed-in Goldfish worker hits an unexpected fork in the code (competing branches, unclear backward-compatibility invariants, sibling class semantics) with **no upward channel** — forcing it either to coin-flip silently or to overload its context and spiral (`65k`-token rumination). Meanwhile, a read-only same-size reviewer asked to mentally simulate compiler/ORM semantics from a static diff hits a non-LID ceiling.
+
+### Two Complementary Topology + Skills Levers (Testable Without Model Upgrades)
+1. **Vertical epistemic decomposition (executable LID stages):**
+   - Split single-concern work vertically across fresh-context Goldfish steps where every stage has one concrete, executable objective:
+     - **Reproducer** (`shell_run`): write a minimal failing test covering the ticket + boundary variants and prove it fails before production edits.
+     - **Root-Cause Tracer** (read-only): given only the failing test + traceback, map the exact call chain, siblings, and callers.
+     - **Implementer** (`shell_run`): apply the minimal edit until the reproducer and module tests pass.
+     - **Adversarial Breaker** (`shell_run`, replacing or augmenting read-only review): assume the patch hides an edge-case defect; write and **execute** targeted adversarial tests (sibling classes, inverse paths, null/empty/inheritance/SQL boundaries) and return concrete failing tests + tracebacks to the Implementer.
+2. **Bidirectional upward escalation channels across abstraction layers:**
+   - Add bounded upward clarification edges in Charter (`Worker → Specifier.AskClarification`, `ChildSlice → ParentSlice.AskParent`, escalating to a **root Elephant Foreman** and ultimately the **human operator** when the brief + KB are genuinely underspecified):
+     - **Why this fits LID:** noticing an obscure ambiguity unprompted from high altitude is hard, and resolving architectural intent while knee-deep in 30 implementation tool calls dilutes attention. Answering a pointed, code-evidenced question (*"At `file:line`, should branch A or B apply?"*) from a clean zoomed-out lens holding only `brief`, `AcceptanceCriterion`, and `Component` invariants is dramatically cleaner.
+     - **Falsifiable convergence:** every resolved clarification can append a concrete `AcceptanceCriterion` to the KB so downstream `Reviewer` / `Adversarial Breaker` stages verify it mechanically.
+     - **Reflector synergy:** repeated clarifications on the same ambiguity across tasks become high-signal input for the `Reflector` to propose a Bronze `Convention`.
+3. **Automation discipline in `SKILL.md` (local-decision vs. escalate policy):**
+   - To preserve automation and avoid noisy escalation chatter, `SKILL.md` procedures must draw an explicit, testable boundary:
+     - **Decide locally (never escalate):** standard idioms verifiable from existing tests/callers, deterministic compiler/test errors, implementation mechanics inside the pinned contract.
+     - **Escalate upward (bounded, e.g. `max_clarifications: 2`):** genuinely conflicting sibling contracts, underspecified public behavior with observable trade-offs, or scope spillover into critical/unowned components — always carrying exact `path:line` evidence and a 2-option concrete proposal so the parent lens can answer in one turn.
