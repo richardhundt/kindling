@@ -187,11 +187,16 @@ class Review:
         """Cap tool output at *limit* UTF-8 bytes."""
         return clipped(text, limit)
 
-    async def diff(self, ctx: McpContext, commit: str) -> str:
-        """The git diff from the workspace's base commit to *commit*."""
+    async def diff(self, ctx: McpContext, commit: str, path: str | None = None) -> str:
+        """The git diff from the workspace's base commit to *commit*, optionally scoped to *path*."""
         workspace = self.workspace(ctx)
         sha = await asyncio.to_thread(self.commit, workspace, commit)
-        out = await asyncio.to_thread(Git(Path(workspace.repository)).out, "diff", workspace.base, sha, "--")
+        args = ["diff", workspace.base, sha, "--"]
+        if path is not None:
+            rel = self.relpath(path, allow_root=True)
+            if rel != ".":
+                args.append(rel)
+        out = await asyncio.to_thread(Git(Path(workspace.repository)).out, *args)
         return self.clip(out, DIFF_CAP) if out else "no changes"
 
     async def list_files(self, ctx: McpContext, commit: str, path: str = ".") -> list[str]:
@@ -206,8 +211,20 @@ class Review:
         files = [line for line in out.splitlines() if line]
         return files[:LISTED]
 
-    async def read_file(self, ctx: McpContext, commit: str, path: str) -> str:
-        """Read the contents of *path* at *commit* from git's object store."""
+    async def read_file(
+        self,
+        ctx: McpContext,
+        commit: str,
+        path: str,
+        start_line: int | None = None,
+        end_line: int | None = None,
+    ) -> str:
+        """Read the contents of *path* at *commit* from git's object store.
+
+        When *start_line* or *end_line* is provided (1-indexed, inclusive), returns a
+        line-numbered slice of up to 250 lines so large files can be inspected cleanly
+        without truncation.
+        """
         workspace = self.workspace(ctx)
         sha = await asyncio.to_thread(self.commit, workspace, commit)
         rel = self.relpath(path, allow_root=False)
@@ -219,7 +236,20 @@ class Review:
         if kind.stdout.strip() != "blob":
             raise NotInCommit(f"{rel!r} is not a file at commit {sha[:12]}")
         shown = await asyncio.to_thread(git.out, "show", spec)
-        return self.clip(shown, FILE_CAP)
+        if start_line is None and end_line is None:
+            return self.clip(shown, FILE_CAP)
+        lines = shown.splitlines()
+        total = len(lines)
+        if total == 0:
+            return f"{rel} (0 lines)"
+        lo = max(1, int(start_line or 1))
+        hi = int(end_line) if end_line is not None else min(total, lo + 249)
+        hi = min(total, max(lo, min(hi, lo + 249)))
+        if lo > total:
+            return f"{rel}: start_line {lo} is past end of file ({total} lines)"
+        numbered = [f"{idx}: {lines[idx - 1]}" for idx in range(lo, hi + 1)]
+        header = f"{rel} (lines {lo}-{hi} of {total}):\n"
+        return self.clip(header + "\n".join(numbered) + "\n", FILE_CAP)
 
     async def grep(self, ctx: McpContext, commit: str, pattern: str, path: str = ".") -> str:
         """Search for the fixed string *pattern* in *commit*, optionally limited to *path*."""

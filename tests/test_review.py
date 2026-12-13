@@ -109,11 +109,15 @@ async def test_review_tools_and_strict_confinement(tmp_path: Path) -> None:
         # Exactly the 6 read-only tools, zero write/shell tools.
         assert {tool.name for tool in await client.list_tools()} == {"diff", "list_files", "read_file", "grep", "log", "check"}
 
-        # 1. diff: works on full and abbreviated SHAs, base commit reports no changes.
+        # 1. diff: works on full and abbreviated SHAs, optional path filter, base commit reports no changes.
         diff1 = text_of(await client.call_tool("diff", {"commit": commit1}, meta=TURN))
         assert "return a - b" in diff1 and "DIRTY UNCOMMITTED" not in diff1
         diff1_short = text_of(await client.call_tool("diff", {"commit": commit1[:8]}, meta=TURN))
         assert diff1_short == diff1
+        diff1_calc = text_of(await client.call_tool("diff", {"commit": commit1, "path": "calc.py"}, meta=TURN))
+        assert "return a - b" in diff1_calc and "docs/notes.md" not in diff1_calc
+        diff1_docs = text_of(await client.call_tool("diff", {"commit": commit1, "path": "docs/notes.md"}, meta=TURN))
+        assert "line one" in diff1_docs and "calc.py" not in diff1_docs
         diff_base = text_of(await client.call_tool("diff", {"commit": workspace.base}, meta=TURN))
         assert diff_base == "no changes"
 
@@ -123,9 +127,17 @@ async def test_review_tools_and_strict_confinement(tmp_path: Path) -> None:
         listed_docs = json.loads(text_of(await client.call_tool("list_files", {"commit": commit1, "path": "docs"}, meta=TURN)))
         assert listed_docs == ["docs/board.md", "docs/notes.md"]
 
-        # 3. read_file: reads exact blob from object store (not dirty worktree), refuses missing file & directories.
+        # 3. read_file: reads exact blob from object store (not dirty worktree), supports line slices, refuses missing file & directories.
         file1 = text_of(await client.call_tool("read_file", {"commit": commit1, "path": "calc.py"}, meta=TURN))
         assert file1 == "def add(a, b):\n    # --flag-text marker\n    return a - b\n"
+        file1_slice = text_of(
+            await client.call_tool("read_file", {"commit": commit1, "path": "calc.py", "start_line": 2, "end_line": 3}, meta=TURN)
+        )
+        assert file1_slice == "calc.py (lines 2-3 of 3):\n2:     # --flag-text marker\n3:     return a - b\n"
+        file1_past = text_of(
+            await client.call_tool("read_file", {"commit": commit1, "path": "calc.py", "start_line": 99}, meta=TURN)
+        )
+        assert "past end of file" in file1_past
         file2 = text_of(await client.call_tool("read_file", {"commit": commit2, "path": "./calc.py"}, meta=TURN))
         assert file2 == "def add(a, b):\n    # --flag-text marker\n    return a + b\n"
 
