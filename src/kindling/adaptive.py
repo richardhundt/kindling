@@ -277,6 +277,45 @@ class AdaptivePolicy:
             epoch,
         )
 
+    async def supersede_convention(
+        self,
+        convention_id: str,
+        *,
+        reason: str,
+        deterministic_ci_failed: bool = False,
+        corroborating_witnesses: int = 0,
+        actor: str = "promoter-conventions",
+        min_corroboration: int = 2,
+    ) -> bool:
+        """Symmetric revocation gate for Silver conventions (Track B v2 blueprint).
+
+        - **Gold immunity:** never revokes ``tier == "gold"`` autonomously.
+        - **Symmetric evidence gate:** revokes active ``silver`` ONLY when backed by a
+          deterministic CI failure (``deterministic_ci_failed=True``) OR corroborated
+          witnesses (``>= min_corroboration``) — never on a single soft reviewer note.
+        """
+        kb = self.knowledge.knowledge
+        try:
+            ver = await kb.at("Convention", convention_id)
+        except Exception:
+            return False
+        if ver.status != "active":
+            return False
+        if ver.tier == "gold":
+            log.warning("refused autonomous revocation of Gold convention %s (reason=%s)", convention_id, reason)
+            return False
+        if ver.tier == "silver" and not (deterministic_ci_failed or corroborating_witnesses >= min_corroboration):
+            log.info(
+                "blocked ungrounded revocation of Silver convention %s (ci_failed=%s, witnesses=%d)",
+                convention_id,
+                deterministic_ci_failed,
+                corroborating_witnesses,
+            )
+            return False
+        role_kb = await self.knowledge.for_role(actor)
+        await role_kb.revoke("Convention", convention_id, actor=actor, reason=reason)
+        return True
+
     async def finalize_enactment(self, obs: EnactmentObservation) -> ReflectionOutcome | None:
         """Persist ``stop_reason``, run Bronze-only ``Reflector``, advance task epochs, and sweep expired records."""
         kb = self.knowledge.knowledge

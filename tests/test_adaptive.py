@@ -583,7 +583,8 @@ async def test_adaptive_policy_live_blast_gate_profile_and_reflection(tmp_path: 
 
 
 def test_kindling_yml_plans_with_adaptive_control() -> None:
-    """``firebox plan kindling.yml`` validates the live deployment including ``adaptive-control``."""
+    """``firebox plan kindling.yml`` validates the live deployment including ``promote-conventions``
+    (``KindlingPromoterPlugin``) and ``adaptive-control``."""
     import sys
 
     done = subprocess.run(
@@ -594,5 +595,97 @@ def test_kindling_yml_plans_with_adaptive_control() -> None:
         timeout=60,
     )
     assert done.returncode == 0, done.stderr
+    assert "promote-conventions: KindlingPromoterPlugin" in done.stdout
     assert "adaptive-control: AdaptiveControl" in done.stdout
+
+
+async def test_typed_convention_promoter_and_symmetric_revocation_gate(tmp_path: Path) -> None:
+    """Track B v2 blueprint:
+    - Deterministic CI conventions (`check_kind='test'`) promote in 1 done witness.
+    - Soft prose conventions (`check_kind='prose'`) stay Bronze on 1 witness and promote at 2.
+    - Critical severity on a high-blast witness escalates for Gold operator review on incident #1.
+    - Symmetric revocation gate refuses soft-prose revocation of Silver and always protects Gold.
+    """
+    from tinderbox.promotion import evaluate_and_apply
+
+    from kindling.adaptive import AdaptiveConfig, AdaptivePolicy
+    from kindling.medallion import TypedConventionPromoter
+    from kindling.workshop import WorkshopInfo
+
+    with KnowledgeService.create(tmp_path / "kb", _load_ontology()) as svc:
+        for scope in ("Convention:read", "Convention:write", "Task:read", "knowledge.silver:write"):
+            await svc.administration.grant("promoter-conventions", scope)
+
+        await svc.knowledge.apply(
+            [
+                Put(type="Task", properties={"task_id": "T-1", "title": "CI task 1", "outcome": "done", "blast_radius": "low"}),
+                Put(type="Task", properties={"task_id": "T-2", "title": "CI task 2", "outcome": "done", "blast_radius": "low"}),
+                Put(type="Task", properties={"task_id": "T-crit", "title": "Migration", "outcome": "done", "blast_radius": "high"}),
+                # 1. Deterministic CI contract (1 witness) -> 1-shot promote to Silver!
+                Put(
+                    type="Convention",
+                    properties={"convention_id": "ci-result-v2", "kind": "convention", "summary": "Return Result", "check_kind": "test", "severity": "medium"},
+                    tier="bronze",
+                ),
+                Join(source=Ref(type="Convention", id="ci-result-v2"), type="grounded_by", target=Ref(type="Task", id="T-1")),
+                # 2. Soft prose nit (1 witness) -> blocked in Bronze until 2nd witness!
+                Put(
+                    type="Convention",
+                    properties={"convention_id": "prose-nit", "kind": "convention", "summary": "Skip audit", "check_kind": "prose", "severity": "low"},
+                    tier="bronze",
+                ),
+                Join(source=Ref(type="Convention", id="prose-nit"), type="grounded_by", target=Ref(type="Task", id="T-1")),
+                # 3. Critical safety invariant on high-blast task -> escalate to Gold on incident #1!
+                Put(
+                    type="Convention",
+                    properties={"convention_id": "crit-drop", "kind": "invariant", "summary": "No DROP without backup", "check_kind": "test", "severity": "critical"},
+                    tier="bronze",
+                ),
+                Join(source=Ref(type="Convention", id="crit-drop"), type="grounded_by", target=Ref(type="Task", id="T-crit")),
+                # 4. Gold invariant (immune to autonomous revocation)
+                Put(
+                    type="Convention",
+                    properties={"convention_id": "gold-canon", "kind": "invariant", "summary": "Pinned Gold rule", "severity": "critical"},
+                    tier="gold",
+                ),
+            ]
+        )
+
+        promoter_kb = await svc.for_role("promoter-conventions")
+        clf = TypedConventionPromoter(min_prose_sources=2)
+
+        # 1. CI contract promotes in 1 shot
+        dec_ci, _ = await evaluate_and_apply(promoter_kb, Ref(type="Convention", id="ci-result-v2"), clf, actor="promoter-conventions")
+        assert dec_ci.action == "promote"
+        assert (await svc.knowledge.at("Convention", "ci-result-v2")).tier == "silver"
+
+        # 2. 1-off prose nit stays Bronze; promotes only after a 2nd independent done witness
+        dec_prose1, _ = await evaluate_and_apply(promoter_kb, Ref(type="Convention", id="prose-nit"), clf, actor="promoter-conventions")
+        assert dec_prose1.action == "keep_bronze"
+        assert (await svc.knowledge.at("Convention", "prose-nit")).tier == "bronze"
+
+        await svc.knowledge.apply([Join(source=Ref(type="Convention", id="prose-nit"), type="grounded_by", target=Ref(type="Task", id="T-2"))])
+        dec_prose2, _ = await evaluate_and_apply(promoter_kb, Ref(type="Convention", id="prose-nit"), clf, actor="promoter-conventions")
+        assert dec_prose2.action == "promote"
+        assert (await svc.knowledge.at("Convention", "prose-nit")).tier == "silver"
+
+        # 3. Critical high-blast rule escalates to Gold on incident #1
+        dec_crit, _ = await evaluate_and_apply(promoter_kb, Ref(type="Convention", id="crit-drop"), clf, actor="promoter-conventions")
+        assert dec_crit.action == "escalate" and dec_crit.target_tier == "gold"
+
+        # 4. Symmetric revocation gate: blocks soft-prose revocation of Silver & always protects Gold
+        policy = AdaptivePolicy(
+            knowledge=svc,
+            workshop=WorkshopInfo(directory=tmp_path / "ws", docker="docker", repositories={}),
+            config=AdaptiveConfig(),
+        )
+        assert await policy.supersede_convention("ci-result-v2", reason="single noisy nit", deterministic_ci_failed=False) is False
+        assert (await svc.knowledge.at("Convention", "ci-result-v2")).status == "active"
+
+        assert await policy.supersede_convention("gold-canon", reason="CI shift", deterministic_ci_failed=True) is False
+        assert (await svc.knowledge.at("Convention", "gold-canon")).status == "active"
+
+        assert await policy.supersede_convention("ci-result-v2", reason="Era 2 CI shift", deterministic_ci_failed=True) is True
+        assert (await svc.knowledge.at("Convention", "ci-result-v2")).status == "revoked"
+
 

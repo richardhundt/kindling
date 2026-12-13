@@ -15,8 +15,12 @@ table — never duplicated into domain entity ``attributes``:
    ``knowledge.gold:write``), or explicitly promoted by an operator.
 """
 
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
+from firebox import Context, Plugin
+from pydantic import Field
 from tinderbox.knowledge import (
     DEFAULT_SILVER_TTL,
     TIER_RANK,
@@ -27,6 +31,17 @@ from tinderbox.knowledge import (
     Knowledge,
     NotFoundError,
     RecordStatus,
+    Ref,
+)
+from tinderbox.promotion import (
+    AllOfPromoter,
+    CorroborationPromoter,
+    GatedPromoter,
+    PromoterConfig,
+    PromoterPlugin,
+    PromotionClassifier,
+    PromotionDecision,
+    WitnessPromoter,
 )
 from tinderbox.service import KnowledgeService
 
@@ -120,16 +135,169 @@ async def revoke_record(
     )
 
 
+DEFAULT_FAST_CHECK_KINDS: tuple[str, ...] = ("test", "gate", "lint")
+
+
+class TypedConventionPromoter:
+    """Evidence-routed Medallion promoter implementing the Track B v2 blueprint.
+
+    - **Two-stage critical safety escalation:** a ``Convention`` with ``severity="critical"``
+      grounded by a ``done`` witness task whose ex-post ``blast_radius == "high"`` fires
+      ``PromotionDecision(action="escalate", target_tier="gold")`` on incident #1 so rare
+      catastrophes never silently expire in Bronze/Silver (Prevention Paradox).
+    - **Deterministic CI fast-path:** ``check_kind`` in ``fast_check_kinds`` (``test``,
+      ``gate``, ``lint``) promotes Bronze -> Silver on 1 verified ``done`` witness task
+      via ``WitnessPromoter``.
+    - **Soft prose corroboration gate:** ``check_kind="prose"`` (or unknown) requires
+      ``>= min_prose_sources`` distinct ``done`` witness tasks via ``CorroborationPromoter``
+      + ``WitnessPromoter``, filtering out 1-off noisy reviewer comments.
+    """
+
+    def __init__(
+        self,
+        *,
+        min_prose_sources: int = 2,
+        distinct_authors: bool = False,
+        fast_check_kinds: Sequence[str] = DEFAULT_FAST_CHECK_KINDS,
+        ttl: timedelta | None = DEFAULT_SILVER_TTL,
+    ) -> None:
+        self.min_prose_sources = min_prose_sources
+        self.distinct_authors = distinct_authors
+        self.fast_check_kinds = frozenset(k.strip().lower() for k in fast_check_kinds if k.strip())
+        self.ttl = ttl
+        self._ci_witness = WitnessPromoter(
+            link_type="grounded_by",
+            target_property="outcome",
+            expected_value="done",
+            ttl=ttl,
+        )
+        self._prose_corroborated = AllOfPromoter(
+            [
+                CorroborationPromoter(
+                    min_sources=min_prose_sources,
+                    distinct_authors=distinct_authors,
+                    ttl=ttl,
+                ),
+                self._ci_witness,
+            ],
+            ttl=ttl,
+        )
+
+    async def evaluate(
+        self,
+        version: EntityVersion,
+        knowledge: Knowledge,
+        *,
+        signals: Mapping[str, Any] | None = None,
+    ) -> PromotionDecision:
+        try:
+            entity = await knowledge.get(version.type, version.id)
+        except Exception:
+            return PromotionDecision(action="keep_bronze", reason="entity not found")
+
+        props = entity.properties
+        severity = str(props.get("severity") or "medium").strip().lower()
+        check_kind = str(props.get("check_kind") or "prose").strip().lower()
+
+        witnesses = await knowledge.neighbours(version.ref, "grounded_by", incoming=False)
+        done_tasks = [w for w in witnesses if w.properties.get("outcome") == "done"]
+        done_refs: list[Ref] = [w.ref for w in done_tasks]
+
+        # 1. Two-stage Prevention Paradox escalation: critical severity AND high-blast witness -> Gold review
+        high_blast_refs = [
+            w.ref for w in done_tasks if str(w.properties.get("blast_radius") or "").strip().lower() == "high"
+        ]
+        if severity == "critical" and high_blast_refs:
+            return PromotionDecision(
+                action="escalate",
+                target_tier="gold",
+                ttl=None,
+                grounding=Grounding(
+                    scheme="escalate",
+                    summary=f"critical severity on high-blast witness ({high_blast_refs[0].id})",
+                    refs=high_blast_refs,
+                ),
+                reason="critical severity on high-blast task requires operator Gold ratification",
+            )
+
+        merged_signals: dict[str, Any] = dict(signals or {})
+        if done_refs and "refs" not in merged_signals:
+            merged_signals["refs"] = done_refs
+
+        # 2. Deterministic CI / lint / gate contracts promote in 1 verified witness
+        if check_kind in self.fast_check_kinds:
+            return await self._ci_witness.evaluate(version, knowledge, signals=merged_signals)
+
+        # 3. Soft prose conventions require corroborated witnesses to reject 1-off noise
+        return await self._prose_corroborated.evaluate(version, knowledge, signals=merged_signals)
+
+
+class KindlingPromoterConfig(PromoterConfig):
+    """Configuration for ``KindlingPromoterPlugin`` adding typed-promoter routing parameters."""
+
+    min_prose_sources: int = Field(default=2, ge=1)
+    distinct_authors: bool = False
+    fast_check_kinds: list[str] = Field(default_factory=lambda: list(DEFAULT_FAST_CHECK_KINDS))
+    escalations_mark: str = "adaptive:escalations"
+
+
+class KindlingPromoterPlugin(PromoterPlugin, Plugin[KindlingPromoterConfig]):
+    """Firebox promoter plugin wiring ``TypedConventionPromoter`` and Prevention-Paradox escalation marks."""
+
+    config: KindlingPromoterConfig  # type: ignore[assignment]
+
+    def build_classifier(self) -> PromotionClassifier:
+        return TypedConventionPromoter(
+            min_prose_sources=self.config.min_prose_sources,
+            distinct_authors=self.config.distinct_authors,
+            fast_check_kinds=self.config.fast_check_kinds,
+        )
+
+    def promoter(self, service: KnowledgeService, mark_name: str) -> GatedPromoter:
+        mark_key = self.config.escalations_mark
+
+        async def _on_escalate(version: EntityVersion, decision: PromotionDecision) -> None:
+            kb = service.knowledge
+            cur = await kb.mark(mark_key)
+            items = list(cur.get("items", [])) if isinstance(cur, Mapping) else []
+            entry = {
+                "type": version.type,
+                "id": version.id,
+                "tier": version.tier,
+                "target_tier": decision.target_tier,
+                "reason": decision.reason,
+            }
+            if not any(isinstance(i, dict) and i.get("type") == entry["type"] and i.get("id") == entry["id"] for i in items):
+                items.append(entry)
+                await kb.apply([], mark=(mark_key, {"items": items[-50:]}))
+
+        return GatedPromoter(
+            service,
+            self.config.role,
+            self.config.types,
+            self.build_classifier(),
+            name=mark_name,
+            idle=self.config.idle,
+            batch=self.config.batch,
+            on_escalate=_on_escalate,
+            requires_gold=False,
+        )
+
+
 __all__ = [
     "AuthorityError",
     "AuthorityTier",
     "BINDING_TIERS",
+    "DEFAULT_FAST_CHECK_KINDS",
     "DEFAULT_SILVER_TTL",
     "EntityVersion",
     "Grounding",
+    "KindlingPromoterConfig",
+    "KindlingPromoterPlugin",
     "MEDALLION_TYPES",
     "RecordStatus",
     "TIER_RANK",
+    "TypedConventionPromoter",
     "active_version_at",
     "iso_utc",
     "promote_record",

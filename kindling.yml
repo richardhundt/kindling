@@ -363,15 +363,14 @@
           - {entity: Task, id: taskId, set: {reason: reason, outcome: outcome}}
 
 - id: promote-conventions
-  name: promoter
+  name: kindling.medallion:KindlingPromoterPlugin
   config:
     as: promoter-conventions
     types: [Convention]
-    classifier:
-      kind: all_of
-      rules:
-        - {kind: corroboration, min_sources: 2, distinct_authors: true}
-        - {kind: witness, link_type: grounded_by, target_property: outcome, expected_value: done}
+    min_prose_sources: 2
+    distinct_authors: false
+    fast_check_kinds: [test, gate, lint]
+    escalations_mark: adaptive:escalations
 
 - id: adaptive-control
   name: kindling.adaptive:AdaptiveControl
@@ -382,7 +381,7 @@
     advance_epochs: true
     sweep_expired: true
     blast_gate_enabled: true
-    enforce_merge_gate: false
+    enforce_merge_gate: true
 
 # -- HTTP / SSE surface, health monitoring, and supervision -----------------------
 
