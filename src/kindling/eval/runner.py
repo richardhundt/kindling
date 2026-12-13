@@ -18,6 +18,10 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+try:
+    import resource
+except ImportError:  # pragma: no cover - non-POSIX
+    resource = None  # type: ignore[assignment]
 import shlex
 import shutil
 import socket
@@ -463,6 +467,20 @@ def _collect_provenance(root: Path, agent_entries: Sequence[Entry | None]) -> di
     return info
 
 
+def _raise_fd_limit(target: int = 8192) -> None:
+    """Best-effort bump of POSIX soft ``RLIMIT_NOFILE`` so concurrent eval jobs
+    don't exhaust macOS's default 256-FD limit across MCP/SQLite/HTTP handles."""
+    if resource is None:
+        return
+    try:
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        desired = target if hard == resource.RLIM_INFINITY else min(target, hard)
+        if soft < desired:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (desired, hard))
+    except (OSError, ValueError):
+        pass
+
+
 def _reserve_port(reserved: set[int]) -> int:
     """Return an unused loopback TCP port not currently reserved by another concurrent eval task."""
     for _ in range(64):
@@ -526,6 +544,7 @@ async def run_eval_with_actor(
     isolated ``Workshop`` workspace, then is graded by overlaying hidden
     ``test_files`` from ``fix_commit`` and running ``test_cmd``.
     """
+    _raise_fd_limit()
     out_dir.mkdir(parents=True, exist_ok=True)
     traces_dir = out_dir / "traces"
     traces_dir.mkdir(parents=True, exist_ok=True)
@@ -907,6 +926,7 @@ async def run_eval_with_slice(
     ``max_depth=0``, up-front DAG ``max_depth=1``, and dynamic recursive ``max_depth>=2``)."""
     from kindling.slice import base_slice_id, root_slice_id, spec_slice_id
 
+    _raise_fd_limit()
     out_dir.mkdir(parents=True, exist_ok=True)
     traces_dir = out_dir / "traces"
     traces_dir.mkdir(parents=True, exist_ok=True)
