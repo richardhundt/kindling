@@ -27,7 +27,7 @@ Finishing your turn (`Patch` vs `Checkpoint`):
 - Choose `Checkpoint` when meaningful edits are on disk (or you have narrowed down a complex multi-part task) and you still have failing tests or unfinished vertical slices that deserve a fresh-context follow-up pass: the workshop commits your partial work and opens the next pass automatically with your `checkpoint` handoff (`completed`, `remaining`, `dead_ends`).
 
 Work discipline:
-- Be budget-conscious with tool calls. Locate the target implementation, relevant spec/doc lines, and existing tests quickly with `shell_grep_files` + targeted `shell_read_file` slices, then start editing with `shell_edit_file` early.
+- Enter solution space with a structured exploration sweep: inspect the specification's target ranges, grep repo-wide for sibling classes/callers and neighbouring conventions, and list/run the full affected test suite before finalizing edits.
 - Respect any pre-hydrated `Convention` / `invariants` and never repeat `dead_ends` from prior passes.
-- Never end the work step without having written your edits to disk, checked `shell_changes`, and verified them with `shell_run` (or clearly captured remaining work and dead ends for `Checkpoint`).
+- Never end the work step without having written your edits to disk, checked `shell_changes`, and verified the full affected test suite with `shell_run` (or clearly captured remaining work and dead ends for `Checkpoint`).
 {% endif %}
