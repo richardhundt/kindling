@@ -241,6 +241,50 @@ class KindlingPromoterConfig(PromoterConfig):
     escalations_mark: str = "adaptive:escalations"
 
 
+class _EscalatingGatedPromoter(GatedPromoter):
+    """``GatedPromoter`` subclass recording Gold escalations under a KB mark."""
+
+    def __init__(
+        self,
+        service: KnowledgeService,
+        role: str,
+        types: Sequence[str],
+        classifier: PromotionClassifier,
+        *,
+        name: str,
+        idle: float,
+        batch: int,
+        escalations_mark: str,
+        requires_gold: bool = False,
+    ) -> None:
+        super().__init__(
+            service,
+            role,
+            types,
+            classifier,
+            name=name,
+            idle=idle,
+            batch=batch,
+            requires_gold=requires_gold,
+        )
+        self._escalations_mark = escalations_mark
+
+    async def on_escalate(self, version: EntityVersion, decision: PromotionDecision) -> None:
+        kb = await self.get_knowledge()
+        cur = await kb.mark(self._escalations_mark)
+        items = list(cur.get("items", [])) if isinstance(cur, Mapping) else []
+        entry = {
+            "type": version.type,
+            "id": version.id,
+            "tier": version.tier,
+            "target_tier": decision.target_tier,
+            "reason": decision.reason,
+        }
+        if not any(isinstance(i, dict) and i.get("type") == entry["type"] and i.get("id") == entry["id"] for i in items):
+            items.append(entry)
+            await kb.apply([], mark=(self._escalations_mark, {"items": items[-50:]}))
+
+
 class KindlingPromoterPlugin(PromoterPlugin, Plugin[KindlingPromoterConfig]):
     """Firebox promoter plugin wiring ``TypedConventionPromoter`` and Prevention-Paradox escalation marks."""
 
@@ -254,24 +298,7 @@ class KindlingPromoterPlugin(PromoterPlugin, Plugin[KindlingPromoterConfig]):
         )
 
     def promoter(self, service: KnowledgeService, mark_name: str) -> GatedPromoter:
-        mark_key = self.config.escalations_mark
-
-        async def _on_escalate(version: EntityVersion, decision: PromotionDecision) -> None:
-            kb = service.knowledge
-            cur = await kb.mark(mark_key)
-            items = list(cur.get("items", [])) if isinstance(cur, Mapping) else []
-            entry = {
-                "type": version.type,
-                "id": version.id,
-                "tier": version.tier,
-                "target_tier": decision.target_tier,
-                "reason": decision.reason,
-            }
-            if not any(isinstance(i, dict) and i.get("type") == entry["type"] and i.get("id") == entry["id"] for i in items):
-                items.append(entry)
-                await kb.apply([], mark=(mark_key, {"items": items[-50:]}))
-
-        return GatedPromoter(
+        return _EscalatingGatedPromoter(
             service,
             self.config.role,
             self.config.types,
@@ -279,7 +306,7 @@ class KindlingPromoterPlugin(PromoterPlugin, Plugin[KindlingPromoterConfig]):
             name=mark_name,
             idle=self.config.idle,
             batch=self.config.batch,
-            on_escalate=_on_escalate,
+            escalations_mark=self.config.escalations_mark,
             requires_gold=False,
         )
 

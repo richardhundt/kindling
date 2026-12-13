@@ -689,4 +689,29 @@ async def test_typed_convention_promoter_and_symmetric_revocation_gate(tmp_path:
         assert await policy.supersede_convention("ci-result-v2", reason="Era 2 CI shift", deterministic_ci_failed=True) is True
         assert (await svc.knowledge.at("Convention", "ci-result-v2")).status == "revoked"
 
+        # 5. Live KindlingPromoterPlugin.promoter() builds without error, passes check(),
+        # and persists Gold escalations via overridden GatedPromoter.on_escalate().
+        from kindling.medallion import KindlingPromoterConfig, KindlingPromoterPlugin
+
+        for scope in ("knowledge.marks:read", "knowledge.marks:write"):
+            await svc.administration.grant("promoter-conventions", scope)
+        plugin = KindlingPromoterPlugin(
+            KindlingPromoterConfig.model_validate(
+                {
+                    "as": "promoter-conventions",
+                    "types": ["Convention"],
+                    "escalations_mark": "adaptive:escalations",
+                }
+            )
+        )
+        live_promoter = plugin.promoter(svc, "promoter:test")
+        await live_promoter.check()
+        crit_ver = await svc.knowledge.at("Convention", "crit-drop")
+        assert crit_ver is not None
+        await live_promoter.on_escalate(crit_ver, dec_crit)
+        esc_mark = await svc.knowledge.mark("adaptive:escalations")
+        assert isinstance(esc_mark, dict)
+        assert any(item.get("id") == "crit-drop" and item.get("target_tier") == "gold" for item in esc_mark.get("items", []))
+
+
 
