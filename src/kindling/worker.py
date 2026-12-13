@@ -43,6 +43,26 @@ specifier = Specifier()
 """Default ``Specifier`` instance referenced in ``tinderbox.yml``."""
 
 
+class Explorer:
+    """Deterministic offline fallback actor for ``Work/explorer``.
+
+    Used in ``tinderbox.yml`` and tests when no LLM agent is mounted for
+    ``Work/explorer``; immediately forwards the problem spec as ``Explored.dossier``.
+    """
+
+    def __call__(self, turn: Turn) -> Any:
+        template = next((t for t in turn["templates"] if t["message"] == "Explored"), None)
+        if template is None:
+            return None
+        given: dict[str, Any] = template["in"]
+        spec = given.get("spec") or given.get("brief") or ""
+        return Engine.fill(template, {"dossier": f"Exploration dossier for '{given['title']}': {spec}"})
+
+
+explorer = Explorer()
+"""Default ``Explorer`` instance referenced in ``tinderbox.yml``."""
+
+
 class Worker:
     """Actor for ``Work/worker``. Subclasses can override ``chosen`` to select
     a template or ``summary`` to customize the patch text."""

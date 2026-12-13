@@ -649,6 +649,7 @@ async def run_evolve_iteration(
     proposer_entry: Entry,
     worker_entry: Entry,
     specifier_entry: Entry | None = None,
+    explorer_entry: Entry | None = None,
     reviewer_entry: Entry | None = None,
     extra_entries: Sequence[Entry] = (),
     workshop_overrides: dict[str, Any] | None = None,
@@ -742,6 +743,7 @@ async def run_evolve_iteration(
             # Ring 2 edits (prompts / skills): evaluate directly with paths retargeted to `wt`.
             cand_worker = _retarget_entry_paths(worker_entry, wt)
             cand_specifier = _retarget_entry_paths(specifier_entry, wt) if specifier_entry is not None else None
+            cand_explorer = _retarget_entry_paths(explorer_entry, wt) if explorer_entry is not None else None
             cand_reviewer = _retarget_entry_paths(reviewer_entry, wt) if reviewer_entry is not None else None
             cand_extra = [_retarget_entry_paths(e, wt) for e in extra_entries]
 
@@ -752,6 +754,7 @@ async def run_evolve_iteration(
                 split="train",
                 worker_entry=cand_worker,
                 specifier_entry=cand_specifier,
+                explorer_entry=cand_explorer,
                 reviewer_entry=cand_reviewer,
                 extra_entries=cand_extra,
                 workshop_overrides=workshop_overrides,
@@ -790,6 +793,7 @@ async def promote_iteration(
     held_out_tasks: Sequence[BenchmarkTask],
     worker_entry: Entry,
     specifier_entry: Entry | None = None,
+    explorer_entry: Entry | None = None,
     reviewer_entry: Entry | None = None,
     extra_entries: Sequence[Entry] = (),
     workshop_overrides: dict[str, Any] | None = None,
@@ -829,6 +833,7 @@ async def promote_iteration(
             split="held_out",
             worker_entry=_retarget_entry_paths(worker_entry, wt),
             specifier_entry=_retarget_entry_paths(specifier_entry, wt) if specifier_entry is not None else None,
+            explorer_entry=_retarget_entry_paths(explorer_entry, wt) if explorer_entry is not None else None,
             reviewer_entry=_retarget_entry_paths(reviewer_entry, wt) if reviewer_entry is not None else None,
             extra_entries=[_retarget_entry_paths(e, wt) for e in extra_entries],
             workshop_overrides=workshop_overrides,

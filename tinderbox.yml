@@ -45,6 +45,12 @@
     role: Work/specifier
     function: "kindling.worker:specifier"
 
+- id: explorer
+  name: function
+  config:
+    role: Work/explorer
+    function: "kindling.worker:explorer"
+
 - id: worker
   name: function
   config:
@@ -198,6 +204,8 @@
           - {entity: Task, id: taskId, set: {pass_id: passId, attempt: attempt, assigned_by: assignedBy}}
         Specified:
           - {entity: Task, id: taskId, set: {spec: spec}}
+        Explored:
+          - {entity: Task, id: taskId, set: {dossier: dossier}}
         Unavailable:
           - {entity: Task, id: taskId, set: {reason: reason, outcome: outcome}}
         Patch:

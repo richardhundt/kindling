@@ -1,7 +1,7 @@
 ---
 name: explore
 description: Perform exhaustive read-only solution-space cartography (siblings, parallel classes, conventions, full test inventory) and produce a clean Solution-Space Dossier for Stage 2.
-roles: [Work/worker]
+roles: [Work/explorer]
 tags: [exploration, cartography, solution-space]
 ---
 

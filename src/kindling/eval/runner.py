@@ -506,6 +506,7 @@ async def run_eval_with_actor(
     split: str,
     worker_entry: Entry,
     specifier_entry: Entry | None = None,
+    explorer_entry: Entry | None = None,
     reviewer_entry: Entry | None = None,
     extra_entries: Sequence[Entry] = (),
     workshop_overrides: dict[str, Any] | None = None,
@@ -536,6 +537,11 @@ async def run_eval_with_actor(
         id="specifier",
         name="function",
         config={"role": "Work/specifier", "function": "kindling.worker:specifier"},
+    )
+    explorer = explorer_entry or Entry(
+        id="explorer",
+        name="function",
+        config={"role": "Work/explorer", "function": "kindling.worker:explorer"},
     )
     reviewer = reviewer_entry or Entry(
         id="reviewer",
@@ -577,6 +583,7 @@ async def run_eval_with_actor(
                         await service.administration.grant("bridge", scope)
                     for scope in ("Project:read", "Component:read", "Document:read", "Section:read", "Task:read", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "PassNote:write", "Convention:read"):
                         await service.administration.grant("Work/specifier", scope)
+                        await service.administration.grant("Work/explorer", scope)
                         await service.administration.grant("Work/worker", scope)
                     for scope in ("Project:read", "Component:read", "Document:read", "Section:read", "Task:read", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "Convention:read", "Convention:write"):
                         await service.administration.grant("Work/reviewer", scope)
@@ -612,7 +619,7 @@ async def run_eval_with_actor(
                             **({"image": task.image} if task.image else {}),
                         },
                     ),
-                    Entry(id="knowledge-tools", name="knowledge-tools", config={"roles": ["Work/specifier", "Work/worker", "Work/reviewer"]}),
+                    Entry(id="knowledge-tools", name="knowledge-tools", config={"roles": ["Work/specifier", "Work/explorer", "Work/worker", "Work/reviewer"]}),
                     Entry(
                         id="bridge",
                         name="bridge",
@@ -622,6 +629,7 @@ async def run_eval_with_actor(
                                 "Work": {
                                     "Assign": [{"entity": "Task", "id": "taskId", "set": {"pass_id": "passId", "attempt": "attempt", "assigned_by": "assignedBy"}}],
                                     "Specified": [{"entity": "Task", "id": "taskId", "set": {"spec": "spec"}}],
+                                    "Explored": [{"entity": "Task", "id": "taskId", "set": {"dossier": "dossier"}}],
                                     "Patch": [{"entity": "Task", "id": "taskId", "set": {"patch": "patch"}}],
                                     "Checkpointed": [
                                         {"entity": "Task", "id": "taskId", "set": {"commit": "commit", "fix": "checkpoint", "outcome": "outcome"}},
@@ -637,7 +645,7 @@ async def run_eval_with_actor(
                             },
                         },
                     ),
-                    Entry(id="shell-readonly", name="kindling.shell:ShellMcp", config={"roles": ["Work/specifier"], "module": "kindling.shell", "prefix": "shell", "read_only": True, "run_limit": 30}),
+                    Entry(id="shell-readonly", name="kindling.shell:ShellMcp", config={"roles": ["Work/specifier", "Work/explorer"], "module": "kindling.shell", "prefix": "shell", "read_only": True, "run_limit": 30}),
                     Entry(id="shell", name="kindling.shell:ShellMcp", config={"roles": ["Work/worker"], "module": "kindling.shell", "prefix": "shell", "run_limit": 30}),
                     *(
                         [Entry(id="review", name="kindling.review:ReviewMcp", config={"roles": ["Work/reviewer"], "module": "kindling.review", "prefix": "review"})]
@@ -645,6 +653,7 @@ async def run_eval_with_actor(
                         else []
                     ),
                     specifier,
+                    explorer,
                     worker_entry,
                     reviewer,
                     *extra_entries,
@@ -818,7 +827,7 @@ async def run_eval_with_actor(
             "task_ids": [t.id for t in tasks],
             "passes": passes,
             "created_at": time.time(),
-            **_collect_provenance(root, [specifier_entry, worker_entry, reviewer_entry]),
+            **_collect_provenance(root, [specifier_entry, explorer_entry, worker_entry, reviewer_entry]),
             **(manifest_extra or {}),
         }
         export_archive(

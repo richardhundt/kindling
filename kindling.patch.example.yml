@@ -19,6 +19,15 @@
     # limits: {request_limit: 14, context_window: 200000}
     # settings: {temperature: 1.0, timeout: 300, thinking: high, parallel_tool_calls: false}
 
+- id: explorer-agent
+  config:
+    model:
+      url: http://localhost:8000/v1
+      name: your-chat-model
+      # key_env: KINDLING_MODEL_KEY
+    # limits: {request_limit: 18, context_window: 200000}
+    # settings: {temperature: 1.0, timeout: 300, thinking: high, parallel_tool_calls: true}
+
 - id: worker-agent
   config:
     model:

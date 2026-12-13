@@ -1,10 +1,11 @@
 {
   "head": {
-    "hash": "sha256:2b483a8e1db95a10376a4c209a0ebe6f9af99722912c381a6c10ae452db1b406",
+    "hash": "sha256:0a73c82bec328e2c09c42a3b4f5b445ebb8520bf05efa63d12c7b485e83ca585",
     "instructions": {
       "Assign": "Assign one pass of a task, of a project, to the workshop.",
       "Ready": "The task's workspace is ready: its reference is the task's branch.",
-      "Specified": "Expanded implementation spec produced read-only by the specifier for the worker.",
+      "Specified": "Problem-space specification produced by the specifier for the explorer.",
+      "Explored": "Solution-space cartography dossier produced read-only by the explorer for the worker.",
       "Unavailable": "The task's workspace cannot be made, and why: the pass ends as not done.",
       "Patch": "Report the patch: what was changed in the workspace.",
       "Checkpoint": "Save partial work and request a fresh-context follow-up pass when more work remains.",
@@ -20,7 +21,7 @@
     },
     "verdicts": [
       {
-        "protocol": "sha256:2b483a8e1db95a10376a4c209a0ebe6f9af99722912c381a6c10ae452db1b406",
+        "protocol": "sha256:0a73c82bec328e2c09c42a3b4f5b445ebb8520bf05efa63d12c7b485e83ca585",
         "verifier": "charter-reference/0.1",
         "budget": 3000,
         "safe": {
@@ -42,6 +43,10 @@
     "form": "charter.protocol/1",
     "name": "Work",
     "roles": [
+      {
+        "name": "explorer",
+        "type": "Agent"
+      },
       {
         "name": "lead",
         "type": "User"
@@ -117,6 +122,16 @@
       },
       {
         "name": "commit",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        },
+        "private": true
+      },
+      {
+        "name": "dossier",
         "is": "out",
         "key": false,
         "type": {
@@ -299,6 +314,7 @@
         "in": [
           "attempt",
           "brief",
+          "dossier",
           "passId",
           "priorCommit",
           "priorFix",
@@ -364,6 +380,26 @@
         "nil": []
       },
       {
+        "name": "Explored",
+        "sender": "explorer",
+        "receiver": "worker",
+        "in": [
+          "attempt",
+          "brief",
+          "passId",
+          "priorCommit",
+          "priorFix",
+          "spec",
+          "taskId",
+          "title",
+          "workspace"
+        ],
+        "out": [
+          "dossier"
+        ],
+        "nil": []
+      },
+      {
         "name": "MergeFailed",
         "sender": "workshop",
         "receiver": "lead",
@@ -400,6 +436,7 @@
         "in": [
           "attempt",
           "brief",
+          "dossier",
           "passId",
           "priorCommit",
           "priorFix",
@@ -491,7 +528,7 @@
       {
         "name": "Specified",
         "sender": "specifier",
-        "receiver": "worker",
+        "receiver": "explorer",
         "in": [
           "attempt",
           "brief",

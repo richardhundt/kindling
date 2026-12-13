@@ -2,8 +2,10 @@ roleType User
 roleType Service
 /// One pass of work on a task: the lead assigns a pass (`passId = <taskId>.p<attempt>`)
 /// to the workshop, which makes or reuses the task's workspace and tells the specifier
-/// that it is ready; the specifier reads the workspace (read-only) and expands the brief
-/// into a concrete implementation spec handed to the worker in a fresh context; the worker
+/// that it is ready; the specifier expands the brief into a problem-space specification
+/// (`Specified`) handed to the explorer; the explorer performs read-only solution-space
+/// cartography (siblings, conventions, full test inventory) and hands a clean dossier
+/// (`Explored`) to the worker in a fresh context; the worker
 /// either reports a patch to the workshop (which commits it, runs the project's check on it,
 /// and passes it on to the reviewer with the commit's id and the check's result) or
 /// checkpoints partial progress (`Checkpoint` -> `Checkpointed`, which commits the worktree
@@ -20,6 +22,7 @@ protocol Work {
     lead: User;
     workshop: Service;
     specifier: Agent;
+    explorer: Agent;
     worker: Agent;
     reviewer: Agent;
   }
@@ -37,6 +40,7 @@ protocol Work {
     outcome: "done" | "fixes" | "not_done";
     workspace: String @private;
     spec: String @private;
+    dossier: String @private;
     reason: String @private;
     patch: String @private;
     checkpoint: String @private;
@@ -75,8 +79,8 @@ protocol Work {
       nil reason;
     }
 
-    /// Expanded implementation spec produced read-only by the specifier for the worker.
-    specifier -> worker.Specified {
+    /// Problem-space specification produced by the specifier for the explorer.
+    specifier -> explorer.Specified {
       in passId;
       in taskId;
       in title;
@@ -86,6 +90,20 @@ protocol Work {
       in priorFix;
       in workspace;
       out spec;
+    }
+
+    /// Solution-space cartography dossier produced read-only by the explorer for the worker.
+    explorer -> worker.Explored {
+      in passId;
+      in taskId;
+      in title;
+      in brief;
+      in attempt;
+      in priorCommit;
+      in priorFix;
+      in workspace;
+      in spec;
+      out dossier;
     }
 
     /// The task's workspace cannot be made, and why: the pass ends as not done.
@@ -109,6 +127,7 @@ protocol Work {
       in priorFix;
       in workspace;
       in spec;
+      in dossier;
       out patch;
       nil checkpoint;
     }
@@ -124,6 +143,7 @@ protocol Work {
       in priorFix;
       in workspace;
       in spec;
+      in dossier;
       out checkpoint;
       nil patch;
     }

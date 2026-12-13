@@ -8,7 +8,7 @@ tags: [spec, planning]
 # Specify (Problem-Space Specification)
 
 ## Goal
-Turn a short task brief into an unambiguous, testable **Problem-Space Specification** and **verified Codebase Entry Map** so a fresh-context engineer (Stage 2) has crystal-clear acceptance criteria, regression invariants, entry points, and the full affected test suite ready when entering solution space.
+Turn a short task brief into an unambiguous, testable **Problem-Space Specification** (problem statement, falsifiable acceptance criteria, edge cases, and entry points) for `Work/explorer` (which performs exhaustive repo-wide solution-space cartography next) and `Work/worker`.
 
 ## Inputs
 - `brief` (and `priorFix` if this is a follow-up pass) from your turn record.
@@ -47,10 +47,10 @@ Turn a short task brief into an unambiguous, testable **Problem-Space Specificat
 ```
 
 ## Guidelines
-- **Stay in problem space:** define *what* must be true and *where* the relevant code lives; leave patch design and experimentation to Stage 2 (`shell_run`).
+- **Stay strictly in problem space:** define *what* must be true (acceptance criteria, invariants, edge cases) and verify the primary entry points; leave exhaustive repo-wide sibling cartography to `Work/explorer` and patch design/experimentation to `Work/worker`.
 - **Make criteria falsifiable:** write acceptance criteria that translate directly into test assertions.
 - **Cite verified facts only:** every path, symbol, line number, and anchor snippet must come from `shell_grep_files` / `shell_read_file` output in this turn.
-- **Prioritize completeness over brevity:** include every relevant regression invariant, related test file, and non-obvious caller or subclass so Stage 2 starts solution-space exploration with full visibility.
+- **Keep scope tight:** focus on requirements, invariants, and entry points rather than reading every sibling file end-to-end.
 
 ## Example
 

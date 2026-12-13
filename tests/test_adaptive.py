@@ -588,13 +588,14 @@ def test_kindling_yml_plans_with_adaptive_control() -> None:
     import sys
 
     done = subprocess.run(
-        [sys.executable, "-m", "firebox", "plan", str(ROOT / "kindling.yml")],
+        [sys.executable, "-m", "firebox", "plan", str(ROOT / "kindling.yml"), "--patch", str(ROOT / "kindling.patch.example.yml")],
         cwd=ROOT,
         capture_output=True,
         text=True,
         timeout=60,
     )
     assert done.returncode == 0, done.stderr
+    assert "explorer-agent: SkillAwareAgentRole" in done.stdout
     assert "promote-conventions: KindlingPromoterPlugin" in done.stdout
     assert "adaptive-control: AdaptiveControl" in done.stdout
 

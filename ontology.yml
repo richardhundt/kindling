@@ -78,6 +78,7 @@ entity_types:
       - {name: pass_id}
       - {name: attempt, type: integer}
       - {name: spec}
+      - {name: dossier}
       - {name: patch}
       - {name: commit}
       - {name: check}

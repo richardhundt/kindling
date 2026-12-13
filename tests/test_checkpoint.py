@@ -140,6 +140,7 @@ async def test_checkpoint_opens_fresh_pass_persists_pass_note_and_merges(tmp_pat
             },
         ),
         Entry(id="specifier", name="function", config={"role": "Work/specifier", "function": "kindling.worker:specifier"}),
+        Entry(id="explorer", name="function", config={"role": "Work/explorer", "function": "kindling.worker:explorer"}),
         Entry(
             id="bridge",
             name="bridge",
@@ -263,6 +264,7 @@ async def test_checkpoint_at_pass_limit_ends_not_done(tmp_path: Path) -> None:
             },
         ),
         Entry(id="specifier", name="function", config={"role": "Work/specifier", "function": "kindling.worker:specifier"}),
+        Entry(id="explorer", name="function", config={"role": "Work/explorer", "function": "kindling.worker:explorer"}),
     ]
 
     kernel = Kernel(plugins(entries), root=tmp_path)

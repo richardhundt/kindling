@@ -20,7 +20,7 @@ verifiers:
 Resolve every acceptance criterion in the problem-space specification with a minimal, clean, well-tested patch verified via the repository's native test runner, leaving a clean scoped diff ready for review.
 
 ## Inputs
-- `spec` / `parentSpec` (problem statement, acceptance criteria, verified codebase map, verification command).
+- `spec` / `parentSpec` (problem statement, acceptance criteria, invariants) and `dossier` (Solution-Space Dossier from `Work/explorer`: affected files, repo-wide siblings, neighbouring conventions, full test inventory, and protected assertions).
 - `brief`, `priorFix`, `PassNote` dead ends, and any pre-hydrated Silver/Gold `Convention`s.
 
 ## Procedure

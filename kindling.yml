@@ -85,13 +85,13 @@
 - id: knowledge-tools
   name: knowledge-tools
   config:
-    roles: [Work/specifier, Work/worker, Plan/planner, Work/reviewer, Integrate/resolver, Integrate/reviewer, Slice/specifier, Slice/worker]
+    roles: [Work/specifier, Work/explorer, Work/worker, Plan/planner, Work/reviewer, Integrate/resolver, Integrate/reviewer, Slice/specifier, Slice/worker]
     active_only: true
 
 - id: shell-readonly
   name: kindling.shell:ShellMcp
   config:
-    roles: [Work/specifier, Slice/specifier]
+    roles: [Work/specifier, Work/explorer, Slice/specifier]
     module: kindling.shell
     prefix: shell
     read_only: true
@@ -116,7 +116,7 @@
   name: kindling.skills:SkillsPlugin
   config:
     directory: harness/skills
-    roles: [Work/specifier, Work/worker, Plan/planner, Work/reviewer, Integrate/resolver, Integrate/reviewer, Slice/specifier, Slice/worker, Slice/reducer]
+    roles: [Work/specifier, Work/explorer, Work/worker, Plan/planner, Work/reviewer, Integrate/resolver, Integrate/reviewer, Slice/specifier, Slice/worker, Slice/reducer]
 
 # -- Autonomous model-backed roles (endpoints configured in kindling.patch.yml) ---
 
@@ -135,6 +135,25 @@
       Specified: Send the self-contained Problem-Space Specification and Factual Codebase Map to the worker.
       spec: Requirements & acceptance criteria, factual file/symbol/line map, existing tests & repo-native verification command, and subtle interactions for the worker to test experimentally.
     limits: {request_limit: 14}
+    attempts: 3
+    capabilities: [kindling.capabilities:turn_budget]
+    settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: true}
+
+- id: explorer-agent
+  name: kindling.actors:SkillAwareAgentRole
+  config:
+    role: Work/explorer
+    prompts: prompts/explorer
+    brief: >-
+      You are the explorer of a software factory. After the specifier defines the problem-space
+      specification (`spec`), you perform exhaustive read-only solution-space cartography: sweep
+      repo-wide for sibling/parallel implementations, record neighbouring conventions and side-effects,
+      inventory every related test file and protected existing assertion, and hand a clean
+      Solution-Space Dossier to the worker.
+    instructions:
+      Explored: Send the Solution-Space Dossier to the worker.
+      dossier: All affected files and repo-wide sibling implementations, neighbouring conventions/side-effects, full test inventory and protected existing assertions, and a concrete implementation checklist.
+    limits: {request_limit: 18}
     attempts: 3
     capabilities: [kindling.capabilities:turn_budget]
     settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: true}
@@ -343,6 +362,8 @@
           - {entity: Task, id: taskId, set: {pass_id: passId, attempt: attempt, assigned_by: assignedBy}}
         Specified:
           - {entity: Task, id: taskId, set: {spec: spec}}
+        Explored:
+          - {entity: Task, id: taskId, set: {dossier: dossier}}
         Unavailable:
           - {entity: Task, id: taskId, set: {reason: reason, outcome: outcome}}
         Patch:
