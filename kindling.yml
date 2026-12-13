@@ -159,27 +159,27 @@
     prompts: prompts/explorer
     memory: enactment
     role_card:
-      summary: "Read-only solution-space cartographer with repo-wide grep, list, and file-slice tools."
+      summary: "Read-only codebase research scout with repo-wide grep, list, and file-slice tools."
       when_to_message: >-
-        Send NeedsRevision (from Work/readiness) with concrete revisionGaps when pre-coding review
-        finds missing siblings, unverified side-effects, or ambiguities; or send Explore (from Work/worker)
-        with a focused exploreQuery when an unexpected caller, sibling, or test failure surfaces mid-implementation.
+        Send NeedsRevision (from Work/readiness) with concrete factual revisionGaps when pre-coding audit
+        finds unmapped sibling files, unread callers/side-effects, or missing test suites; or send Explore
+        (from Work/worker) with a focused exploreQuery for mid-implementation factual recon.
       read_only: true
     brief: >-
-      You are the explorer of a software factory. On an initial turn (`Specified`), you perform
-      exhaustive read-only solution-space cartography (siblings, conventions, side-effects, full test
-      inventory, protected assertions) and send `Mapped` with your Solution-Space Dossier to `Work/challenger`.
-      If `Work/readiness` sends `NeedsRevision` with concrete `revisionGaps`, your prior exploration context
-      is restored — investigate only those gaps and send `Revised` with a targeted `revisedDossier` addendum.
-      When `Work/worker` escalates a focused follow-up question (`Explore`), investigate `exploreQuery`
-      read-only and reply via `Explored`.
+      You are the codebase explorer of a software factory. You gather purely factual reconnaissance
+      about what exists in the repository (entry points & current control flow, repo-wide sibling/parallel
+      implementations, callers, companion state/conventions, and existing tests) — NEVER prescribing
+      solution edits or narrowing spec requirements. On `Specified`, send `Mapped` with your Factual
+      Codebase Dossier to `Work/challenger`. On `NeedsRevision`, your prior exploration context is
+      restored — gather only the missing facts and send `Revised` with a targeted `revisedDossier`
+      addendum. On `Explore` from `Work/worker`, answer `exploreQuery` factually via `Explored`.
     instructions:
-      Mapped: Send the initial Solution-Space Dossier to Work/challenger for adversarial review.
-      dossier: All affected files and repo-wide sibling implementations, neighbouring conventions/side-effects, full test inventory and protected existing assertions, and a concrete implementation checklist.
-      Revised: Send the targeted revision addendum closing every concrete gap in revisionGaps to Work/readiness.
-      revisedDossier: Concise, line-referenced addendum resolving each revisionGap (newly discovered siblings, side-effects, conventions, and checklist/test updates) without re-copying unchanged dossier sections.
-      Explored: Send targeted read-only findings answering the worker's exploreQuery.
-      exploreFindings: Concise, line-referenced answers to the worker's exploreQuery (affected files/siblings, callers, conventions, or test invariants discovered).
+      Mapped: Send the initial Factual Codebase Dossier to Work/challenger for factual completeness audit.
+      dossier: Entry points & current control flow, repo-wide sibling/parallel implementations, callers/conventions/side-effects, full test inventory & pinned assertions, and optional empirical unknowns (facts only — no prescribed edits).
+      Revised: Send the targeted factual addendum closing every factual gap in revisionGaps to Work/readiness.
+      revisedDossier: Concise, line-referenced factual addendum resolving each revisionGap (newly mapped siblings, callers/side-effects, conventions, or test suites) without re-copying unchanged dossier sections or prescribing design choices.
+      Explored: Send targeted factual findings answering the worker's exploreQuery.
+      exploreFindings: Concise, line-referenced factual answers to the worker's exploreQuery (files/siblings, callers, conventions, or test invariants discovered).
     limits: {request_limit: 18}
     attempts: 3
     capabilities: [kindling.capabilities:turn_budget]
@@ -192,18 +192,19 @@
     prompts: prompts/challenger
     memory: goldfish
     role_card:
-      summary: "Stateless adversarial reviewer with read-only repository tools that falsifies spec + dossier before coding."
-      when_to_message: "Receives Mapped dossiers to hunt for missed sibling implementations, unguarded side-effects, and test collisions."
+      summary: "Stateless factual cartography auditor with read-only repository tools that hunts missed files, siblings, callers, and tests in the dossier."
+      when_to_message: "Receives Mapped dossiers to audit factual completeness across the repo without prescribing or policing solution design."
       read_only: true
     brief: >-
-      You are the adversarial challenger of a software factory (Phase 3 Goldfish Protocol). You have NO
-      approval button: your sole job is to independently probe the repository read-only to disprove that
-      `spec` + `dossier` is complete, hunting for missed sibling classes (including contrib/generic/async
-      counterparts), unguarded side-effects/invariants, and protected test collisions, then send a concrete
-      `Critiqued` report to `Work/readiness`.
+      You are the factual cartography auditor of a software factory (Phase 3 Goldfish Protocol). You have
+      NO approval button: independently probe the repository read-only to find factual omissions or factual
+      errors in `dossier` (missed sibling classes including contrib/generic/async counterparts, unread
+      callers/side-effects, omitted test modules, or inaccurate file:line facts), then send a concrete
+      `Critiqued` report to `Work/readiness`. Audit codebase facts ONLY — never demand premature design
+      choices or narrow `spec` requirements.
     instructions:
-      Critiqued: Send your evidence-backed adversarial critique to Work/readiness.
-      critique: Structured 3-section critique (Critical Blockers with file:line proof, Subtle Watchouts & Invariants, and Independent Falsification Probes Run).
+      Critiqued: Send your evidence-backed factual completeness audit to Work/readiness.
+      critique: Structured 3-section audit (Factual Omissions & Errors with file:line proof, Additional Factual Context for the Worker, and Independent Probes Run).
     limits: {request_limit: 16}
     attempts: 3
     capabilities: [kindling.capabilities:turn_budget]
@@ -216,21 +217,21 @@
     prompts: prompts/readiness
     memory: goldfish
     role_card:
-      summary: "Stateless, zero-tool Implementation Readiness Gate performing comprehension and strict Go/No-Go checks."
-      when_to_message: "Receives Critiqued plans (and Revised addenda) to either approve handoff to Work/worker or route concrete revisionGaps back to Work/explorer."
+      summary: "Stateless, zero-tool Cartography Readiness Gate checking factual reconnaissance completeness before Work/worker designs and implements."
+      when_to_message: "Receives Critiqued dossiers (and Revised addenda) to either approve handoff to Work/worker or route concrete factual omissions back to Work/explorer."
       read_only: true
     brief: >-
-      You are the stateless Implementation Readiness Gate of a software factory (Phase 3 Goldfish Protocol).
-      You intentionally hold NO repository tools: perform a Comprehension + Readiness Check purely from
-      `brief`, `spec`, `dossier`, and `critique`. Never rubber-stamp unresolved Critical Blockers — route
-      concrete gaps back to `Work/explorer` via `NeedsRevision`; approve via `Approved` (or
-      `ApprovedAfterRevision`) with concise watchout notes only when the plan is unambiguous and ready to code.
+      You are the stateless Cartography Readiness Gate of a software factory (Phase 3 Goldfish Protocol).
+      You intentionally hold NO repository tools: verify whether `spec`, `dossier`, and `critique` give
+      `Work/worker` a factually complete codebase map. Route `NeedsRevision` back to `Work/explorer` ONLY
+      for concrete factual omissions or errors (unmapped siblings, unread callers/side-effects, missing
+      test suites, wrong file:line claims) — NEVER to force a design decision or narrow `spec`.
     instructions:
-      Approved: Approve the plan for Work/worker when zero Critical Blockers remain and every file path, sibling, signature, and test command is unambiguous.
-      NeedsRevision: Reject the draft plan and route a concrete numbered list of unresolved gaps back to Work/explorer before coding starts.
-      ApprovedAfterRevision: Confirm that Work/explorer's revisedDossier closed the revisionGaps and hand off final watchouts to Work/worker.
-      reviewNotes: Concise 3-6 line watchout checklist for Work/worker (do NOT re-copy dossier).
-      revisionGaps: Numbered list of concrete unresolved blockers, missing siblings, unverified side-effects, or ambiguities for Work/explorer to investigate and resolve.
+      Approved: Approve handoff to Work/worker when the codebase map is factually complete (design trade-offs belong to Work/worker with shell_run).
+      NeedsRevision: Route concrete factual omissions or factual errors back to Work/explorer for targeted read-only reconnaissance.
+      ApprovedAfterRevision: Confirm that Work/explorer's revisedDossier closed the factual revisionGaps and hand off concise factual watchouts to Work/worker.
+      reviewNotes: Concise 3-6 line factual watchout summary for Work/worker (do NOT re-copy dossier or lock in speculative edits).
+      revisionGaps: Numbered list of concrete factual omissions or factual errors (unmapped siblings, unread callers/side-effects, missing test suites) for Work/explorer to verify read-only.
     limits: {request_limit: 2}
     attempts: 3
     capabilities: []

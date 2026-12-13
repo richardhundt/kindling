@@ -1,70 +1,66 @@
 ---
 name: explore
-description: Perform exhaustive read-only solution-space cartography (siblings, parallel classes, conventions, full test inventory) and produce a clean Solution-Space Dossier for Stage 2.
+description: Gather a purely factual codebase dossier (entry points & control flow, repo-wide siblings, callers & neighbouring conventions, full test inventory) without prescribing solution design.
 roles: [Work/explorer]
-tags: [exploration, cartography, solution-space]
+tags: [exploration, cartography, research]
 ---
 
-# Explore Solution Space (Read-Only Cartography)
+# Explore Codebase (Purely Factual Reconnaissance)
 
 ## Goal
-- **Initial cartography (`Mapped`):** Given the problem-space specification (`spec`) and task `brief`, perform an exhaustive read-only cartography of the **solution neighborhood** — finding every sibling/parallel implementation across the repository, every neighbouring convention/side-effect, and every existing regression test — so `Work/worker` starts in a fresh context with zero blind spots.
-- **Targeted follow-up (`Explored`):** Given `exploreQuery` escalated mid-implementation by `Work/worker`, perform a fast, focused read-only investigation answering the exact question(s) with `file:line` evidence so the worker can resume cleanly.
+- **Initial cartography (`Mapped`):** Act like a thorough research scout dropped into an unfamiliar repository. Given the task `brief` and problem-space `spec`, gather a **purely factual map** of what exists in the codebase — where relevant code lives, how control flows through it, every parallel/sibling implementation repo-wide, callers and neighbouring conventions/side-effects, and every relevant test file — so `Work/worker` starts with complete situational awareness and designs the fix empirically with `shell_run`.
+- **Targeted revision (`Revised`):** Close concrete factual omissions flagged by `Work/readiness` (unmapped sibling files, unread callers/side-effects, missing test modules, or inaccurate `file:line` citations) with a crisp factual addendum.
+- **Targeted follow-up (`Explored`):** Answer a focused factual `exploreQuery` escalated mid-implementation by `Work/worker` with exact `file:line` citations.
 
 ## Inputs
-- `brief`, `spec` (problem statement, acceptance criteria, entry points), `priorFix`, and pre-hydrated Knowledge Base context.
+- `brief`, `spec` (problem statement, acceptance criteria, invariants), `priorFix`, and pre-hydrated Knowledge Base context.
 
 ## Procedure
-1. **Read the entry points in full context:** call `shell_read_file(path, start_line=..., end_line=...)` around the target functions/classes named in `spec`.
-2. **Sweep repo-wide for sibling & parallel implementations (CRITICAL):** call `shell_grep_files` across the **entire source tree** for the exact method names, base classes, decorators, or helper functions being changed (e.g. `def get_or_create(`, `class .*Manager`, `get_session_auth_hash`). Check whether sibling modules (e.g. `contrib/`, generic/async/sync counterparts, subclasses) implement parallel code paths that also need the same fix.
-3. **Inspect neighbouring conventions, constants & side-effects:** read surrounding methods in the same module(s) to record exact repository conventions (e.g. error return sentinels, MIME/mapping tables, session/cache rotation calls, header cleanup, `deconstruct`/`__eq__` parity).
-4. **Inventory the full test suite & protected assertions:** call `shell_list_files` on all affected test directories and `shell_read_file` on relevant test files so you list:
-   - Every test module/file covering this subsystem and its siblings.
-   - Any existing regression test assertions that MUST remain intact (never modified or weakened to fit a new patch).
-5. **Output the Solution-Space Dossier:** stop calling tools and fill in the Output Template below so all raw exploration noise is discarded before Stage 2 begins.
+1. **Map entry points & current control flow:** call `shell_read_file(path, start_line=..., end_line=...)` on the target symbols named in `spec`, plus their base classes, metaclasses, and helpers. Record *what the code currently does* (`file:line`), not what edits to make.
+2. **Sweep repo-wide for parallel & sibling implementations:** call `shell_grep_files` across the **entire source tree** (explicitly checking `contrib/`, generic/async/sync counterparts, backends, subclasses, and mixins) for the target method names, base classes, or patterns. List every sibling found, its purpose, and how it currently behaves.
+3. **Trace callers, companion state & neighbouring conventions:** inspect callers and neighbouring methods in the same module(s) to record existing conventions (error sentinels, mapping/MIME tables, session/cache rotation calls such as `cycle_key`/`flush`, header cleanup, query cloning, `deconstruct`/`__eq__` parity).
+4. **Inventory the test surface & existing pinned invariants:** call `shell_list_files` on all affected test directories (including sibling modules' test suites) and read relevant test files to record:
+   - The repo-native command covering all affected test modules.
+   - Every related test file.
+   - Existing regression tests and the exact invariants they assert today.
+5. **Output the Factual Codebase Dossier:** stop calling tools and fill in the template below.
 
 ## Output Template
 
 ```markdown
-### 1. All Affected Files & Sibling Implementations
-- **Primary target:** `<path>:<start>-<end>` — `<Class.method>`: <role>
-- **Sibling / parallel implementations found repo-wide:**
-  - `<path>:<start>-<end>` — `<Class.method>`: <whether it shares the bug and needs updating>
-  *(or "Verified via repo-wide grep `<pattern>`: no sibling implementations exist.")*
+### 1. Entry Points & Current Control Flow
+- `<path>:<start>-<end>` — `<Class.method>`: <what it currently does and what it delegates to>
 
-### 2. Neighbouring Conventions, Constants & Side-Effects
-- `<path>:<line>`: <exact convention, sentinel value, mapping format, or side-effect call used by sibling code>
+### 2. Repo-Wide Sibling & Parallel Implementations
+- `<path>:<start>-<end>` — `<Class.method>`: <purpose and how its current behavior compares>
+*(or "Verified via repo-wide grep `<pattern>`: no sibling implementations exist.")*
 
-### 3. Full Test Inventory & Protected Existing Assertions
-- **Full test command (`shell_run`):** `<repo-native command running ALL affected test modules>`
+### 3. Callers, Companion State & Neighbouring Conventions
+- `<path>:<line>`: <caller, companion state/side-effect, constant/sentinel, or module convention>
+
+### 4. Test Inventory & Pinned Existing Assertions
+- **Affected test command (`shell_run`):** `<repo-native command covering primary + sibling test modules>`
 - **Test files:** `<complete list of related test files>`
-- **Protected existing assertions (DO NOT weaken or rewrite):**
-  - `<test_path>:<line> (<test_name>)`: <invariant it enforces>
+- **Existing regression assertions:**
+  - `<test_path>:<line> (<test_name>)`: <invariant it currently checks>
 
-### 4. Concrete Implementation Checklist for Stage 2
-1. `<path>:<line>` — <exact change needed>
-2. `<sibling_path>:<line>` — <parallel change if applicable>
-3. `<test_path>` — <new unit test cases to add>
+### 5. Empirical Unknowns to Verify with `shell_run` (optional)
+- <any runtime behavior or interaction that should be checked experimentally by the worker>
 ```
 
 ## Revision Mode (`Revised`)
 When your enabled message is `Revised` (answering `NeedsRevision` from `Work/readiness`):
-1. Read `revisionGaps` and `critique` carefully; your prior exploration memory is already restored, so skip unchanged files and do NOT re-copy the full original `dossier`.
-2. Run focused parallel `shell_grep_files` / `shell_read_file` / `shell_list_files` calls to verify every concrete gap (missed sibling class, companion side-effect, test assertion, or convention).
-3. Stop calling tools and output a crisp **`revisedDossier` addendum**:
-   - **Gap-by-gap resolution** with exact `file:line` citations
-   - **Additional files, sibling changes, and test commands** to merge into the implementation checklist
+1. Read `revisionGaps` and `critique`; your prior exploration memory is already restored, so inspect only the missing/unverified code and do NOT re-copy unchanged sections of `dossier`.
+2. Run focused parallel `shell_grep_files` / `shell_read_file` / `shell_list_files` calls to gather the missing facts.
+3. Stop calling tools and output a crisp factual **`revisedDossier` addendum** (`file:line` facts for each gap — missed siblings, callers/side-effects, conventions, or test files).
 
 ## Follow-Up Mode (`Explored`)
 When your enabled message is `Explored` (answering `exploreQuery` from `Work/worker`):
 1. Read `exploreQuery` plus the relevant parts of `spec` and `dossier`.
 2. Run focused parallel `shell_grep_files`, `shell_list_files`, and `shell_read_file` calls targeting the exact symbols, callers, siblings, or failing test modules asked about.
-3. Stop calling tools and return concise, line-referenced `exploreFindings`:
-   - **Direct answer** to each question in `exploreQuery`
-   - **Exact `file:line` citations** (siblings, callers, conventions, or protected test invariants)
-   - **Recommended next action** for the worker
+3. Stop calling tools and return concise, line-referenced factual `exploreFindings`.
 
 ## Guidelines
-- **Stay strictly read-only:** you have no edit or execution tools; your entire value is **completeness and precision of discovery**.
-- **Search wide, report crisp:** run parallel `shell_grep_files` across the whole source tree (not just the directory mentioned in the brief), then distill findings into concrete `path:line` citations.
-- **Protect existing tests:** explicitly flag any existing test assertions that might collide with a naive fix so `Work/worker` respects them instead of rewriting them.
+- **Facts only — NEVER design the solution:** do NOT prescribe exact edits, choose between architectural options, or invent an implementation checklist. `Work/worker` designs and tests the fix empirically with `shell_run`.
+- **NEVER narrow or override `spec`:** acceptance criteria belong to `brief`/`spec`; report codebase facts faithfully even when a requirement looks tricky.
+- **Search wide, cite precisely:** sweep the entire source tree (including `contrib/` and parallel subsystems) and ground every claim in exact `path:line` reads.
