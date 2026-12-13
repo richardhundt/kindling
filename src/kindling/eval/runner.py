@@ -682,7 +682,19 @@ async def run_eval_with_actor(
                     Entry(id="shell-readonly", name="kindling.shell:ShellMcp", config={"roles": ["Work/specifier", "Work/explorer", "Work/challenger"], "module": "kindling.shell", "prefix": "shell", "read_only": True, "run_limit": 30}),
                     Entry(id="shell", name="kindling.shell:ShellMcp", config={"roles": ["Work/worker"], "module": "kindling.shell", "prefix": "shell", "run_limit": 30}),
                     *(
-                        [Entry(id="review", name="kindling.review:ReviewMcp", config={"roles": ["Work/reviewer"], "module": "kindling.review", "prefix": "review"})]
+                        [
+                            Entry(
+                                id="review",
+                                name="kindling.review:ReviewMcp",
+                                config={
+                                    "roles": ["Work/reviewer"],
+                                    "module": "kindling.review",
+                                    "prefix": "review",
+                                    "allow_run": True,
+                                    "run_limit": 45,
+                                },
+                            )
+                        ]
                         if reviewer_entry is not None
                         else []
                     ),

@@ -1,31 +1,30 @@
 ---
 name: review-patch
-description: Skeptically audit a sealed commit against the task brief, surrounding code, and edge cases to decide Take, Return, or Drop.
+description: Adversarially audit and try to BREAK a sealed commit using git review tools and executable falsification probes (`review_run`) in a throwaway sandbox before deciding Take, Return, or Drop.
 roles: [Work/reviewer]
-tags: [review, verification]
+tags: [review, verification, breaker]
 ---
 
-# Review Patch (Skeptical Commit Audit)
+# Review Patch (Executable Adversarial Breaker)
 
 ## Goal
-Independently audit a sealed commit against the task `brief`, repository invariants, and edge cases so that buggy, incomplete, or undertested patches are caught and returned with surgical fix instructions, while verified, complete patches are taken cleanly.
+Act as an independent **adversarial breaker** auditing a sealed commit against the task `brief`, repository invariants, sibling implementations, and hard edge cases. Do NOT rubber-stamp the worker's summary: try to **falsify** the patch experimentally using `review_run` inside your throwaway detached checkout before deciding `Take`, `Return`, or `Drop`.
 
 ## Inputs
-- `brief`, `patch` (worker's self-report — treat as claims to verify, not proof), `commit`, `check`, and `attempt` from your turn record.
+- `brief`, `patch` (worker's claims to verify, never proof), `commit`, `check`, and `attempt` from your turn record.
 - Pre-hydrated Knowledge Base context (`Component`, `Convention`, `AcceptanceCriterion`, `PassNote`) already pushed into your prompt.
 
 ## Procedure
-1. **Fetch mechanical ground truth in parallel:** call `review_check(commit)` and `review_diff(commit)` together in your first step. If the diff is truncated, call `review_diff(commit, path=...)` per changed file so you inspect every changed hunk.
-2. **Inspect surrounding code and callers in parallel:** call `review_read_file(commit, path, start_line=..., end_line=...)` around each modified function/class and `review_grep(commit, pattern)` on modified symbols to verify callers, subclasses, sibling methods, and existing tests.
-3. **Audit the diff line-by-line against four checks:**
-   - **Root cause & completeness:** does the change fix the underlying bug for all inputs described in `brief`, or only patch one narrow example?
-   - **Siblings, subclasses & callers:** are parallel code paths (e.g. sibling classes, inverse operations, sync/async counterparts, serialization/deconstruction, callers) updated consistently?
-   - **Boundary & regression safety:** verify edge cases (`None`, empty collections, duplicates, inheritance/MRO, error codes/messages, backward compatibility) directly against the code you read.
-   - **Test authenticity:** read the added/updated tests via `review_read_file(commit, test_path, start_line=..., end_line=...)` to confirm they genuinely assert the reported failure scenario and would fail without the fix.
-4. **Decide cleanly:**
-   - **`Take`:** ONLY when the project check passed (or `check == "none"`), every requirement in `brief` is verified directly in the diff and surrounding code, and no concrete defect, missing sibling update, or test gap remains. Copy the exact `commit` SHA from `Sealed` into `taken`.
-   - **`Return`:** whenever the project check failed OR you verified a concrete bug, unhandled edge case, missing sibling/caller update, or missing/broken test. Cite exact `path:line`, what is wrong, and the concrete behavior required on the next pass in `fix`.
-   - **`Drop`:** ONLY when the task itself is contradictory or impossible as specified; explain why in `dropReason`.
+1. **Fetch mechanical ground truth in parallel:** call `review_check(commit)` and `review_diff(commit)` together. Immediately note any `[AUDIT FLAG: EXISTING_TEST_MODIFIED]` or `[AUDIT FLAG: DOCS_ONLY_PATCH]` banners. If the diff is truncated, call `review_diff(commit, path=...)` per changed file.
+2. **Audit surrounding code, siblings & callers:** call `review_read_file(commit, path, start_line=..., end_line=...)` around modified symbols and `review_grep(commit, pattern)` repo-wide to check whether parallel sibling classes (e.g. `contrib/`, generic/async counterparts, subclasses, metaclasses), companion state/side-effects (e.g. session `cycle_key`, header/cache cleanup, SQL subqueries), or existing tests were missed or weakened.
+3. **Execute falsification probes via `review_run` (MANDATORY when `review_run` is available):**
+   Your `review_run(command, description)` executes inside a **throwaway detached checkout of `commit`** with no network (nothing you write to `/tmp` or the throwaway tree touches the real task branch):
+   - **Probe A — Full + sibling test suites:** run the full affected test module(s) AND any related sibling/contrib test modules the worker may have skipped.
+   - **Probe B — Adversarial edge-case script:** write a short targeted script under `/tmp/break_probe.py` and run it with `PYTHONPATH=. python /tmp/break_probe.py` (or inline `python -c ...`) to directly test the hardest edge cases implied by `brief` (sibling classes, state side-effects like key rotation/headers/SQL count, boundary inputs like `None`/empty/multiple constraints/inheritance/MRO) against the sealed commit!
+4. **Decide cleanly from verified evidence:**
+   - **`Return`:** whenever `check` failed, ANY test or adversarial probe failed, an `[AUDIT FLAG: EXISTING_TEST_MODIFIED]` weakened an existing regression test without explicit brief authorization, OR you verified a concrete missing sibling/caller update or unhandled requirement. Cite exact `path:line`, the exact failing probe/traceback, and the concrete fix needed on the next pass in `fix`.
+   - **`Take`:** ONLY when `check` passed (or is `none`), all full + sibling test suites pass, your adversarial probes pass, and every clause of `brief` is verified directly in source. Copy the exact `commit` SHA from `Sealed` into `taken`.
+   - **`Drop`:** ONLY when the task itself is contradictory or impossible as specified (`dropReason`).
 5. **Output the Review Assessment:** stop calling tools and fill in the Output Template below, then emit your decision message.
 
 ## Output Template
@@ -34,42 +33,23 @@ Independently audit a sealed commit against the task `brief`, repository invaria
 ### 1. Check & Diff Summary
 - **Commit:** `<sha>` | **Check:** `<passed / failed / none>`
 - **Files Changed:** `<list of changed source and test files>`
+- **Audit Flags:** `<none | flags observed>`
 
-### 2. Requirement & Edge-Case Audit
-- **Req 1 (<brief clause>):** `<PASS / DEFECT>` — `<path>:<line>`: <factual evidence from diff/code>
-- **Req 2 (<siblings / edge cases / regressions>):** `<PASS / DEFECT>` — `<path>:<line>`: <factual evidence>
-- **Tests:** `<PASS / DEFECT>` — `<test_path>:<line>`: <what the new tests actually assert>
+### 2. Executable Breaker Probes & Audit
+- **Full / Sibling Suite (`review_run`):** `<command>` -> `<pass/fail summary>`
+- **Adversarial Probe (`review_run`):** `<what edge case / sibling / side-effect was probed>` -> `<PASS or exact failing assertion/traceback>`
+- **Requirement & Sibling Check:** `<PASS / DEFECT>` — `<path>:<line>`: <factual evidence>
 
 ### 3. Verdict
 - **Decision:** `<Take | Return | Drop>`
 - **Actionable Fix (if Return):**
-  1. `<path>:<line>` — <concrete defect and exact required change>
+  1. `<path>:<line>` — <concrete defect proved by probe/code and exact behavior required>
 ```
 
 ## Guidelines
-- **Verify claims from source, never trust summaries:** treat the worker's `patch` text as a hypothesis to check against `review_diff` and `review_read_file`.
+- **Break, don't rubber-stamp:** treat `patch` as an untested claim. Running an adversarial edge-case probe that actually executes the patched code catches subtle 1-failure bugs that static reading misses.
 - **Honor mechanical `[AUDIT FLAG: ...]` banners at the top of `review_diff`:**
-  - If **`[AUDIT FLAG: EXISTING_TEST_MODIFIED]`** appears, inspect the removed/altered test lines via `review_diff(commit, path=...)`. **Return** unless the task `brief` explicitly asks to change that legacy behavior — never allow a worker to rewrite an existing regression test to fit a broken patch.
-  - If **`[AUDIT FLAG: DOCS_ONLY_PATCH]`** appears on a code bug report or feature request, **Return** and require the actual code fix unless the brief explicitly asks for documentation only.
-- **Use line-sliced reads on large files:** always pass `start_line` and `end_line` to `review_read_file` when inspecting files over ~200 lines so you never read truncated output or guess at unseen lines.
-- **Stay in `review_*` tools:** all linked `Component`, `Convention`, `AcceptanceCriterion`, and `PassNote` records are already pre-hydrated in your prompt; do not probe `knowledge_find`.
-- **Return only on concrete defects:** never return for cosmetic style preferences; always return when a requirement, sibling class, edge case, or test assertion is genuinely broken or missing.
-
-## Example
-
-```markdown
-### 1. Check & Diff Summary
-- **Commit:** `841f6c6e7086` | **Check:** `none`
-- **Files Changed:** `django/db/models/constraints.py`, `django/contrib/postgres/constraints.py`, `tests/constraints/tests.py`
-
-### 2. Requirement & Edge-Case Audit
-- **Req 1 (custom `violation_error_code` on `BaseConstraint` & subclasses):** `DEFECT` — `django/db/models/constraints.py:114` passes `code=self.violation_error_code` in `CheckConstraint.validate()`, and `UniqueConstraint.validate()` passes it on the expression path (`line 389`), **but** `UniqueConstraint.validate()` on the non-expression `fields` path (`line 368`) still raises `ValidationError(self.get_violation_error_message())` without `code=self.violation_error_code`.
-- **Req 2 (`deconstruct`, `__eq__`, `__repr__`):** `PASS` — `BaseConstraint.deconstruct()` (`line 78`) and `ExclusionConstraint` (`postgres/constraints.py:142`) include `violation_error_code` consistently.
-- **Tests:** `DEFECT` — `tests/constraints/tests.py:826-843` only tests `UniqueConstraint` with expressions and omits a test for `UniqueConstraint(fields=..., violation_error_code=...)`.
-
-### 3. Verdict
-- **Decision:** `Return`
-- **Actionable Fix:**
-  1. `django/db/models/constraints.py:368` — pass `code=self.violation_error_code` to `ValidationError(...)` in the `fields` validation branch of `UniqueConstraint.validate()`.
-  2. `tests/constraints/tests.py:826` — add a test verifying `cm.exception.code == "custom_code"` for `UniqueConstraint(fields=..., violation_error_code="custom_code")`.
-```
+  - **`[AUDIT FLAG: EXISTING_TEST_MODIFIED]`:** inspect removed/altered test lines and **Return** unless `brief` explicitly requested changing that legacy behavior.
+  - **`[AUDIT FLAG: DOCS_ONLY_PATCH]`:** **Return** on code bug/feature tasks unless `brief` explicitly asks for docs only.
+- **Keep probes fast & surgical:** run targeted test modules and short `/tmp/break_probe.py` scripts (never run the entire repository's multi-hour test suite).
+- **Return only on proved defects:** never return for cosmetic style nits; always return when a test, adversarial probe, sibling requirement, or existing invariant actually fails.

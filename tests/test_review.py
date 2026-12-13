@@ -277,6 +277,59 @@ async def test_review_diff_deterministic_audit_flags(tmp_path: Path) -> None:
     assert any("EXISTING_TEST_MODIFIED" in f and "tests/model_formsets/test_uuid.py" in f for f in flags)
 
 
+async def test_review_run_executes_in_isolated_throwaway_checkout(tmp_path: Path) -> None:
+    """When ``allow_run=True``, ``review_run`` runs adversarial probes inside a throwaway
+    detached checkout container at the sealed commit without mutating the task branch or tree."""
+    from conftest import DOCKER, IMAGE
+    from kindling.sandbox import Containers, Place, deployment_of
+    from kindling.workshop import Bench, Repository
+
+    containers = Containers(deployment_of(tmp_path / "workspaces"), DOCKER)
+    if not containers.available() or not containers.has(IMAGE):
+        pytest.skip("Docker or test image unavailable")
+
+    directory, workspace, commit1, commit2, _ = make_review_repo(tmp_path)
+    tree = Path(workspace.tree)
+    repo = Path(workspace.repository)
+    sealed_sha = commit1
+
+    # Read-only server (default) does NOT expose `run`.
+    async with Client(server(directory, containers=containers, allow_run=False)) as ro_client:
+        ro_names = {t.name for t in await ro_client.list_tools()}
+        assert "run" not in ro_names
+
+    bench = Bench(directory, {"small": Repository(path=str(repo), branch="main")}, tmp_path, containers, 10.0, IMAGE)
+    place = bench.checkout_review(workspace, sealed_sha)
+    cname = containers.name("review", workspace.task)
+    await containers.start(cname, IMAGE, place)
+    try:
+        async with Client(server(directory, containers=containers, allow_run=True, limit=15.0)) as client:
+            tool_names = {t.name for t in await client.list_tools()}
+            assert "run" in tool_names
+            # Write a falsification probe to /tmp AND mutate the throwaway checkout;
+            # verify the probe catches the bug in commit1 (calc.add(2, 3) == -1) while
+            # the real task tree stays completely clean.
+            cmd = (
+                "cat <<'EOF' > /tmp/break_probe.py\n"
+                "import calc\n"
+                "assert calc.add(2, 3) == 5, f'got {calc.add(2, 3)}'\n"
+                "EOF\n"
+                "echo dirty > throwaway_only.txt\n"
+                "PYTHONPATH=. python3 /tmp/break_probe.py"
+            )
+            out = text_of(await client.call_tool("run", {"command": cmd, "description": "falsify calc.add()"}, meta=TURN))
+            assert "AssertionError: got -1" in out
+    finally:
+        await containers.remove(cname)
+        bench.cleared(workspace, place)
+
+    # Real task worktree and branch were never touched, and throwaway checkout is gone!
+    assert not (tree / "throwaway_only.txt").exists()
+    assert Git(tree).head() == commit2
+    assert not place.workspace.exists()
+    assert await containers.names() == []
+
+
 
 def test_reviewer_agent_deployment_is_planned(tmp_path: Path) -> None:
     """``firebox plan`` resolves ``tinderbox.yml`` + ``agent.yml`` +
@@ -313,7 +366,7 @@ def test_reviewer_agent_deployment_is_planned(tmp_path: Path) -> None:
     assert "    module: kindling.review" in lines
     assert "    prefix: review" in lines
     assert "reviewer-knowledge-tools: KnowledgeToolsPlugin, needs KnowledgeService, Toolsets, provides nothing" in lines
-    assert "reviewer-agent: AgentRole, needs Runtime, Toolsets, provides nothing" in lines
+    assert "reviewer-agent: AgentRole, needs Runtime, Toolsets, RoleDirectory, MemoryStore, provides nothing" in lines
     assert "KINDLING_WORKSPACES" not in (APP / "reviewer-agent.yml").read_text(encoding="utf-8")
 
     # Human-reviewer deployment plan with model.example.yml stays valid.

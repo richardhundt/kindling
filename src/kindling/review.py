@@ -37,11 +37,17 @@ from firebox import Context as PluginContext
 from tinderbox.mcp import McpConfig, McpTools
 from tinderbox.runtime import Toolsets
 
+from kindling.sandbox import DOCKER, HEAD_CAP, Containers, NotStarted, deployment_of
 from kindling.slice import base_slice_id
 from kindling.workshop import COMMIT, Checked, WorkshopInfo
 from kindling.workspace import Directory, Git, Workspace, WorkspaceError, batch_workspace_id, parse_pass_id, slice_workspace_id
 
 VARIABLE = "KINDLING_WORKSPACES"
+PROGRAM = "KINDLING_DOCKER"
+ALLOW_RUN = "KINDLING_REVIEW_ALLOW_RUN"
+RUN_LIMIT = "KINDLING_REVIEW_RUN_LIMIT"
+DEFAULT_RUN_LIMIT = 45.0
+"""Default per-command timeout in seconds for ``review_run``."""
 DIFF_CAP = 16_000
 """The most bytes returned by ``diff`` and ``log``."""
 FILE_CAP = 32_000
@@ -83,20 +89,30 @@ class NoDirectory(RuntimeError):
 class ReviewMcpConfig(McpConfig):
     """Settings of ``ReviewMcp``."""
 
+    allow_run: bool = False
+    """When ``True`` and Docker is available, expose ``review_run`` against a throwaway detached worktree at the sealed commit."""
+    run_limit: float = DEFAULT_RUN_LIMIT
+    """Per-command timeout in seconds for ``review_run`` (must be strictly less than ``timeout``)."""
+
 
 class ReviewMcp(McpTools[ReviewMcpConfig]):
     """Tinderbox's ``McpTools`` wired to Kindling's ``Workshop``: reads the
-    workspaces directory from ``WorkshopInfo`` and passes it as
-    ``KINDLING_WORKSPACES``."""
+    workspaces directory and Docker binary from ``WorkshopInfo`` and passes them
+    to the stdio review server."""
 
     needs = (Toolsets, WorkshopInfo)
 
     def env(self, ctx: PluginContext) -> dict[str, str]:
         workshop = ctx.get(WorkshopInfo)
-        return {
+        env = {
             **super().env(ctx),
             VARIABLE: str(workshop.directory),
+            PROGRAM: workshop.docker,
+            RUN_LIMIT: str(self.config.run_limit),
         }
+        if self.config.allow_run:
+            env[ALLOW_RUN] = "1"
+        return env
 
 
 def _is_test_file(path: str) -> bool:
@@ -166,8 +182,16 @@ class Review:
     which workspace a call is for, commit confinement, path confinement,
     output clipping, and each tool."""
 
-    def __init__(self, directory: Directory) -> None:
+    def __init__(
+        self,
+        directory: Directory,
+        containers: Containers | None = None,
+        limit: float = DEFAULT_RUN_LIMIT,
+    ) -> None:
         self.directory = directory
+        self.containers = containers
+        self.limit = limit
+        self._run_seq = 0
 
     def workspace(self, ctx: McpContext) -> Workspace:
         """The workspace of the task (``Work``) or batch (``Integrate``) whose turn makes the call."""
@@ -344,13 +368,52 @@ class Review:
         status = str(done.status) if done.status is not None else "timed out"
         return f"command: {done.check}\nresult: {done.result}\nstatus: {status}\noutput:\n{done.output}"
 
+    async def run(self, ctx: McpContext, command: str, description: str = "") -> str:
+        """Run an adversarial test or falsification probe inside an isolated,
+        throwaway detached checkout of the sealed commit (no network access).
 
-def server(directory: Directory) -> FastMCP:
-    """The read-only review MCP server over *directory*."""
-    review = Review(directory)
+        Nothing written to ``/tmp`` or the throwaway checkout ever modifies the
+        task's git branch or workspace — the checkout and container are discarded
+        as soon as the review turn finishes.
+        """
+        _ = description
+        if self.containers is None:
+            raise Refused("review_run is disabled: no sandbox container runtime configured")
+        if not command.strip():
+            raise Refused("command must not be empty")
+        workspace = self.workspace(ctx)
+        container_name = self.containers.name("review", workspace.task)
+        review_cwd = (self.directory.checks(workspace.task) / "review").resolve()
+        self._run_seq += 1
+        log_path = f"/tmp/kindling-review-run-{self._run_seq}.log"
+        try:
+            ran = await self.containers.run(
+                container_name,
+                command,
+                review_cwd,
+                self.limit,
+                head_bytes=HEAD_CAP,
+                log_path=log_path,
+            )
+        except NotStarted as error:
+            raise Refused(f"{error}: this review turn has no throwaway container to run commands in") from None
+        return ran.said()
+
+
+def server(
+    directory: Directory,
+    containers: Containers | None = None,
+    *,
+    allow_run: bool = False,
+    limit: float = DEFAULT_RUN_LIMIT,
+) -> FastMCP:
+    """The Git review MCP server over *directory* (optionally with executable ``run``)."""
+    review = Review(directory, containers=containers, limit=limit)
     made = FastMCP("kindling-review")
     for tool in (review.diff, review.list_files, review.read_file, review.grep, review.log, review.check):
         made.tool(tool)
+    if allow_run and containers is not None and containers.available():
+        made.tool(review.run)
     return made
 
 
@@ -363,7 +426,10 @@ def required(name: str) -> Path:
 
 def main() -> None:
     directory = Directory(required(VARIABLE))
-    server(directory).run(show_banner=False)
+    allow_run = os.environ.get(ALLOW_RUN, "0") in ("1", "true", "True", "yes")
+    containers = Containers(deployment_of(directory.root), os.environ.get(PROGRAM, DOCKER)) if allow_run else None
+    limit = float(os.environ.get(RUN_LIMIT, DEFAULT_RUN_LIMIT))
+    server(directory, containers=containers, allow_run=allow_run, limit=limit).run(show_banner=False)
 
 
 if __name__ == "__main__":

@@ -193,6 +193,8 @@ class WorkshopConfig(RoleConfig):
     """Role used to submit follow-up passes after a ``Return``."""
     worker: str = "Work/worker"
     """Worker role whose dispatches reset the worktree and run inside a container."""
+    reviewer: str = "Work/reviewer"
+    """Reviewer role whose dispatches receive a throwaway detached-worktree container at the sealed commit."""
     passes: int = Field(default=3, ge=1)
     """Maximum number of passes before a ``Return`` ends the task as ``not_done``."""
     limit: float = 120.0
@@ -415,6 +417,14 @@ class Bench:
     def checkout(self, workspace: Workspace, commit: str) -> Place:
         """Create a clean detached worktree at *commit* for running the project check."""
         place = Place(workspace=self.directory.checks(workspace.task) / commit, repository=Path(workspace.repository))
+        self.cleared(workspace, place)
+        place.workspace.parent.mkdir(parents=True, exist_ok=True)
+        Git(Path(workspace.repository)).run("worktree", "add", "-q", "--detach", str(place.workspace), commit)
+        return place
+
+    def checkout_review(self, workspace: Workspace, commit: str) -> Place:
+        """Create a throwaway detached worktree at *commit* for executable adversarial review."""
+        place = Place(workspace=self.directory.checks(workspace.task) / "review", repository=Path(workspace.repository))
         self.cleared(workspace, place)
         place.workspace.parent.mkdir(parents=True, exist_ok=True)
         Git(Path(workspace.repository)).run("worktree", "add", "-q", "--detach", str(place.workspace), commit)
@@ -763,6 +773,24 @@ class Workshop(RoleActor[WorkshopConfig]):
             if isinstance(result, dict) and result.get("message") == "Explore":
                 await asyncio.to_thread(bench.committed, workspace, attempt, label="Explore WIP")
             return result
+        if dispatching.role == self.config.reviewer and self.contained:
+            [given] = {template["keys"]["passId"] for template in dispatching.turn["templates"]}
+            task, _ = parse_pass_id(given)
+            workspace = bench.directory.get(task)
+            image = bench.image(workspace.project) if workspace is not None else None
+            commit: str | None = None
+            for t in dispatching.turn["templates"]:
+                in_vals = t.get("in")
+                if isinstance(in_vals, dict) and isinstance(in_vals.get("commit"), str) and in_vals["commit"]:
+                    commit = in_vals["commit"]
+                    break
+            if workspace is not None and image is not None and isinstance(commit, str) and COMMIT.fullmatch(commit):
+                place = await asyncio.to_thread(bench.checkout_review, workspace, commit)
+                try:
+                    return await self.held_in(bench, "review", workspace, image, next, place=place)
+                finally:
+                    await asyncio.to_thread(bench.cleared, workspace, place)
+            return await next()
         if dispatching.role == self.config.role and self.contained:
             workspace = self.sealing_a_check(bench, dispatching)
             if workspace is not None:
@@ -781,9 +809,19 @@ class Workshop(RoleActor[WorkshopConfig]):
         given_repo = self.config.repositories.get(workspace.project) if workspace is not None else None
         return workspace if given_repo is not None and given_repo.check is not None else None
 
-    async def held_in(self, bench: Bench, kind: str, workspace: Workspace, image: str | None, next: Next[Dispatching]) -> Any:
+    async def held_in(
+        self,
+        bench: Bench,
+        kind: str,
+        workspace: Workspace,
+        image: str | None,
+        next: Next[Dispatching],
+        *,
+        place: Place | None = None,
+    ) -> Any:
         """Acquire a container slot, optionally start container *kind* for
-        *workspace*, run *next*, and always remove the container and release the slot."""
+        *workspace* (mounted at *place* or ``workspace.tree``), run *next*, and
+        always remove the container and release the slot."""
         name = bench.containers.name(kind, workspace.task)
         await self.slots.acquire()
         try:
@@ -804,11 +842,12 @@ class Workshop(RoleActor[WorkshopConfig]):
                             processors=repo_cfg.processors or base.processors,
                             scratch=base.scratch,
                         ).checked()
+                mount_place = place if place is not None else Place(Path(workspace.tree), Path(workspace.repository))
                 starting = asyncio.ensure_future(
                     bench.containers.start(
                         name,
                         image,
-                        Place(Path(workspace.tree), Path(workspace.repository)),
+                        mount_place,
                         rules=rules,
                         extra_env=extra_env,
                         setup=setup_cmds,

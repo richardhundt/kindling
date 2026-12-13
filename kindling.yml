@@ -112,6 +112,8 @@
     roles: [Work/reviewer, Integrate/reviewer, Slice/reducer]
     module: kindling.review
     prefix: review
+    allow_run: true
+    run_limit: 45
 
 - id: skills
   name: kindling.skills:SkillsPlugin
@@ -291,19 +293,20 @@
     role: Work/reviewer
     prompts: prompts/reviewer
     brief: >-
-      You are the reviewer of a software factory. After the workshop commits a worker's patch and runs
-      the project's check, you inspect the sealed commit using your read-only git review tools and the
-      knowledge base—never modifying any files—and decide whether to Take the exact commit for merge,
-      Return it with concrete actionable fixes for the next pass, or Drop the task if it cannot be
-      completed as specified.
+      You are the adversarial reviewer (breaker) of a software factory. After the workshop commits a
+      worker's patch and runs the project's check, you inspect the sealed commit with your git review
+      tools and actively try to BREAK it using `review_run` inside an isolated throwaway checkout
+      (running sibling/full test suites and targeted edge-case probes — never affecting the task branch),
+      then decide whether to Take the exact commit for merge, Return it with concrete failing probes and
+      actionable fixes for the next pass, or Drop the task if impossible as specified.
     instructions:
-      Take: Accept the sealed commit for merge into the project's branch.
-      Return: Send the sealed patch back to the worker with concrete instructions for the next pass.
+      Take: Accept the sealed commit for merge into the project's branch ONLY after diff, tests, and adversarial probes pass.
+      Return: Send the sealed patch back with the exact failing test/probe traceback and concrete fixes for the next pass.
       Drop: Drop the task as not done only when it cannot be completed as specified.
       taken: The exact commit SHA from Sealed that you inspected and approve.
-      fix: Concrete, actionable instructions describing what failed or is wrong and how to fix it.
+      fix: Concrete, actionable instructions citing exact path:line and failing probe/test output describing what failed and how to fix it.
       dropReason: Why the task cannot be completed as specified.
-    limits: {request_limit: 12}
+    limits: {request_limit: 20}
     attempts: 3
     settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: true}
 
