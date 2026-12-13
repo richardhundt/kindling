@@ -99,6 +99,56 @@ class ReviewMcp(McpTools[ReviewMcpConfig]):
         }
 
 
+def _is_test_file(path: str) -> bool:
+    p = path.strip().lstrip("./").lower()
+    name = p.rsplit("/", 1)[-1]
+    return (
+        p.startswith("tests/")
+        or "/tests/" in p
+        or name.startswith("test_")
+        or name.endswith(("_test.py", "_test.go", "_test.rs", ".test.ts", ".test.js", ".spec.ts", ".spec.js"))
+    )
+
+
+def _is_doc_file(path: str) -> bool:
+    p = path.strip().lstrip("./").lower()
+    return p.startswith("docs/") or "/docs/" in p or p.endswith((".md", ".rst"))
+
+
+def _audit_diff_flags(diff_text: str) -> list[str]:
+    """Derive deterministic audit flags from a full unified git diff."""
+    changed_files: list[str] = []
+    modified_existing_tests: list[str] = []
+    current_file: str | None = None
+    in_hunk = False
+    for line in diff_text.splitlines():
+        if line.startswith("diff --git "):
+            current_file = None
+            in_hunk = False
+            continue
+        if line.startswith("+++ b/"):
+            current_file = line[6:].strip()
+            if current_file and current_file not in changed_files:
+                changed_files.append(current_file)
+            continue
+        if line.startswith("@@ "):
+            in_hunk = True
+            continue
+        if in_hunk and current_file and _is_test_file(current_file):
+            if line.startswith("-") and not line.startswith("---"):
+                if current_file not in modified_existing_tests:
+                    modified_existing_tests.append(current_file)
+
+    flags: list[str] = []
+    if changed_files and all(_is_doc_file(f) for f in changed_files):
+        flags.append(f"[AUDIT FLAG: DOCS_ONLY_PATCH — only documentation files changed: {', '.join(changed_files[:5])}]")
+    if modified_existing_tests:
+        flags.append(
+            f"[AUDIT FLAG: EXISTING_TEST_MODIFIED — pre-existing lines were removed/altered in: {', '.join(modified_existing_tests[:5])}]"
+        )
+    return flags
+
+
 def clipped(text: str, limit: int) -> str:
     """Return *text* capped at *limit* UTF-8 bytes, with a truncation note
     when bytes were omitted."""
@@ -192,12 +242,20 @@ class Review:
         workspace = self.workspace(ctx)
         sha = await asyncio.to_thread(self.commit, workspace, commit)
         args = ["diff", workspace.base, sha, "--"]
+        scoped = False
         if path is not None:
             rel = self.relpath(path, allow_root=True)
             if rel != ".":
                 args.append(rel)
+                scoped = True
         out = await asyncio.to_thread(Git(Path(workspace.repository)).out, *args)
-        return self.clip(out, DIFF_CAP) if out else "no changes"
+        if not out:
+            return "no changes"
+        if not scoped:
+            flags = _audit_diff_flags(out)
+            if flags:
+                out = "\n".join(flags) + "\n\n" + out
+        return self.clip(out, DIFF_CAP)
 
     async def list_files(self, ctx: McpContext, commit: str, path: str = ".") -> list[str]:
         """Files present in *commit* under *path*, up to 500 entries."""

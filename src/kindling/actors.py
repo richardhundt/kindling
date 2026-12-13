@@ -74,6 +74,35 @@ IMPLEMENT_STAGE_PROMPT = (
 )
 
 
+EXPLORE_STAGE_PROMPT = (
+    "Stage 1 (Explore Solution Space — read-only): do NOT modify any files. "
+    "If an `explore` skill is listed in your catalog, call `skills_read('explore')` first. "
+    "Use `shell_grep_files` repo-wide to locate ALL sibling/parallel implementations of the target interface, "
+    "inspect neighbouring conventions/constants/side-effects via `shell_read_file`, and call `shell_list_files` "
+    "on affected test directories to inventory ALL related test files and protected existing assertions. "
+    "When ready, stop calling tools and output the 4-section Solution-Space Dossier "
+    "(1. All Affected Files & Sibling Implementations, 2. Neighbouring Conventions/Constants/Side-Effects, "
+    "3. Full Test Inventory & Protected Existing Assertions, 4. Concrete Implementation Checklist for Stage 2)."
+)
+
+EXPLORE_SYNTHESIS_PROMPT = (
+    "Your read-only exploration budget for Stage 1 is complete and tools are closed. "
+    "Distill everything you discovered into the 4-section Solution-Space Dossier right now "
+    "(1. All Affected Files & Sibling Implementations, 2. Neighbouring Conventions/Constants/Side-Effects, "
+    "3. Full Test Inventory & Protected Existing Assertions, 4. Concrete Implementation Checklist) "
+    "so Stage 2 can implement and verify cleanly in a fresh context."
+)
+
+EXPLORE_IMPLEMENT_STAGE_PROMPT = (
+    "Stage 2 (Implement & Verify — fresh context): the Problem-Space Specification (`spec`) and "
+    "Solution-Space Dossier above were prepared for this task. "
+    "If `implement-and-verify` is in your skill catalog, you may read it via `skills_read('implement-and-verify')`. "
+    "Implement the complete minimal fix across ALL affected files and sibling implementations in the dossier, "
+    "NEVER modify or weaken protected existing regression tests unless the brief explicitly requests changing that behavior, "
+    "run the full affected test suite via `shell_run`, inspect `shell_changes()`, and finish with a short summary (no tool call)."
+)
+
+
 def _is_read_only_tool(_ctx: RunContext[TurnContext], tool_def: ToolDefinition) -> bool:
     return not tool_def.name.endswith(_MUTATING_OR_EXEC_SUFFIXES)
 
@@ -91,6 +120,11 @@ class SpecThenImplementActor(AgentActor):
         model: Model | str,
         *,
         spec_limit: int = 14,
+        stage1_name: str = "spec",
+        stage1_prompt: str = SPEC_STAGE_PROMPT,
+        stage1_synth_prompt: str = SPEC_SYNTHESIS_PROMPT,
+        stage2_heading: str = "Implementation Spec (from Stage 1)",
+        stage2_prompt: str = IMPLEMENT_STAGE_PROMPT,
         brief: str = "",
         instructions: Mapping[str, str] | None = None,
         prompts: Prompts | None = None,
@@ -121,6 +155,11 @@ class SpecThenImplementActor(AgentActor):
             harness=harness,
         )
         self.spec_limit = max(2, spec_limit)
+        self.stage1_name = stage1_name
+        self.stage1_prompt = stage1_prompt
+        self.stage1_synth_prompt = stage1_synth_prompt
+        self.stage2_heading = stage2_heading
+        self.stage2_prompt = stage2_prompt
 
     def _stage_limits(self) -> tuple[UsageLimits, UsageLimits]:
         total = self.limits.request_limit
@@ -148,30 +187,30 @@ class SpecThenImplementActor(AgentActor):
         result = await self.run_step(
             synth_agent,
             context,
-            "spec_summary",
-            SPEC_SYNTHESIS_PROMPT,
+            f"{self.stage1_name}_summary",
+            self.stage1_synth_prompt,
             message_history=list(history),
             usage_limits=_with_request_limit(self.limits, 2),
         )
         return str(result.output).strip()
 
     async def work(self, context: TurnContext) -> list[ModelMessage]:
-        """Run Stage 1 (read-only ``spec``), discard exploration history, then run Stage 2 (fresh-context ``implement``)."""
+        """Run Stage 1 (read-only), discard exploration history, then run Stage 2 (fresh-context ``implement``)."""
         if self.limits.request_limit == 0:
             return []
 
         spec_limits, impl_limits = self._stage_limits()
         turn_text = self.prompts.turn(context)
 
-        # -- Stage 1: read-only research & spec expansion ------------------------------
+        # -- Stage 1: read-only research & cartography ---------------------------------
         spec_text = ""
         with capture_run_messages() as spec_messages:
             try:
                 spec_result = await self.run_step(
                     self.worker,
                     context,
-                    "spec",
-                    turn_text + "\n\n" + SPEC_STAGE_PROMPT,
+                    self.stage1_name,
+                    turn_text + "\n\n" + self.stage1_prompt,
                     usage_limits=spec_limits,
                     toolsets=self._read_only_toolsets(context),
                 )
@@ -185,8 +224,8 @@ class SpecThenImplementActor(AgentActor):
         # -- Stage 2: fresh-context implementation & verification ----------------------
         impl_prompt = (
             f"{turn_text}\n\n"
-            f"## Implementation Spec (from Stage 1)\n\n{spec_text}\n\n"
-            f"## Implement and Verify\n\n{IMPLEMENT_STAGE_PROMPT}"
+            f"## {self.stage2_heading}\n\n{spec_text}\n\n"
+            f"## Implement and Verify\n\n{self.stage2_prompt}"
         )
         with capture_run_messages() as impl_messages:
             try:
@@ -403,4 +442,65 @@ class SpecThenImplementRole(AgentRole, Plugin[SpecThenImplementConfig]):
         extra = json.dumps({"base": meta["harness_hash"], "spec_limit": self.config.spec_limit}, sort_keys=True).encode("utf-8")
         meta["harness_hash"] = f"sha256:{hashlib.sha256(extra).hexdigest()}"
         meta["spec_limit"] = self.config.spec_limit
+        return meta
+
+
+class ExploreThenImplementConfig(AgentConfig):
+    """Configuration for ``ExploreThenImplementRole``, adding ``explore_limit``."""
+
+    explore_limit: int = 12
+    """Maximum tool-calling steps allocated to Stage 1 (read-only solution-space cartography)."""
+
+
+class ExploreThenImplementRole(SkillAwareAgentRole, Plugin[ExploreThenImplementConfig]):
+    """``SkillAwareAgentRole`` splitting ``Work/worker`` into a read-only ``Explorer`` Goldfish
+    (Stage 1: repo-wide sibling/convention/test cartography) followed by a fresh-context
+    ``Implementer`` Goldfish (Stage 2: edit + ``shell_run`` verification)."""
+
+    needs = (Runtime, Toolsets, SkillCatalog, KnowledgeService, WorkshopInfo)
+    kind: ClassVar[type[AgentActor]] = SpecThenImplementActor
+    config: ExploreThenImplementConfig  # type: ignore[assignment]
+
+    def actor(self, ctx: Context, protocol: Protocol, role: str) -> Actor:
+        config = self.config
+        toolsets = ctx.get(Toolsets)
+        catalog = ctx.get(SkillCatalog)
+        knowledge = ctx.get(KnowledgeService)
+        workshop = ctx.get(WorkshopInfo)
+        prompts = self.prompts(ctx.root)
+        effective_settings = dict(config.settings)
+        if config.limits.max_tokens is not None and "max_tokens" not in effective_settings:
+            effective_settings["max_tokens"] = config.limits.max_tokens
+        has_kb = _has_knowledge_toolset(toolsets, config.role)
+        hide_names = self._hidden_tool_names(catalog, has_kb_tools=has_kb)
+        caps = [*self.capabilities(ctx), KbHydrationCapability(knowledge), PassBudgetCapability(workshop.passes)]
+        return SpecThenImplementActor(
+            protocol,
+            self.model(),
+            spec_limit=config.explore_limit,
+            stage1_name="explore",
+            stage1_prompt=EXPLORE_STAGE_PROMPT,
+            stage1_synth_prompt=EXPLORE_SYNTHESIS_PROMPT,
+            stage2_heading="Solution-Space Dossier (from Stage 1 Explorer)",
+            stage2_prompt=EXPLORE_IMPLEMENT_STAGE_PROMPT,
+            brief=self._effective_brief(catalog, ontology=knowledge.knowledge.ontology, has_kb_tools=has_kb),
+            instructions=config.instructions,
+            prompts=prompts,
+            toolsets=lambda: _filter_redundant_tools(toolsets.of(config.role), hide_names=hide_names),
+            limits=config.limits.usage_limits(),
+            attempts=config.attempts,
+            settings=cast(ModelSettings, effective_settings) if effective_settings else None,
+            observe=ctx.get(Runtime).emit_agent_event,
+            capabilities=caps,
+            harness=lambda: self.harness_metadata_with_explore(toolsets, prompts),
+        )
+
+    def harness_metadata_with_explore(self, toolsets: Toolsets, prompts: Prompts) -> dict[str, Any]:
+        meta = self.harness_metadata(toolsets, prompts)
+        extra = json.dumps(
+            {"base": meta["harness_hash"], "topology": "explore_then_implement", "explore_limit": self.config.explore_limit},
+            sort_keys=True,
+        ).encode("utf-8")
+        meta["harness_hash"] = f"sha256:{hashlib.sha256(extra).hexdigest()}"
+        meta["explore_limit"] = self.config.explore_limit
         return meta

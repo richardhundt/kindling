@@ -232,6 +232,52 @@ async def test_review_truncation_caps(tmp_path: Path) -> None:
         assert "truncated:" in file_out and len(file_out.encode("utf-8")) < FILE_CAP + 100
 
 
+async def test_review_diff_deterministic_audit_flags(tmp_path: Path) -> None:
+    """``review_diff`` prepends deterministic audit banners for docs-only patches and
+    modified pre-existing test lines (without firing on pure additive test methods)."""
+    from kindling.review import _audit_diff_flags
+
+    docs_only = (
+        "diff --git a/docs/auth.rst b/docs/auth.rst\n"
+        "--- a/docs/auth.rst\n"
+        "+++ b/docs/auth.rst\n"
+        "@@ -1,2 +1,3 @@\n"
+        " Auth\n"
+        "+Sessions do not use fallbacks.\n"
+    )
+    assert any("DOCS_ONLY_PATCH" in f for f in _audit_diff_flags(docs_only))
+
+    additive_test = (
+        "diff --git a/src/app.py b/src/app.py\n"
+        "--- a/src/app.py\n"
+        "+++ b/src/app.py\n"
+        "@@ -1,1 +1,2 @@\n"
+        " x = 1\n"
+        "+y = 2\n"
+        "diff --git a/tests/test_app.py b/tests/test_app.py\n"
+        "--- a/tests/test_app.py\n"
+        "+++ b/tests/test_app.py\n"
+        "@@ -1,2 +1,4 @@\n"
+        " def test_old():\n"
+        "     assert True\n"
+        "+def test_new():\n"
+        "+    assert True\n"
+    )
+    assert _audit_diff_flags(additive_test) == []
+
+    rewritten_test = (
+        "diff --git a/tests/model_formsets/test_uuid.py b/tests/model_formsets/test_uuid.py\n"
+        "--- a/tests/model_formsets/test_uuid.py\n"
+        "+++ b/tests/model_formsets/test_uuid.py\n"
+        "@@ -44,3 +44,3 @@\n"
+        "-        self.assertIsNone(formset.instance.uuid)\n"
+        "+        self.assertIsNotNone(formset.instance.uuid)\n"
+    )
+    flags = _audit_diff_flags(rewritten_test)
+    assert any("EXISTING_TEST_MODIFIED" in f and "tests/model_formsets/test_uuid.py" in f for f in flags)
+
+
+
 def test_reviewer_agent_deployment_is_planned(tmp_path: Path) -> None:
     """``firebox plan`` resolves ``tinderbox.yml`` + ``agent.yml`` +
     ``reviewer-agent.yml`` + a model patch cleanly, without duplicating

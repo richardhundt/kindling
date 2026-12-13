@@ -48,6 +48,9 @@ Independently audit a sealed commit against the task `brief`, repository invaria
 
 ## Guidelines
 - **Verify claims from source, never trust summaries:** treat the worker's `patch` text as a hypothesis to check against `review_diff` and `review_read_file`.
+- **Honor mechanical `[AUDIT FLAG: ...]` banners at the top of `review_diff`:**
+  - If **`[AUDIT FLAG: EXISTING_TEST_MODIFIED]`** appears, inspect the removed/altered test lines via `review_diff(commit, path=...)`. **Return** unless the task `brief` explicitly asks to change that legacy behavior — never allow a worker to rewrite an existing regression test to fit a broken patch.
+  - If **`[AUDIT FLAG: DOCS_ONLY_PATCH]`** appears on a code bug report or feature request, **Return** and require the actual code fix unless the brief explicitly asks for documentation only.
 - **Use line-sliced reads on large files:** always pass `start_line` and `end_line` to `review_read_file` when inspecting files over ~200 lines so you never read truncated output or guess at unseen lines.
 - **Stay in `review_*` tools:** all linked `Component`, `Convention`, `AcceptanceCriterion`, and `PassNote` records are already pre-hydrated in your prompt; do not probe `knowledge_find`.
 - **Return only on concrete defects:** never return for cosmetic style preferences; always return when a requirement, sibling class, edge case, or test assertion is genuinely broken or missing.
