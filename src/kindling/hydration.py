@@ -435,6 +435,8 @@ class KbHydrationCapability(AbstractCapability[Any]):
         if ctx.usage.requests != 0 or len(request_context.messages) != 1:
             return request_context
         deps = getattr(ctx, "deps", None)
+        if getattr(deps, "resumed", False):
+            return request_context
         turn = getattr(deps, "turn", None)
         if not isinstance(turn, dict):
             return request_context

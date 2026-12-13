@@ -32,6 +32,7 @@
       - protocols/integrate.protocol.json
       - protocols/slice.protocol.json
     retry: {attempts: 3, delay: 1.0}
+    sessions_dir: .data/sessions
 
 - id: trajectory
   name: trajectory
@@ -117,15 +118,6 @@
   config:
     directory: harness/skills
     roles: [Work/specifier, Work/explorer, Work/challenger, Work/worker, Plan/planner, Work/reviewer, Integrate/resolver, Integrate/reviewer, Slice/specifier, Slice/worker, Slice/reducer]
-
-- id: role-directory
-  name: kindling.roles:RoleDirectoryPlugin
-  config: {}
-
-- id: enactment-memory
-  name: kindling.memory:EnactmentMemoryPlugin
-  config:
-    directory: .data/sessions
 
 # -- Autonomous model-backed roles (endpoints configured in kindling.patch.yml) ---
 

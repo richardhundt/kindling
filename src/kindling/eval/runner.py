@@ -634,7 +634,7 @@ async def run_eval_with_actor(
                     Entry(id="log", name="sqlite-log", config={"file": "data/work.log"}),
                     Entry(id="state", name="sqlite-state", config={"file": "data/work.state"}),
                     Entry(id="knowledge", name="knowledge-server", config={"directory": "data/kb"}),
-                    Entry(id="runtime", name="runtime", config={"protocols": [str(work_proto)]}),
+                    Entry(id="runtime", name="runtime", config={"protocols": [str(work_proto)], "sessions_dir": "data/sessions"}),
                     Entry(id="trajectory", name="trajectory", config={"file": "data/work.trajectories"}),
                     Entry(id="rest", name="rest", config={"title": "Kindling Eval"}),
                     Entry(id="turns", name="runtime-routes"),
@@ -681,16 +681,6 @@ async def run_eval_with_actor(
                     ),
                     Entry(id="shell-readonly", name="kindling.shell:ShellMcp", config={"roles": ["Work/specifier", "Work/explorer", "Work/challenger"], "module": "kindling.shell", "prefix": "shell", "read_only": True, "run_limit": 30}),
                     Entry(id="shell", name="kindling.shell:ShellMcp", config={"roles": ["Work/worker"], "module": "kindling.shell", "prefix": "shell", "run_limit": 30}),
-                    *(
-                        [Entry(id="role-directory", name="kindling.roles:RoleDirectoryPlugin", config={})]
-                        if not any(e.id == "role-directory" for e in extra_entries)
-                        else []
-                    ),
-                    *(
-                        [Entry(id="enactment-memory", name="kindling.memory:EnactmentMemoryPlugin", config={"directory": "data/sessions"})]
-                        if not any(e.id == "enactment-memory" for e in extra_entries)
-                        else []
-                    ),
                     *(
                         [Entry(id="review", name="kindling.review:ReviewMcp", config={"roles": ["Work/reviewer"], "module": "kindling.review", "prefix": "review"})]
                         if reviewer_entry is not None
@@ -1027,16 +1017,6 @@ async def run_eval_with_slice(
                     Entry(id="shell-readonly", name="kindling.shell:ShellMcp", config={"roles": ["Slice/specifier"], "module": "kindling.shell", "prefix": "shell", "read_only": True, "run_limit": 30}),
                     Entry(id="shell", name="kindling.shell:ShellMcp", config={"roles": ["Slice/worker"], "module": "kindling.shell", "prefix": "shell", "run_limit": 30}),
                     Entry(id="review", name="kindling.review:ReviewMcp", config={"roles": ["Slice/reducer"], "module": "kindling.review", "prefix": "review"}),
-                    *(
-                        [Entry(id="role-directory", name="kindling.roles:RoleDirectoryPlugin", config={})]
-                        if not any(e.id == "role-directory" for e in extra_entries)
-                        else []
-                    ),
-                    *(
-                        [Entry(id="enactment-memory", name="kindling.memory:EnactmentMemoryPlugin", config={"directory": "data/sessions"})]
-                        if not any(e.id == "enactment-memory" for e in extra_entries)
-                        else []
-                    ),
                     slice_specifier_entry or Entry(id="slice-specifier", name="function", config={"role": "Slice/specifier", "call": "kindling.slice:slice_specifier"}),
                     slice_worker_entry,
                     slice_reducer_entry,

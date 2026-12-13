@@ -212,7 +212,7 @@ async def test_continuable_actor_restores_or_discards_history_on_explored_reply(
     assert tx1["message"] == "Explore"
     assert "`Work/explorer`" in seen_turn1_work_prompts[0]
 
-    skey = EnactmentMemoryStore.key(protocol.content_hash, "worker", {"passId": "T-1.p1"})
+    skey = EnactmentMemoryStore.enactment_key(protocol.content_hash, "worker", {"passId": "T-1.p1"})
     if memory_mode == "enactment":
         assert len(store.load(skey)) >= 2
     else:
@@ -482,7 +482,7 @@ async def test_egm_review_needs_revision_restores_explorer_enactment_memory(tmp_
     )
     assert tx_mapped["message"] == "Mapped"
     deliver("explorer", "challenger", tx_mapped)
-    skey = EnactmentMemoryStore.key(protocol.content_hash, "explorer", {"passId": "T-2.p1"})
+    skey = EnactmentMemoryStore.enactment_key(protocol.content_hash, "explorer", {"passId": "T-2.p1"})
     assert len(store.load(skey)) >= 2
 
     # Challenger flags missed sibling -> Readiness sends NeedsRevision back to Explorer!
