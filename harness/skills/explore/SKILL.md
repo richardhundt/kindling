@@ -47,6 +47,14 @@ tags: [exploration, cartography, solution-space]
 3. `<test_path>` — <new unit test cases to add>
 ```
 
+## Revision Mode (`Revised`)
+When your enabled message is `Revised` (answering `NeedsRevision` from `Work/readiness`):
+1. Read `revisionGaps` and `critique` carefully; your prior exploration memory is already restored, so skip unchanged files and do NOT re-copy the full original `dossier`.
+2. Run focused parallel `shell_grep_files` / `shell_read_file` / `shell_list_files` calls to verify every concrete gap (missed sibling class, companion side-effect, test assertion, or convention).
+3. Stop calling tools and output a crisp **`revisedDossier` addendum**:
+   - **Gap-by-gap resolution** with exact `file:line` citations
+   - **Additional files, sibling changes, and test commands** to merge into the implementation checklist
+
 ## Follow-Up Mode (`Explored`)
 When your enabled message is `Explored` (answering `exploreQuery` from `Work/worker`):
 1. Read `exploreQuery` plus the relevant parts of `spec` and `dossier`.

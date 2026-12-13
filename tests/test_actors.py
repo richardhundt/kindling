@@ -55,9 +55,17 @@ def _sample_turn(protocol: Protocol) -> dict[str, Any]:
     spec_sent = engine.sent_message(engine.decide(spec_rec, specified))
     exp_rec = engine.apply(empty, engine.receive(empty, spec_sent))
     exp_tpl = next(t for t in engine.enabled(exp_rec, "explorer") if t["message"] == "Mapped")
-    explored = Engine.fill(exp_tpl, {"dossier": "Dossier for alpha.py"})
-    exp_sent = engine.sent_message(engine.decide(exp_rec, explored))
-    worker_rec = engine.apply(empty, engine.receive(empty, exp_sent))
+    mapped = Engine.fill(exp_tpl, {"dossier": "Dossier for alpha.py"})
+    exp_sent = engine.sent_message(engine.decide(exp_rec, mapped))
+    ch_rec = engine.apply(empty, engine.receive(empty, exp_sent))
+    ch_tpl = next(t for t in engine.enabled(ch_rec, "challenger") if t["message"] == "Critiqued")
+    critiqued = Engine.fill(ch_tpl, {"critique": "No blockers"})
+    ch_sent = engine.sent_message(engine.decide(ch_rec, critiqued))
+    rd_rec = engine.apply(empty, engine.receive(empty, ch_sent))
+    rd_tpl = next(t for t in engine.enabled(rd_rec, "readiness") if t["message"] == "Approved")
+    approved = Engine.fill(rd_tpl, {"reviewNotes": "Ready to implement"})
+    rd_sent = engine.sent_message(engine.decide(rd_rec, approved))
+    worker_rec = engine.apply(empty, engine.receive(empty, rd_sent))
     return {
         "protocol": protocol.content_hash,
         "role": "worker",

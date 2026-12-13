@@ -1,11 +1,16 @@
 {
   "head": {
-    "hash": "sha256:d97021e4298842c6ef7af95e9b2230a0af94ac6108230b525f50877f6e4b6961",
+    "hash": "sha256:ee06c87b14d939a82934ae24a976b4114b2475994c8b179bbf14b1c55a481b93",
     "instructions": {
       "Assign": "Assign one pass of a task, of a project, to the workshop.",
       "Ready": "The task's workspace is ready: its reference is the task's branch.",
       "Specified": "Problem-space specification produced by the specifier for the explorer.",
-      "Mapped": "Solution-space cartography dossier produced read-only by the explorer for the worker.",
+      "Mapped": "Solution-space cartography dossier produced read-only by the explorer for adversarial review.",
+      "Critiqued": "Adversarial falsification critique of spec + dossier produced read-only by the challenger.",
+      "Approved": "Strict Go decision from the stateless readiness gate directly after initial critique.",
+      "NeedsRevision": "Strict No-Go decision from the readiness gate routing concrete unresolved gaps back to the explorer.",
+      "Revised": "Targeted revision addendum from the explorer closing the readiness gate's concrete gaps.",
+      "ApprovedAfterRevision": "Final Go handoff from the readiness gate to the worker after verifying the explorer's revision.",
       "Explore": "Targeted follow-up exploration requested mid-implementation by the worker.",
       "Explored": "Targeted read-only exploration findings returned by the explorer to the worker.",
       "Unavailable": "The task's workspace cannot be made, and why: the pass ends as not done.",
@@ -25,7 +30,7 @@
     },
     "verdicts": [
       {
-        "protocol": "sha256:d97021e4298842c6ef7af95e9b2230a0af94ac6108230b525f50877f6e4b6961",
+        "protocol": "sha256:ee06c87b14d939a82934ae24a976b4114b2475994c8b179bbf14b1c55a481b93",
         "verifier": "charter-reference/0.1",
         "budget": 5000,
         "safe": {
@@ -48,12 +53,20 @@
     "name": "Work",
     "roles": [
       {
+        "name": "challenger",
+        "type": "Agent"
+      },
+      {
         "name": "explorer",
         "type": "Agent"
       },
       {
         "name": "lead",
         "type": "User"
+      },
+      {
+        "name": "readiness",
+        "type": "Agent"
       },
       {
         "name": "reviewer",
@@ -126,6 +139,16 @@
       },
       {
         "name": "commit",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        },
+        "private": true
+      },
+      {
+        "name": "critique",
         "is": "out",
         "key": false,
         "type": {
@@ -264,6 +287,36 @@
         "private": true
       },
       {
+        "name": "reviewNotes",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        },
+        "private": true
+      },
+      {
+        "name": "revisedDossier",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        },
+        "private": true
+      },
+      {
+        "name": "revisionGaps",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        },
+        "private": true
+      },
+      {
         "name": "spec",
         "is": "out",
         "key": false,
@@ -314,6 +367,53 @@
     ],
     "messages": [
       {
+        "name": "Approved",
+        "sender": "readiness",
+        "receiver": "worker",
+        "in": [
+          "attempt",
+          "brief",
+          "critique",
+          "dossier",
+          "passId",
+          "priorCommit",
+          "priorFix",
+          "spec",
+          "taskId",
+          "title",
+          "workspace"
+        ],
+        "out": [
+          "reviewNotes"
+        ],
+        "nil": [
+          "revisionGaps"
+        ]
+      },
+      {
+        "name": "ApprovedAfterRevision",
+        "sender": "readiness",
+        "receiver": "worker",
+        "in": [
+          "attempt",
+          "brief",
+          "critique",
+          "dossier",
+          "passId",
+          "priorCommit",
+          "priorFix",
+          "revisedDossier",
+          "spec",
+          "taskId",
+          "title",
+          "workspace"
+        ],
+        "out": [
+          "reviewNotes"
+        ],
+        "nil": []
+      },
+      {
         "name": "Assign",
         "sender": "lead",
         "receiver": "workshop",
@@ -338,10 +438,12 @@
         "in": [
           "attempt",
           "brief",
+          "critique",
           "dossier",
           "passId",
           "priorCommit",
           "priorFix",
+          "reviewNotes",
           "spec",
           "taskId",
           "title",
@@ -362,11 +464,13 @@
         "in": [
           "attempt",
           "brief",
+          "critique",
           "dossier",
           "exploreFindings",
           "passId",
           "priorCommit",
           "priorFix",
+          "reviewNotes",
           "spec",
           "taskId",
           "title",
@@ -392,6 +496,27 @@
         "out": [
           "commit",
           "outcome"
+        ],
+        "nil": []
+      },
+      {
+        "name": "Critiqued",
+        "sender": "challenger",
+        "receiver": "readiness",
+        "in": [
+          "attempt",
+          "brief",
+          "dossier",
+          "passId",
+          "priorCommit",
+          "priorFix",
+          "spec",
+          "taskId",
+          "title",
+          "workspace"
+        ],
+        "out": [
+          "critique"
         ],
         "nil": []
       },
@@ -435,8 +560,10 @@
         "in": [
           "attempt",
           "brief",
+          "critique",
           "dossier",
           "passId",
+          "reviewNotes",
           "spec",
           "taskId",
           "title",
@@ -468,7 +595,7 @@
       {
         "name": "Mapped",
         "sender": "explorer",
-        "receiver": "worker",
+        "receiver": "challenger",
         "in": [
           "attempt",
           "brief",
@@ -516,16 +643,42 @@
         "nil": []
       },
       {
+        "name": "NeedsRevision",
+        "sender": "readiness",
+        "receiver": "explorer",
+        "in": [
+          "attempt",
+          "brief",
+          "critique",
+          "dossier",
+          "passId",
+          "priorCommit",
+          "priorFix",
+          "spec",
+          "taskId",
+          "title",
+          "workspace"
+        ],
+        "out": [
+          "revisionGaps"
+        ],
+        "nil": [
+          "reviewNotes"
+        ]
+      },
+      {
         "name": "Patch",
         "sender": "worker",
         "receiver": "workshop",
         "in": [
           "attempt",
           "brief",
+          "critique",
           "dossier",
           "passId",
           "priorCommit",
           "priorFix",
+          "reviewNotes",
           "spec",
           "taskId",
           "title",
@@ -546,11 +699,13 @@
         "in": [
           "attempt",
           "brief",
+          "critique",
           "dossier",
           "exploreFindings",
           "passId",
           "priorCommit",
           "priorFix",
+          "reviewNotes",
           "spec",
           "taskId",
           "title",
@@ -615,6 +770,21 @@
         ],
         "out": [
           "outcome"
+        ],
+        "nil": []
+      },
+      {
+        "name": "Revised",
+        "sender": "explorer",
+        "receiver": "readiness",
+        "in": [
+          "passId",
+          "revisionGaps",
+          "taskId",
+          "workspace"
+        ],
+        "out": [
+          "revisedDossier"
         ],
         "nil": []
       },

@@ -767,12 +767,14 @@ def _load_eval_entries(
         return entry.model_copy(update={"config": cfg})
 
     specifier_entry = _absolutize(by_id["specifier-agent"], "prompts") if "specifier-agent" in by_id else None
-    explorer_raw = by_id.get("explorer-agent")
-    explorer_entry = (
-        _absolutize(explorer_raw, "prompts")
-        if (explorer_raw is not None and explorer_raw.config.get("model"))
-        else None
-    )
+
+    def _optional_agent(entry_id: str) -> Any:
+        raw = by_id.get(entry_id)
+        return _absolutize(raw, "prompts") if (raw is not None and raw.config.get("model")) else None
+
+    explorer_entry = _optional_agent("explorer-agent")
+    challenger_entry = _optional_agent("challenger-agent")
+    readiness_entry = _optional_agent("readiness-agent")
     worker_entry = _absolutize(by_id["worker-agent"], "prompts")
     reviewer_entry = _absolutize(by_id["reviewer-agent"], "prompts") if (with_reviewer and "reviewer-agent" in by_id) else None
     proposer_entry = by_id.get("proposer-agent") or worker_entry
@@ -790,7 +792,17 @@ def _load_eval_entries(
         for key in ("docker", "image", "memory", "processes", "processors", "limit"):
             if key in wcfg and wcfg[key] is not None:
                 workshop_overrides[key] = wcfg[key]
-    return worker_entry, specifier_entry, explorer_entry, reviewer_entry, proposer_entry, extra, workshop_overrides
+    return (
+        worker_entry,
+        specifier_entry,
+        explorer_entry,
+        challenger_entry,
+        readiness_entry,
+        reviewer_entry,
+        proposer_entry,
+        extra,
+        workshop_overrides,
+    )
 
 
 @eval_app.command("run")
@@ -914,12 +926,22 @@ def eval_run(
         typer.echo(format_eval_result(result))
         return
 
-    worker_entry, specifier_entry, explorer_entry, reviewer_entry, _, extra, workshop_overrides = _load_eval_entries(
-        deployment, patch, with_reviewer=with_reviewer
-    )
+    (
+        worker_entry,
+        specifier_entry,
+        explorer_entry,
+        challenger_entry,
+        readiness_entry,
+        reviewer_entry,
+        _,
+        extra,
+        workshop_overrides,
+    ) = _load_eval_entries(deployment, patch, with_reviewer=with_reviewer)
     worker_entry = _apply_overrides(worker_entry, override_limit=True)
     specifier_entry = _apply_overrides(specifier_entry, override_limit=False)
     explorer_entry = _apply_overrides(explorer_entry, override_limit=False)
+    challenger_entry = _apply_overrides(challenger_entry, override_limit=False)
+    readiness_entry = _apply_overrides(readiness_entry, override_limit=False)
     reviewer_entry = _apply_overrides(reviewer_entry, override_limit=False)
 
     result = asyncio.run(
@@ -931,6 +953,8 @@ def eval_run(
             worker_entry=worker_entry,
             specifier_entry=specifier_entry,
             explorer_entry=explorer_entry,
+            challenger_entry=challenger_entry,
+            readiness_entry=readiness_entry,
             reviewer_entry=reviewer_entry,
             extra_entries=extra,
             workshop_overrides=workshop_overrides,
@@ -990,9 +1014,17 @@ def eval_evolve(
     evals_dir = corpus.resolve().parent
     root = evals_dir.parent
     selected = load_corpus(corpus, split="train", task_ids=task)
-    worker_entry, specifier_entry, explorer_entry, reviewer_entry, proposer_entry, extra, workshop_overrides = _load_eval_entries(
-        deployment, patch, with_reviewer=with_reviewer
-    )
+    (
+        worker_entry,
+        specifier_entry,
+        explorer_entry,
+        challenger_entry,
+        readiness_entry,
+        reviewer_entry,
+        proposer_entry,
+        extra,
+        workshop_overrides,
+    ) = _load_eval_entries(deployment, patch, with_reviewer=with_reviewer)
     if proposer_url or proposer_model:
         pcfg = dict(proposer_entry.config)
         mcfg = dict(pcfg.get("model") or {})
@@ -1011,6 +1043,8 @@ def eval_evolve(
             worker_entry=worker_entry,
             specifier_entry=specifier_entry,
             explorer_entry=explorer_entry,
+            challenger_entry=challenger_entry,
+            readiness_entry=readiness_entry,
             reviewer_entry=reviewer_entry,
             extra_entries=extra,
             workshop_overrides=workshop_overrides,
@@ -1047,9 +1081,17 @@ def eval_promote(
 
     root = deployment.resolve().parent
     held_out = load_corpus(corpus, split="held_out")
-    worker_entry, specifier_entry, explorer_entry, reviewer_entry, _, extra, workshop_overrides = _load_eval_entries(
-        deployment, patch, with_reviewer=with_reviewer
-    )
+    (
+        worker_entry,
+        specifier_entry,
+        explorer_entry,
+        challenger_entry,
+        readiness_entry,
+        reviewer_entry,
+        _,
+        extra,
+        workshop_overrides,
+    ) = _load_eval_entries(deployment, patch, with_reviewer=with_reviewer)
     result = asyncio.run(
         promote_iteration(
             root=root,
@@ -1058,6 +1100,8 @@ def eval_promote(
             worker_entry=worker_entry,
             specifier_entry=specifier_entry,
             explorer_entry=explorer_entry,
+            challenger_entry=challenger_entry,
+            readiness_entry=readiness_entry,
             reviewer_entry=reviewer_entry,
             extra_entries=extra,
             workshop_overrides=workshop_overrides,

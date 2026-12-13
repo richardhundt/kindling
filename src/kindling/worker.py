@@ -47,8 +47,8 @@ class Explorer:
     """Deterministic offline fallback actor for ``Work/explorer``.
 
     Used in ``tinderbox.yml`` and tests when no LLM agent is mounted for
-    ``Work/explorer``; answers ``Mapped`` with an initial dossier and
-    ``Explored`` with targeted findings for ``exploreQuery``.
+    ``Work/explorer``; answers ``Mapped`` with an initial dossier, ``Revised``
+    with a gap-closing addendum, and ``Explored`` with targeted findings.
     """
 
     def __call__(self, turn: Turn) -> Any:
@@ -58,6 +58,11 @@ class Explorer:
             given: dict[str, Any] = template["in"]
             spec = given.get("spec") or given.get("brief") or ""
             return Engine.fill(template, {"dossier": f"Exploration dossier for '{given['title']}': {spec}"})
+        if "Revised" in by:
+            template = by["Revised"]
+            given = template["in"]
+            gaps = given.get("revisionGaps") or ""
+            return Engine.fill(template, {"revisedDossier": f"Resolved revision gaps: {gaps}"})
         if "Explored" in by:
             template = by["Explored"]
             given = template["in"]
@@ -68,6 +73,36 @@ class Explorer:
 
 explorer = Explorer()
 """Default ``Explorer`` instance referenced in ``tinderbox.yml``."""
+
+
+class Challenger:
+    """Deterministic offline fallback actor for ``Work/challenger``."""
+
+    def __call__(self, turn: Turn) -> Any:
+        template = next((t for t in turn["templates"] if t["message"] == "Critiqued"), None)
+        if template is None:
+            return None
+        return Engine.fill(template, {"critique": "No blockers found in offline fallback."})
+
+
+challenger = Challenger()
+"""Default ``Challenger`` instance referenced in ``tinderbox.yml``."""
+
+
+class Readiness:
+    """Deterministic offline fallback actor for ``Work/readiness``."""
+
+    def __call__(self, turn: Turn) -> Any:
+        by = {t["message"]: t for t in turn["templates"]}
+        if "Approved" in by:
+            return Engine.fill(by["Approved"], {"reviewNotes": "Approved in offline fallback."})
+        if "ApprovedAfterRevision" in by:
+            return Engine.fill(by["ApprovedAfterRevision"], {"reviewNotes": "Approved after revision in offline fallback."})
+        return None
+
+
+readiness = Readiness()
+"""Default ``Readiness`` instance referenced in ``tinderbox.yml``."""
 
 
 class Worker:

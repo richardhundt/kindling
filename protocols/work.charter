@@ -5,9 +5,13 @@ roleType Service
 /// that it is ready; the specifier expands the brief into a problem-space specification
 /// (`Specified`) handed to the explorer; the explorer performs read-only solution-space
 /// cartography (siblings, conventions, full test inventory) and hands a clean dossier
-/// (`Mapped`) to the worker in a fresh context; the worker either proceeds directly to
-/// `Patch`/`Checkpoint`, or escalates a focused follow-up question (`Explore`) back to
-/// `explorer`, receives read-only findings (`Explored`), and finishes with
+/// (`Mapped`) to the adversarial challenger; the challenger runs read-only falsification
+/// probes and hands a structured `Critiqued` report to the stateless readiness gate; the
+/// readiness gate either approves directly (`Approved`) or sends concrete gaps back to
+/// the explorer (`NeedsRevision` -> `Revised` -> `ApprovedAfterRevision`) before handing
+/// off to the worker.  The worker either proceeds directly to `Patch`/`Checkpoint`, or
+/// escalates a focused follow-up question (`Explore`) back to `explorer`, receives
+/// read-only findings (`Explored`), and finishes with
 /// `PatchAfterExplore`/`CheckpointAfterExplore`.  A patch goes to the workshop (which
 /// commits it, runs the project's check on it, and passes it on to the reviewer with the
 /// commit's id and the check's result); a checkpoint saves partial progress (`Checkpointed`,
@@ -26,6 +30,8 @@ protocol Work {
     workshop: Service;
     specifier: Agent;
     explorer: Agent;
+    challenger: Agent;
+    readiness: Agent;
     worker: Agent;
     reviewer: Agent;
   }
@@ -44,6 +50,10 @@ protocol Work {
     workspace: String @private;
     spec: String @private;
     dossier: String @private;
+    critique: String @private;
+    revisionGaps: String @private;
+    revisedDossier: String @private;
+    reviewNotes: String @private;
     exploreQuery: String @private;
     exploreFindings: String @private;
     reason: String @private;
@@ -97,8 +107,8 @@ protocol Work {
       out spec;
     }
 
-    /// Solution-space cartography dossier produced read-only by the explorer for the worker.
-    explorer -> worker.Mapped {
+    /// Solution-space cartography dossier produced read-only by the explorer for adversarial review.
+    explorer -> challenger.Mapped {
       in passId;
       in taskId;
       in title;
@@ -111,6 +121,81 @@ protocol Work {
       out dossier;
     }
 
+    /// Adversarial falsification critique of spec + dossier produced read-only by the challenger.
+    challenger -> readiness.Critiqued {
+      in passId;
+      in taskId;
+      in title;
+      in brief;
+      in attempt;
+      in priorCommit;
+      in priorFix;
+      in workspace;
+      in spec;
+      in dossier;
+      out critique;
+    }
+
+    /// Strict Go decision from the stateless readiness gate directly after initial critique.
+    readiness -> worker.Approved {
+      in passId;
+      in taskId;
+      in title;
+      in brief;
+      in attempt;
+      in priorCommit;
+      in priorFix;
+      in workspace;
+      in spec;
+      in dossier;
+      in critique;
+      out reviewNotes;
+      nil revisionGaps;
+    }
+
+    /// Strict No-Go decision from the readiness gate routing concrete unresolved gaps back to the explorer.
+    readiness -> explorer.NeedsRevision {
+      in passId;
+      in taskId;
+      in title;
+      in brief;
+      in attempt;
+      in priorCommit;
+      in priorFix;
+      in workspace;
+      in spec;
+      in dossier;
+      in critique;
+      out revisionGaps;
+      nil reviewNotes;
+    }
+
+    /// Targeted revision addendum from the explorer closing the readiness gate's concrete gaps.
+    explorer -> readiness.Revised {
+      in passId;
+      in taskId;
+      in workspace;
+      in revisionGaps;
+      out revisedDossier;
+    }
+
+    /// Final Go handoff from the readiness gate to the worker after verifying the explorer's revision.
+    readiness -> worker.ApprovedAfterRevision {
+      in passId;
+      in taskId;
+      in title;
+      in brief;
+      in attempt;
+      in priorCommit;
+      in priorFix;
+      in workspace;
+      in spec;
+      in dossier;
+      in critique;
+      in revisedDossier;
+      out reviewNotes;
+    }
+
     /// Targeted follow-up exploration requested mid-implementation by the worker.
     worker -> explorer.Explore {
       in passId;
@@ -121,6 +206,8 @@ protocol Work {
       in workspace;
       in spec;
       in dossier;
+      in critique;
+      in reviewNotes;
       out exploreQuery;
       nil patch;
       nil checkpoint;
@@ -157,6 +244,8 @@ protocol Work {
       in workspace;
       in spec;
       in dossier;
+      in critique;
+      in reviewNotes;
       out patch;
       nil checkpoint;
       nil exploreQuery;
@@ -174,6 +263,8 @@ protocol Work {
       in workspace;
       in spec;
       in dossier;
+      in critique;
+      in reviewNotes;
       in exploreFindings;
       out patch;
       nil checkpoint;
@@ -191,6 +282,8 @@ protocol Work {
       in workspace;
       in spec;
       in dossier;
+      in critique;
+      in reviewNotes;
       out checkpoint;
       nil patch;
       nil exploreQuery;
@@ -208,6 +301,8 @@ protocol Work {
       in workspace;
       in spec;
       in dossier;
+      in critique;
+      in reviewNotes;
       in exploreFindings;
       out checkpoint;
       nil patch;

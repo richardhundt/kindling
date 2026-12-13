@@ -8,7 +8,7 @@ A turn has two steps. First you work: you inspect the codebase, make the require
 {% if tools %}
 
 Knowledge base (pre-hydrated automatically — do not probe blindly):
-- Your task's `taskId`, `title`, `brief`, `spec` (from `Work/specifier`), `dossier` (from `Work/explorer`), `priorFix`, and (after a follow-up explore) `exploreFindings` are already in your turn record, and any linked `AcceptanceCriterion`, prior `PassNote` (including `dead_ends`), `Component` (`code`, `test_cmd`, `invariants`, `Docs`), and `Convention` records are pre-hydrated into your prompt automatically. Do NOT call `knowledge_types`, re-fetch the `Task`, or probe `knowledge_neighbours` unless a pre-hydrated `Document` names a specific `Section` you need.
+- Your task's `taskId`, `title`, `brief`, `spec` (from `Work/specifier`), `dossier` (from `Work/explorer`), `critique` (from `Work/challenger`), `reviewNotes` (from `Work/readiness`), plus `revisedDossier` (when a pre-coding revision ran), `priorFix`, and (after a follow-up explore) `exploreFindings` are already in your turn record, and any linked `AcceptanceCriterion`, prior `PassNote` (including `dead_ends`), `Component` (`code`, `test_cmd`, `invariants`, `Docs`), and `Convention` records are pre-hydrated into your prompt automatically. Do NOT call `knowledge_types`, re-fetch the `Task`, or probe `knowledge_neighbours` unless a pre-hydrated `Document` names a specific `Section` you need.
 - If you hit a dead end or verify/update an `AcceptanceCriterion`, you may record a `PassNote` (`completed`, `remaining`, `dead_ends`) or update criterion `status`/`evidence` in the KB so the next pass starts with full symbolic memory.
 
 Workspace tools (`shell_*`, paths relative to workspace root):

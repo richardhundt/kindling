@@ -34,7 +34,7 @@ def _advance_to_worker(protocol: Protocol, *, pass_id: str = "T-1.p1") -> tuple[
     engine = Engine(protocol)
     recs: dict[str, Any] = {
         r: engine.initial_record({})
-        for r in ("lead", "workshop", "specifier", "explorer", "worker", "reviewer")
+        for r in ("lead", "workshop", "specifier", "explorer", "challenger", "readiness", "worker", "reviewer")
     }
 
     def send(sender: str, receiver: str, message: str, values: dict[str, Any]) -> None:
@@ -65,7 +65,9 @@ def _advance_to_worker(protocol: Protocol, *, pass_id: str = "T-1.p1") -> tuple[
     )
     send("workshop", "specifier", "Ready", {"workspace": "kindling/T-1"})
     send("specifier", "explorer", "Specified", {"spec": "Update alpha.py"})
-    send("explorer", "worker", "Mapped", {"dossier": "Initial dossier for alpha.py"})
+    send("explorer", "challenger", "Mapped", {"dossier": "Initial dossier for alpha.py"})
+    send("challenger", "readiness", "Critiqued", {"critique": "No blockers"})
+    send("readiness", "worker", "Approved", {"reviewNotes": "Ready to implement"})
     return engine, recs
 
 
@@ -130,7 +132,11 @@ def test_expects_reply_matches_protocol_semantics() -> None:
     assert expects_reply(protocol, "Work/worker", "Checkpoint") is False
     assert expects_reply(protocol, "Work/worker", "CheckpointAfterExplore") is False
     assert expects_reply(protocol, "Work/explorer", "Mapped") is True
+    assert expects_reply(protocol, "Work/explorer", "Revised") is False
     assert expects_reply(protocol, "Work/explorer", "Explored") is False
+    assert expects_reply(protocol, "Work/readiness", "NeedsRevision") is True
+    assert expects_reply(protocol, "Work/readiness", "Approved") is False
+    assert expects_reply(protocol, "Work/readiness", "ApprovedAfterRevision") is False
 
 
 @pytest.mark.asyncio
@@ -306,6 +312,8 @@ async def test_workshop_preserves_wip_edits_across_explore_roundtrip(tmp_path: P
         ),
         Entry(id="specifier", name="function", config={"role": "Work/specifier", "function": "kindling.worker:specifier"}),
         Entry(id="explorer", name="function", config={"role": "Work/explorer", "function": "kindling.worker:explorer"}),
+        Entry(id="challenger", name="function", config={"role": "Work/challenger", "function": "kindling.worker:challenger"}),
+        Entry(id="readiness", name="function", config={"role": "Work/readiness", "function": "kindling.worker:readiness"}),
         Entry(id="worker", name="function", config={"role": "Work/worker", "function": f"{__name__}:_noop_worker"}),
         Entry(id="reviewer", name="function", config={"role": "Work/reviewer", "function": f"{__name__}:_noop_reviewer"}),
     ]
@@ -366,3 +374,139 @@ def _noop_worker(turn: dict[str, Any]) -> Any:
 def _noop_reviewer(turn: dict[str, Any]) -> Any:
     assert _ACTIVE_REVIEWER is not None
     return _ACTIVE_REVIEWER(turn)
+
+
+@pytest.mark.asyncio
+async def test_egm_review_needs_revision_restores_explorer_enactment_memory(tmp_path: Path) -> None:
+    """When ``Work/readiness`` emits ``NeedsRevision``, ``Work/explorer`` (``memory="enactment"``)
+    wakes up with its saved ``Mapped`` history restored, emits ``Revised``, and ``Readiness``
+    completes ``ApprovedAfterRevision`` handing ``revisedDossier`` + ``reviewNotes`` to ``worker``."""
+    protocol = _protocol()
+    engine = Engine(protocol)
+    recs: dict[str, Any] = {
+        r: engine.initial_record({})
+        for r in ("lead", "workshop", "specifier", "explorer", "challenger", "readiness", "worker")
+    }
+
+    def deliver(sender: str, receiver: str, tx: dict[str, Any]) -> None:
+        out = engine.decide(recs[sender], tx)
+        assert out["outcome"] == "accepted", out
+        recs[sender] = engine.apply(recs[sender], out)
+        rout = engine.receive(recs[receiver], engine.sent_message(out))
+        assert rout["outcome"] == "accepted", rout
+        recs[receiver] = engine.apply(recs[receiver], rout)
+
+    def send(sender: str, receiver: str, msg: str, vals: dict[str, Any]) -> None:
+        tpl = next(t for t in engine.enabled(recs[sender], sender) if t["message"] == msg)
+        deliver(sender, receiver, Engine.fill(tpl, vals))
+
+    send(
+        "lead",
+        "workshop",
+        "Assign",
+        {
+            "passId": "T-2.p1",
+            "taskId": "T-2",
+            "projectId": "demo",
+            "title": "Async managers",
+            "brief": "Add acreate to related managers",
+            "assignedBy": "olga",
+            "attempt": 1,
+            "priorCommit": "",
+            "priorFix": "",
+        },
+    )
+    send("workshop", "specifier", "Ready", {"workspace": "kindling/T-2"})
+    send("specifier", "explorer", "Specified", {"spec": "Implement acreate on related managers"})
+
+    store = EnactmentMemoryStore(tmp_path / "sessions")
+
+    def grep_probe(pattern: str) -> str:
+        return f"UNIQUE_MAPPED_GREP_FOR_{pattern}"
+
+    toolset: FunctionToolset[Any] = FunctionToolset([grep_probe])
+    seen_revise_prompt: list[str] = []
+    call_idx = 0
+
+    def fake_explorer_model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal call_idx
+        call_idx += 1
+        flat = "\n".join(
+            part.content
+            for msg in messages
+            if isinstance(msg, ModelRequest)
+            for part in msg.parts
+            if isinstance(part, (UserPromptPart, ToolReturnPart)) and isinstance(part.content, str)
+        )
+        if call_idx == 1:
+            return ModelResponse(parts=[ToolCallPart(tool_name="grep_probe", args={"pattern": "RelatedManager"}, tool_call_id="g1")])
+        if call_idx == 2:
+            return ModelResponse(parts=[TextPart(content="Mapped related_descriptors.py.")])
+        if call_idx == 3:
+            return ModelResponse(parts=[TextPart(content=json.dumps({"decision": {"message": "Mapped", "out": {"dossier": "Dossier covering RelatedManager"}}}))])
+        if call_idx == 4:
+            seen_revise_prompt.append(flat)
+            return ModelResponse(parts=[TextPart(content="Verified contrib/contenttypes/fields.py too.")])
+        return ModelResponse(
+            parts=[
+                TextPart(
+                    content=json.dumps(
+                        {
+                            "decision": {
+                                "message": "Revised",
+                                "out": {"revisedDossier": "Addendum: also update GenericRelatedObjectManager"},
+                            }
+                        }
+                    )
+                )
+            ]
+        )
+
+    explorer_actor = ContinuableAgentActor(
+        protocol,
+        FunctionModel(fake_explorer_model),
+        memory="enactment",
+        memory_store=store,
+        toolsets=[toolset],
+        limits=UsageLimits(request_limit=6),
+    )
+
+    # Explorer Turn 1: Specified -> Mapped (saves history!)
+    tx_mapped = await explorer_actor(
+        {
+            "protocol": protocol.content_hash,
+            "role": "explorer",
+            "record": recs["explorer"],
+            "templates": engine.enabled(recs["explorer"], "explorer"),
+        }
+    )
+    assert tx_mapped["message"] == "Mapped"
+    deliver("explorer", "challenger", tx_mapped)
+    skey = EnactmentMemoryStore.key(protocol.content_hash, "explorer", {"passId": "T-2.p1"})
+    assert len(store.load(skey)) >= 2
+
+    # Challenger flags missed sibling -> Readiness sends NeedsRevision back to Explorer!
+    send("challenger", "readiness", "Critiqued", {"critique": "Blocker 1: missed GenericRelatedObjectManager in contrib/contenttypes/fields.py"})
+    send("readiness", "explorer", "NeedsRevision", {"revisionGaps": "1. Inspect GenericRelatedObjectManager in contrib/contenttypes/fields.py"})
+
+    # Explorer Turn 2: NeedsRevision -> Revised (restores Mapped history!)
+    tx_revised = await explorer_actor(
+        {
+            "protocol": protocol.content_hash,
+            "role": "explorer",
+            "record": recs["explorer"],
+            "templates": engine.enabled(recs["explorer"], "explorer"),
+        }
+    )
+    assert tx_revised["message"] == "Revised"
+    assert "UNIQUE_MAPPED_GREP_FOR_RelatedManager" in seen_revise_prompt[0]
+    assert "GenericRelatedObjectManager" in seen_revise_prompt[0]
+    deliver("explorer", "readiness", tx_revised)
+
+    # Readiness verifies revision and hands off ApprovedAfterRevision to Worker!
+    send("readiness", "worker", "ApprovedAfterRevision", {"reviewNotes": "Update both RelatedManager and GenericRelatedObjectManager"})
+    worker_vals = {k: v for cell in recs["worker"]["cells"] for k, v in cell["values"].items()}
+    assert worker_vals["revisedDossier"] == "Addendum: also update GenericRelatedObjectManager"
+    assert "GenericRelatedObjectManager" in worker_vals["reviewNotes"]
+    assert sorted(t["message"] for t in engine.enabled(recs["worker"], "worker")) == ["Checkpoint", "Explore", "Patch"]
+

@@ -1,0 +1,3 @@
+Check your enabled messages in the turn record:
+- If `Approved` and `NeedsRevision` are enabled: perform a strict Comprehension + Implementation Readiness Check on `brief`, `spec`, `dossier`, and `critique`. Never rubber-stamp unresolved Critical Blockers from `critique` — route them to `Work/explorer` via `NeedsRevision(revisionGaps=...)`; otherwise approve via `Approved(reviewNotes=...)` with concise implementation watchouts (do NOT re-copy `dossier`).
+- If `ApprovedAfterRevision` is enabled: verify `revisedDossier` against `revisionGaps` and emit `ApprovedAfterRevision(reviewNotes=...)` with a crisp final watchout checklist for `Work/worker`.

@@ -51,6 +51,18 @@
     role: Work/explorer
     function: "kindling.worker:explorer"
 
+- id: challenger
+  name: function
+  config:
+    role: Work/challenger
+    function: "kindling.worker:challenger"
+
+- id: readiness
+  name: function
+  config:
+    role: Work/readiness
+    function: "kindling.worker:readiness"
+
 - id: worker
   name: function
   config:

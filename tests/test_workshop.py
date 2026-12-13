@@ -107,8 +107,8 @@ async def test_the_worker_begins_after_ready_and_writes_in_its_workspace(with_sh
         assert json.loads(found.removeprefix("found ")) == ["README.md", "docs/board.md"]
         assert wrote == f"wrote {len(board)} characters to docs/board.md"
         assert refused.startswith("refused: ") and "'../outside.md' is outside the workspace" in refused
-        entries = await olga.entries(12, task="T-1")
-        assert sent(entries) == ["Assign", "Ready", "Specified", "Mapped", "Patch", "Sealed"]
+        entries = await olga.entries(16, task="T-1")
+        assert sent(entries) == ["Assign", "Ready", "Specified", "Mapped", "Critiqued", "Approved", "Patch", "Sealed"]
 
         # The file is in the workspace of T-1, and the project's own files are as they were.
         tree = trees(with_shell) / "T-1"
@@ -303,7 +303,7 @@ async def test_the_workshop_asked_twice_for_a_turn_does_its_work_once(tmp_path: 
     git = Git(project)
     containers = Counted(deployment_of(tmp_path / "workspaces"), DOCKER)
     bench = Bench(Directory(tmp_path / "workspaces"), {"small": Repository(path=str(project), check="test -f notes.md")}, tmp_path, containers, 10.0, IMAGE, passes=2)
-    host = Host(SqliteLog.create(tmp_path / "work.log"), [(WORK, role) for role in ("lead", "workshop", "specifier", "explorer", "worker", "reviewer")], MemoryState())
+    host = Host(SqliteLog.create(tmp_path / "work.log"), [(WORK, role) for role in ("lead", "workshop", "specifier", "explorer", "challenger", "readiness", "worker", "reviewer")], MemoryState())
     hash = WORK.content_hash
     keys = {"passId": "T-1.p1"}
 
@@ -332,6 +332,8 @@ async def test_the_workshop_asked_twice_for_a_turn_does_its_work_once(tmp_path: 
 
     send("specifier", "Specified", {"spec": "notes spec"})
     send("explorer", "Mapped", {"dossier": "notes dossier"})
+    send("challenger", "Critiqued", {"critique": "ok"})
+    send("readiness", "Approved", {"reviewNotes": "ok"})
     (tmp_path / "workspaces" / "trees" / "T-1" / "notes.md").write_text("one", encoding="utf-8")
     send("worker", "Patch", {"patch": "notes"})
     sealed_msg = await twice("workshop")

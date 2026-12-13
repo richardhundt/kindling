@@ -78,9 +78,9 @@ async def test_a_parked_turn_is_seen_by_the_lead_and_released_by_the_operator(wi
         [patch] = {template["in"]["patch"] for template in turn["templates"]}
         assert patch.startswith("In The stream: ")
         assert await parked() is None
-        entries = await rita.entries(14, task="T-1")
-        assert [(entry["form"], entry["kind"]) for entry in entries][8:10] == [("host.turn/1", "parked"), ("host.turn/1", "released")]
-        assert sent(entries) == ["Assign", "Ready", "Specified", "Mapped", "Patch", "Sealed"]
+        entries = await rita.entries(18, task="T-1")
+        assert [(entry["form"], entry["kind"]) for entry in entries][12:14] == [("host.turn/1", "parked"), ("host.turn/1", "released")]
+        assert sent(entries) == ["Assign", "Ready", "Specified", "Mapped", "Critiqued", "Approved", "Patch", "Sealed"]
         assert {of_task(entry) for entry in entries} == {"T-1"}
 
 
