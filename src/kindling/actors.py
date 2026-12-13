@@ -34,12 +34,14 @@ from pydantic_ai.usage import UsageLimits
 from tinderbox.actors import AgentActor, Prompts, TurnContext
 from tinderbox.actors.agent import ClosedToolset
 from tinderbox.actors.observing import AgUi, Observe
-from tinderbox.host import Actor
+from tinderbox.host import Actor, Turn
 from tinderbox.runtime import AgentConfig, AgentRole, Runtime, Toolsets
 from tinderbox.service import KnowledgeService
 
 from kindling.capabilities import PassBudgetCapability
 from kindling.hydration import KbHydrationCapability, render_ontology_summary
+from kindling.memory import EnactmentMemoryStore, MemoryMode, expects_reply
+from kindling.roles import PeerDirectoryCapability, RoleCard, RoleDirectory
 from kindling.skills import SkillCatalog
 from kindling.slice import SliceDepthCapability, SliceInfo
 from kindling.workshop import WorkshopInfo
@@ -266,11 +268,148 @@ def _has_knowledge_toolset(toolsets: Toolsets, role: str) -> bool:
     return False
 
 
-class SkillAwareAgentRole(AgentRole):
-    """``AgentRole`` subclass adding ``SkillCatalog`` indexing and ``KbHydrationCapability``."""
+def _enactment_session_key(protocol: Protocol, context: TurnContext) -> str | None:
+    templates = context.turn.get("templates") or []
+    if not templates:
+        return None
+    keys = templates[0].get("keys")
+    role = context.turn.get("role")
+    if not isinstance(keys, Mapping) or not isinstance(role, str):
+        return None
+    return EnactmentMemoryStore.key(protocol.content_hash, role, keys)
 
-    needs = (Runtime, Toolsets, SkillCatalog, KnowledgeService, WorkshopInfo)
-    kind: ClassVar[type[AgentActor]] = AgentActor
+
+RESUME_WORK_PROMPT = (
+    "A protocol reply has arrived in your updated enactment record above. "
+    "Your previous working state and any edits committed before your request are intact. "
+    "Incorporate the new reply, finish any remaining edits and verification, and conclude cleanly."
+)
+
+
+class ContinuableAgentActor(AgentActor):
+    """``AgentActor`` supporting explicit ``goldfish`` vs. ``enactment`` memory continuity.
+
+    - ``memory="goldfish"`` (default): stateless fresh context on every turn.
+    - ``memory="enactment"``: persists trimmed Pydantic AI ``message_history`` when
+      emitting a message that expects a protocol reply (e.g. ``Explore`` → ``Explored``),
+      hydrates that history when the reply arrives, and clears it on terminal messages.
+    """
+
+    def __init__(
+        self,
+        protocol: Protocol,
+        model: Model | str,
+        *,
+        memory: MemoryMode = "goldfish",
+        memory_store: EnactmentMemoryStore | None = None,
+        brief: str = "",
+        instructions: Mapping[str, str] | None = None,
+        prompts: Prompts | None = None,
+        tools: Sequence[Tool[TurnContext] | Callable[..., Any]] = (),
+        toolsets: Sequence[AbstractToolset[TurnContext]] | Callable[[], Sequence[AbstractToolset[TurnContext]]] = (),
+        limits: UsageLimits | None = None,
+        attempts: int = 3,
+        settings: ModelSettings | None = None,
+        observe: Observe | None = None,
+        events: AgUi | None = None,
+        capabilities: Sequence[AbstractCapability[TurnContext]] = (),
+        harness: Mapping[str, Any] | Callable[[], Mapping[str, Any]] | None = None,
+    ) -> None:
+        super().__init__(
+            protocol,
+            model,
+            brief=brief,
+            instructions=instructions,
+            prompts=prompts,
+            tools=tools,
+            toolsets=toolsets,
+            limits=limits,
+            attempts=attempts,
+            settings=settings,
+            observe=observe,
+            events=events,
+            capabilities=capabilities,
+            harness=harness,
+        )
+        self.memory: MemoryMode = memory
+        self._memory_store = memory_store
+
+    async def work_with_history(
+        self,
+        context: TurnContext,
+        prior_history: Sequence[ModelMessage],
+    ) -> list[ModelMessage]:
+        if not prior_history:
+            return await super().work(context)
+        if self.limits.request_limit == 0:
+            return list(prior_history)
+        resume_prompt = self.prompts.turn(context) + "\n\n" + RESUME_WORK_PROMPT
+        with capture_run_messages() as messages:
+            try:
+                await self.run_step(
+                    self.worker,
+                    context,
+                    "work",
+                    resume_prompt,
+                    message_history=list(prior_history),
+                    usage_limits=self.limits,
+                    toolsets=list(context.toolsets) or None,
+                )
+            except UsageLimitExceeded:
+                trimmed = self.trim_incomplete_messages(messages)
+                new_part = trimmed[len(prior_history) :]
+                if not any(isinstance(message, ModelResponse) for message in new_part):
+                    raise
+                return trimmed
+        return self.trim_incomplete_messages(messages)
+
+    async def __call__(self, turn: Turn) -> Any:
+        if self.memory != "enactment" or self._memory_store is None:
+            return await super().__call__(turn)
+        from pydantic_ai.exceptions import UnexpectedModelBehavior
+        from tinderbox.actors.agent import NoMessageError, validate_turn
+
+        context = self.context(validate_turn(self.protocol, turn))
+        if self._harness is not None:
+            metadata = self._harness() if callable(self._harness) else self._harness
+            await self.notify_observer(context, self.events.harness_event(metadata))
+        skey = _enactment_session_key(self.protocol, context)
+        prior = self._memory_store.load(skey) if skey is not None else []
+        try:
+            history = await self.work_with_history(context, prior)
+            tx = await self.decide(context, history)
+        except UnexpectedModelBehavior as error:
+            raise NoMessageError(turn["role"], str(error)) from error
+        if skey is not None:
+            sent_name = tx.get("message") if isinstance(tx, Mapping) else None
+            turn_role = context.turn.get("role")
+            if (
+                isinstance(sent_name, str)
+                and isinstance(turn_role, str)
+                and expects_reply(self.protocol, turn_role, sent_name)
+                and history
+            ):
+                self._memory_store.save(skey, history)
+            else:
+                self._memory_store.clear(skey)
+        return tx
+
+
+class KindlingAgentConfig(AgentConfig):
+    """``AgentConfig`` extended with peer-facing ``role_card`` and per-role ``memory`` mode."""
+
+    role_card: RoleCard | str | None = None
+    """Optional peer-facing description shown to protocol peers that can message this role."""
+    memory: MemoryMode = "goldfish"
+    """Per-role memory policy: ``goldfish`` (fresh context per turn) or ``enactment`` (restore history on protocol replies)."""
+
+
+class SkillAwareAgentRole(AgentRole, Plugin[KindlingAgentConfig]):
+    """``AgentRole`` subclass adding ``SkillCatalog``, ``KbHydrationCapability``, ``RoleDirectory``, and ``EnactmentMemoryStore``."""
+
+    needs = (Runtime, Toolsets, SkillCatalog, KnowledgeService, WorkshopInfo, RoleDirectory, EnactmentMemoryStore)
+    kind: ClassVar[type[AgentActor]] = ContinuableAgentActor
+    config: KindlingAgentConfig  # type: ignore[assignment]
 
     def _hidden_tool_names(self, catalog: SkillCatalog, *, has_kb_tools: bool) -> frozenset[str]:
         # Tier-0 ontology schema is already injected into the brief whenever KB tools
@@ -294,22 +433,54 @@ class SkillAwareAgentRole(AgentRole):
                 parts.append(kb_schema)
         return "\n\n".join(parts)
 
+    def _harness_with_roles(
+        self,
+        toolsets: Toolsets,
+        prompts: Prompts,
+        protocol: Protocol,
+        directory: RoleDirectory,
+    ) -> dict[str, Any]:
+        meta = self.harness_metadata(toolsets, prompts)
+        role_fp = directory.fingerprint_for(protocol, self.config.role)
+        extra = json.dumps(
+            {
+                "base": meta["harness_hash"],
+                "memory": self.config.memory,
+                "roles": role_fp,
+            },
+            sort_keys=True,
+        ).encode("utf-8")
+        meta["harness_hash"] = f"sha256:{hashlib.sha256(extra).hexdigest()}"
+        meta["memory"] = self.config.memory
+        meta["role_cards_hash"] = role_fp
+        return meta
+
     def actor(self, ctx: Context, protocol: Protocol, role: str) -> Actor:
         config = self.config
         toolsets = ctx.get(Toolsets)
         catalog = ctx.get(SkillCatalog)
         knowledge = ctx.get(KnowledgeService)
         workshop = ctx.get(WorkshopInfo)
+        directory = ctx.get(RoleDirectory)
+        memory_store = ctx.get(EnactmentMemoryStore)
+        directory.register(config.role, config.role_card)
         prompts = self.prompts(ctx.root)
         effective_settings = dict(config.settings)
         if config.limits.max_tokens is not None and "max_tokens" not in effective_settings:
             effective_settings["max_tokens"] = config.limits.max_tokens
         has_kb = _has_knowledge_toolset(toolsets, config.role)
         hide_names = self._hidden_tool_names(catalog, has_kb_tools=has_kb)
-        caps = [*self.capabilities(ctx), KbHydrationCapability(knowledge), PassBudgetCapability(workshop.passes)]
-        return self.kind(
+        caps = [
+            *self.capabilities(ctx),
+            KbHydrationCapability(knowledge),
+            PeerDirectoryCapability(directory),
+            PassBudgetCapability(workshop.passes),
+        ]
+        return ContinuableAgentActor(
             protocol,
             self.model(),
+            memory=config.memory,
+            memory_store=memory_store,
             brief=self._effective_brief(catalog, ontology=knowledge.knowledge.ontology, has_kb_tools=has_kb),
             instructions=config.instructions,
             prompts=prompts,
@@ -319,14 +490,14 @@ class SkillAwareAgentRole(AgentRole):
             settings=cast(ModelSettings, effective_settings) if effective_settings else None,
             observe=ctx.get(Runtime).emit_agent_event,
             capabilities=caps,
-            harness=lambda: self.harness_metadata(toolsets, prompts),
+            harness=lambda: self._harness_with_roles(toolsets, prompts, protocol, directory),
         )
 
 
 class SliceAwareAgentRole(SkillAwareAgentRole):
     """``SkillAwareAgentRole`` extended with ``SliceDepthCapability`` for ``Slice/specifier``, ``Slice/worker``, and ``Slice/reducer``."""
 
-    needs = (Runtime, Toolsets, SkillCatalog, KnowledgeService, WorkshopInfo, SliceInfo)
+    needs = (Runtime, Toolsets, SkillCatalog, KnowledgeService, WorkshopInfo, SliceInfo, RoleDirectory, EnactmentMemoryStore)
 
     def _hidden_tool_names(self, catalog: SkillCatalog, *, has_kb_tools: bool) -> frozenset[str]:
         hidden = set(super()._hidden_tool_names(catalog, has_kb_tools=has_kb_tools))
@@ -363,6 +534,9 @@ class SliceAwareAgentRole(SkillAwareAgentRole):
         knowledge = ctx.get(KnowledgeService)
         workshop = ctx.get(WorkshopInfo)
         slice_info = ctx.get(SliceInfo)
+        directory = ctx.get(RoleDirectory)
+        memory_store = ctx.get(EnactmentMemoryStore)
+        directory.register(config.role, config.role_card)
         prompts = self.prompts(ctx.root)
         effective_settings = dict(config.settings)
         if config.limits.max_tokens is not None and "max_tokens" not in effective_settings:
@@ -372,11 +546,14 @@ class SliceAwareAgentRole(SkillAwareAgentRole):
         caps = [
             *self.capabilities(ctx),
             KbHydrationCapability(knowledge),
+            PeerDirectoryCapability(directory),
             SliceDepthCapability(slice_info, catalog=catalog, role=config.role, workshop=workshop),
         ]
-        return self.kind(
+        return ContinuableAgentActor(
             protocol,
             self.model(),
+            memory=config.memory,
+            memory_store=memory_store,
             brief=self._effective_brief(catalog, ontology=knowledge.knowledge.ontology, has_kb_tools=has_kb),
             instructions=config.instructions,
             prompts=prompts,
@@ -386,7 +563,7 @@ class SliceAwareAgentRole(SkillAwareAgentRole):
             settings=cast(ModelSettings, effective_settings) if effective_settings else None,
             observe=ctx.get(Runtime).emit_agent_event,
             capabilities=caps,
-            harness=lambda: self.harness_metadata(toolsets, prompts),
+            harness=lambda: self._harness_with_roles(toolsets, prompts, protocol, directory),
         )
 
 
@@ -445,7 +622,7 @@ class SpecThenImplementRole(AgentRole, Plugin[SpecThenImplementConfig]):
         return meta
 
 
-class ExploreThenImplementConfig(AgentConfig):
+class ExploreThenImplementConfig(KindlingAgentConfig):
     """Configuration for ``ExploreThenImplementRole``, adding ``explore_limit``."""
 
     explore_limit: int = 12
@@ -457,7 +634,7 @@ class ExploreThenImplementRole(SkillAwareAgentRole, Plugin[ExploreThenImplementC
     (Stage 1: repo-wide sibling/convention/test cartography) followed by a fresh-context
     ``Implementer`` Goldfish (Stage 2: edit + ``shell_run`` verification)."""
 
-    needs = (Runtime, Toolsets, SkillCatalog, KnowledgeService, WorkshopInfo)
+    needs = (Runtime, Toolsets, SkillCatalog, KnowledgeService, WorkshopInfo, RoleDirectory, EnactmentMemoryStore)
     kind: ClassVar[type[AgentActor]] = SpecThenImplementActor
     config: ExploreThenImplementConfig  # type: ignore[assignment]
 
@@ -467,13 +644,20 @@ class ExploreThenImplementRole(SkillAwareAgentRole, Plugin[ExploreThenImplementC
         catalog = ctx.get(SkillCatalog)
         knowledge = ctx.get(KnowledgeService)
         workshop = ctx.get(WorkshopInfo)
+        directory = ctx.get(RoleDirectory)
+        directory.register(config.role, config.role_card)
         prompts = self.prompts(ctx.root)
         effective_settings = dict(config.settings)
         if config.limits.max_tokens is not None and "max_tokens" not in effective_settings:
             effective_settings["max_tokens"] = config.limits.max_tokens
         has_kb = _has_knowledge_toolset(toolsets, config.role)
         hide_names = self._hidden_tool_names(catalog, has_kb_tools=has_kb)
-        caps = [*self.capabilities(ctx), KbHydrationCapability(knowledge), PassBudgetCapability(workshop.passes)]
+        caps = [
+            *self.capabilities(ctx),
+            KbHydrationCapability(knowledge),
+            PeerDirectoryCapability(directory),
+            PassBudgetCapability(workshop.passes),
+        ]
         return SpecThenImplementActor(
             protocol,
             self.model(),

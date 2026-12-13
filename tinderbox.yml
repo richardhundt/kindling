@@ -204,11 +204,13 @@
           - {entity: Task, id: taskId, set: {pass_id: passId, attempt: attempt, assigned_by: assignedBy}}
         Specified:
           - {entity: Task, id: taskId, set: {spec: spec}}
-        Explored:
+        Mapped:
           - {entity: Task, id: taskId, set: {dossier: dossier}}
         Unavailable:
           - {entity: Task, id: taskId, set: {reason: reason, outcome: outcome}}
         Patch:
+          - {entity: Task, id: taskId, set: {patch: patch}}
+        PatchAfterExplore:
           - {entity: Task, id: taskId, set: {patch: patch}}
         Checkpointed:
           - {entity: Task, id: taskId, set: {commit: commit, fix: checkpoint, outcome: outcome}}

@@ -54,7 +54,7 @@ def _sample_turn(protocol: Protocol) -> dict[str, Any]:
     specified = Engine.fill(spec_tpl, {"spec": "Update alpha.py line 10"})
     spec_sent = engine.sent_message(engine.decide(spec_rec, specified))
     exp_rec = engine.apply(empty, engine.receive(empty, spec_sent))
-    exp_tpl = next(t for t in engine.enabled(exp_rec, "explorer") if t["message"] == "Explored")
+    exp_tpl = next(t for t in engine.enabled(exp_rec, "explorer") if t["message"] == "Mapped")
     explored = Engine.fill(exp_tpl, {"dossier": "Dossier for alpha.py"})
     exp_sent = engine.sent_message(engine.decide(exp_rec, explored))
     worker_rec = engine.apply(empty, engine.receive(empty, exp_sent))

@@ -49,8 +49,17 @@ Resolve every acceptance criterion in the problem-space specification with a min
 - **Dead ends ruled out:** <approaches already tested that failed>
 ```
 
+## Decide Locally vs. Escalate (`Explore`)
+When `Explore` is enabled (at most once per pass, before `Patch`/`Checkpoint`):
+- **Decide locally (do NOT escalate)** when the file path is already in `dossier`, a single quick `shell_read_file` answers your question, or a failing test traceback clearly points to a typo/logic bug in your own edit.
+- **Escalate via `Explore(exploreQuery=...)` to `Work/explorer`** when you encounter:
+  - an unexpected caller, subclass, or sibling module outside your current `dossier`,
+  - an unfamiliar repository-wide convention/sentinel/mapping rule you need verified across sibling files, or
+  - a surprise regression in another test module whose root cause requires repo-wide tracing.
+- Write a **concrete `exploreQuery`** naming the exact symbol, error message, or hypothesis to investigate. Your working context and any edits already written to disk are preserved automatically and restored when `Work/explorer` replies via `Explored`.
+
 ## Guidelines
-- **Explore thoroughly on entry into solution space:** never assume the specification's entry map is exhaustive — grep repo-wide for sibling classes, callers, and established module conventions before editing.
+- **Trust and extend the dossier:** implement across ALL affected files and sibling implementations listed in `dossier` (and any `exploreFindings`), and never weaken protected existing regression tests.
 - **Verify experimentally:** use `shell_run` early to test hypotheses and run the full affected test suite to catch regressions.
 - **Stay strictly in scope:** change only files required by the acceptance criteria and keep existing tests intact.
-- **Checkpoint cleanly when stuck:** if tests still fail near the turn budget, emit `Checkpoint` with concrete dead ends so a fresh Pass 2 can converge quickly instead of submitting a broken `Patch`.
+- **Checkpoint cleanly when stuck:** if tests still fail near the turn budget, emit `Checkpoint` (or `CheckpointAfterExplore`) with concrete dead ends so a fresh Pass 2 can converge quickly instead of submitting a broken `Patch`.

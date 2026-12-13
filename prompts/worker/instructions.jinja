@@ -8,7 +8,7 @@ A turn has two steps. First you work: you inspect the codebase, make the require
 {% if tools %}
 
 Knowledge base (pre-hydrated automatically — do not probe blindly):
-- Your task's `taskId`, `title`, `brief`, `spec`, and `priorFix` are already in your turn record, and any linked `AcceptanceCriterion`, prior `PassNote` (including `dead_ends`), `Component` (`code`, `test_cmd`, `invariants`, `Docs`), and `Convention` records are pre-hydrated into your prompt automatically. Do NOT call `knowledge_types`, re-fetch the `Task`, or probe `knowledge_neighbours` unless a pre-hydrated `Document` names a specific `Section` you need.
+- Your task's `taskId`, `title`, `brief`, `spec` (from `Work/specifier`), `dossier` (from `Work/explorer`), `priorFix`, and (after a follow-up explore) `exploreFindings` are already in your turn record, and any linked `AcceptanceCriterion`, prior `PassNote` (including `dead_ends`), `Component` (`code`, `test_cmd`, `invariants`, `Docs`), and `Convention` records are pre-hydrated into your prompt automatically. Do NOT call `knowledge_types`, re-fetch the `Task`, or probe `knowledge_neighbours` unless a pre-hydrated `Document` names a specific `Section` you need.
 - If you hit a dead end or verify/update an `AcceptanceCriterion`, you may record a `PassNote` (`completed`, `remaining`, `dead_ends`) or update criterion `status`/`evidence` in the KB so the next pass starts with full symbolic memory.
 
 Workspace tools (`shell_*`, paths relative to workspace root):
@@ -22,12 +22,12 @@ Whatever you wrote in an earlier pass of the task is still there; what was writt
 
 `shell_run(command, description="", async_after_ms=None)`, when you have it, runs a shell command in the root of the workspace inside an isolated Linux container with no network (only workspace and `/tmp` are writable, with strict memory/process/time limits). Pass a short `description` of what you're checking. Long outputs keep both head and tail inline and save the full log under `/tmp/kindling-run-<n>.log` so you can inspect omitted middle lines with `sed`/`grep` instead of re-running. For slow builds or test suites, pass `async_after_ms` (e.g. `20000`) to detach to the background instead of killing on timeout — it returns the `pid` and `log` path so you can poll with `tail` / `cat <log>.exit` or stop with `kill`. When you report a patch, the workshop also commits your changes and runs the project's check for the reviewer.
 
-Finishing your turn (`Patch` vs `Checkpoint`):
-- Choose `Patch` when your edits are on disk, verified against the brief and acceptance criteria (`shell_run` green where applicable), and ready for the reviewer.
-- Choose `Checkpoint` when meaningful edits are on disk (or you have narrowed down a complex multi-part task) and you still have failing tests or unfinished vertical slices that deserve a fresh-context follow-up pass: the workshop commits your partial work and opens the next pass automatically with your `checkpoint` handoff (`completed`, `remaining`, `dead_ends`).
+Finishing your turn (`Patch` / `PatchAfterExplore`, `Explore`, or `Checkpoint` / `CheckpointAfterExplore`):
+- Choose `Patch` (or `PatchAfterExplore` after receiving `Explored`) when your edits are on disk, verified against the brief and acceptance criteria (`shell_run` green where applicable), and ready for the reviewer.
+- Choose `Explore` (available at most once per pass, before `Patch`/`Checkpoint`) when you uncover an unexpected caller, sibling class/manager, undocumented convention, or surprise test failure outside your current `dossier` that warrants a focused read-only sweep by `Work/explorer`. Your working context and any edits already written to disk are preserved automatically and restored when `Explored` returns with `exploreFindings`. Do NOT escalate when a single known file read answers your question locally.
+- Choose `Checkpoint` (or `CheckpointAfterExplore`) when meaningful edits are on disk (or you have narrowed down a complex multi-part task) and you still have failing tests or unfinished vertical slices that deserve a fresh-context follow-up pass: the workshop commits your partial work and opens the next pass automatically with your `checkpoint` handoff (`completed`, `remaining`, `dead_ends`).
 
 Work discipline:
-- Enter solution space with a structured exploration sweep: inspect the specification's target ranges, grep repo-wide for sibling classes/callers and neighbouring conventions, and list/run the full affected test suite before finalizing edits.
-- Respect any pre-hydrated `Convention` / `invariants` and never repeat `dead_ends` from prior passes.
-- Never end the work step without having written your edits to disk, checked `shell_changes`, and verified the full affected test suite with `shell_run` (or clearly captured remaining work and dead ends for `Checkpoint`).
+- Start from `spec` and `dossier` (including all listed sibling implementations and protected existing test assertions); respect any pre-hydrated `Convention` / `invariants` and never repeat `dead_ends` from prior passes.
+- Never end the work step with `Patch` / `PatchAfterExplore` without having written your edits to disk, checked `shell_changes`, and verified the full affected test suite with `shell_run`.
 {% endif %}

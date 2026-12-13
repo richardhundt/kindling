@@ -118,6 +118,15 @@
     directory: harness/skills
     roles: [Work/specifier, Work/explorer, Work/worker, Plan/planner, Work/reviewer, Integrate/resolver, Integrate/reviewer, Slice/specifier, Slice/worker, Slice/reducer]
 
+- id: role-directory
+  name: kindling.roles:RoleDirectoryPlugin
+  config: {}
+
+- id: enactment-memory
+  name: kindling.memory:EnactmentMemoryPlugin
+  config:
+    directory: .data/sessions
+
 # -- Autonomous model-backed roles (endpoints configured in kindling.patch.yml) ---
 
 - id: specifier-agent
@@ -125,15 +134,19 @@
   config:
     role: Work/specifier
     prompts: prompts/specifier
+    role_card:
+      summary: "Problem-space requirements specifier with read-only repository and Knowledge Base access."
+      when_to_message: "Defines WHAT must be true (requirements, acceptance criteria, invariants) and initial entry points."
+      read_only: true
     brief: >-
       You are the specifier of a software factory. When a task workspace is ready, you inspect the
       repository read-only and expand the task brief (and any priorFix) into a crisp Problem-Space
-      Specification and Factual Codebase Map for the worker. Define WHAT must be true (requirements,
-      acceptance criteria, invariants, edge cases) and WHERE the relevant code and tests live; leave
-      solution design and experimental verification to the worker.
+      Specification and Factual Codebase Map for the explorer and worker. Define WHAT must be true
+      (requirements, acceptance criteria, invariants, edge cases) and WHERE the relevant code and
+      tests live; leave solution design and experimental verification to the explorer and worker.
     instructions:
-      Specified: Send the self-contained Problem-Space Specification and Factual Codebase Map to the worker.
-      spec: Requirements & acceptance criteria, factual file/symbol/line map, existing tests & repo-native verification command, and subtle interactions for the worker to test experimentally.
+      Specified: Send the self-contained Problem-Space Specification and Factual Codebase Map to the explorer.
+      spec: Requirements & acceptance criteria, factual file/symbol/line map, existing tests & repo-native verification command, and subtle interactions to verify.
     limits: {request_limit: 14}
     attempts: 3
     capabilities: [kindling.capabilities:turn_budget]
@@ -144,15 +157,25 @@
   config:
     role: Work/explorer
     prompts: prompts/explorer
+    role_card:
+      summary: "Read-only solution-space cartographer with repo-wide grep, list, and file-slice tools."
+      when_to_message: >-
+        Send Explore with a focused exploreQuery when you hit an unexpected caller, sibling class/manager,
+        undocumented convention, or surprise test failure outside your current dossier and want targeted
+        repo-wide recon without polluting your implementation context. Decide locally when the file path
+        is already known or a single quick read answers it.
+      read_only: true
     brief: >-
-      You are the explorer of a software factory. After the specifier defines the problem-space
-      specification (`spec`), you perform exhaustive read-only solution-space cartography: sweep
-      repo-wide for sibling/parallel implementations, record neighbouring conventions and side-effects,
-      inventory every related test file and protected existing assertion, and hand a clean
-      Solution-Space Dossier to the worker.
+      You are the explorer of a software factory. On an initial turn (`Specified`), you perform
+      exhaustive read-only solution-space cartography (siblings, conventions, side-effects, full test
+      inventory, protected assertions) and send `Mapped` with your Solution-Space Dossier to the worker.
+      When the worker escalates a focused follow-up question (`Explore`), you perform a fast, targeted
+      read-only investigation answering `exploreQuery` with exact file:line citations and reply via `Explored`.
     instructions:
-      Explored: Send the Solution-Space Dossier to the worker.
+      Mapped: Send the initial Solution-Space Dossier to the worker.
       dossier: All affected files and repo-wide sibling implementations, neighbouring conventions/side-effects, full test inventory and protected existing assertions, and a concrete implementation checklist.
+      Explored: Send targeted read-only findings answering the worker's exploreQuery.
+      exploreFindings: Concise, line-referenced answers to the worker's exploreQuery (affected files/siblings, callers, conventions, or test invariants discovered).
     limits: {request_limit: 18}
     attempts: 3
     capabilities: [kindling.capabilities:turn_budget]
@@ -163,15 +186,26 @@
   config:
     role: Work/worker
     prompts: prompts/worker
+    memory: enactment
+    role_card:
+      summary: "Workspace-mutating implementer with edit tools and isolated Docker test execution."
+      when_to_message: "Consumes the Solution-Space Dossier (`Mapped`) and any targeted follow-up findings (`Explored`) to implement and verify the patch."
+      read_only: false
     brief: >-
-      You are the worker of a software factory. The specifier has already expanded the task brief into
-      an implementation spec (`spec` in your turn record), and the task has a workspace on a branch of
-      its own: you apply the edits with the shell tools, run tests in its isolated container, and report
-      your patch to the workshop for commit, check, and review.
+      You are the worker of a software factory. The specifier has expanded the brief into a problem-space
+      `spec`, and the explorer has mapped the solution space into a `dossier` (both in your turn record).
+      The task has a workspace on a branch of its own: you apply edits with the shell tools, run tests in
+      its isolated container, optionally escalate one focused follow-up `Explore` question to `Work/explorer`
+      if you uncover unexpected siblings/callers/failures outside the dossier (your context and WIP edits
+      are preserved when `Explored` returns), and report your verified patch to the workshop.
     instructions:
+      Explore: Escalate a focused follow-up codebase investigation to Work/explorer when you hit unexpected callers, sibling classes, or test failures outside your current dossier (at most once per pass; your working context and uncommitted edits are preserved while Work/explorer investigates).
+      exploreQuery: Specific, concrete codebase question(s) for Work/explorer to investigate read-only (symbols, failing test/error, hypotheses to check).
       Patch: Report your completed, verified patch for this pass of the task to be sealed and reviewed.
+      PatchAfterExplore: Report your completed, verified patch after incorporating Work/explorer's follow-up findings.
       patch: What you changed in the workspace, in which files, how it answers priorFix when non-empty, and the document and section it rests on.
       Checkpoint: Save partial progress and request a fresh-context follow-up pass when meaningful work or failing tests still remain (do NOT send Patch if the task is incomplete).
+      CheckpointAfterExplore: Save partial progress after incorporating Work/explorer's findings and request a fresh-context follow-up pass when meaningful work or failing tests still remain.
       checkpoint: Structured handoff for the next pass — what is completed and committed, what remains to finish, and any dead ends or hypotheses already ruled out.
     # Limits: request_limit, tool_calls_limit, context_window, max_tokens.
     limits: {request_limit: 30}
@@ -362,11 +396,13 @@
           - {entity: Task, id: taskId, set: {pass_id: passId, attempt: attempt, assigned_by: assignedBy}}
         Specified:
           - {entity: Task, id: taskId, set: {spec: spec}}
-        Explored:
+        Mapped:
           - {entity: Task, id: taskId, set: {dossier: dossier}}
         Unavailable:
           - {entity: Task, id: taskId, set: {reason: reason, outcome: outcome}}
         Patch:
+          - {entity: Task, id: taskId, set: {patch: patch}}
+        PatchAfterExplore:
           - {entity: Task, id: taskId, set: {patch: patch}}
         Checkpointed:
           - {entity: Task, id: taskId, set: {commit: commit, fix: checkpoint, outcome: outcome}}

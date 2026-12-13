@@ -64,7 +64,7 @@ async def test_passes_1_return_ends_immediately(tmp_path: Path) -> None:
             assert await outcome(olga, "T-1") == "not_done"
             assert not (trees(deployment) / "T-1").exists()
             assert (await olga.client.get("/record", params={"keys": json.dumps({"passId": "T-1.p2"})})).status_code == 404
-            assert sent(await olga.entries(16, task="T-1")) == ["Assign", "Ready", "Specified", "Explored", "Patch", "Sealed", "Return", "Returned"]
+            assert sent(await olga.entries(16, task="T-1")) == ["Assign", "Ready", "Specified", "Mapped", "Patch", "Sealed", "Return", "Returned"]
 
 
 async def test_passes_2_return_opens_second_pass_and_exhausts(tmp_path: Path) -> None:
@@ -227,7 +227,7 @@ async def test_crash_safe_pass_continuation_on_restart(tmp_path: Path) -> None:
         assert _word(host.submit("workshop", await bench(turn))) == "accepted"
 
         send("specifier", "Specified", {"spec": "pass 1 spec"})
-        send("explorer", "Explored", {"dossier": "pass 1 dossier"})
+        send("explorer", "Mapped", {"dossier": "pass 1 dossier"})
         (data / "workspaces" / "trees" / "T-1" / "recovered.txt").write_text("from pass 1\n", encoding="utf-8")
         send("worker", "Patch", {"patch": "pass 1 patch"})
 

@@ -5,11 +5,14 @@ roleType Service
 /// that it is ready; the specifier expands the brief into a problem-space specification
 /// (`Specified`) handed to the explorer; the explorer performs read-only solution-space
 /// cartography (siblings, conventions, full test inventory) and hands a clean dossier
-/// (`Explored`) to the worker in a fresh context; the worker
-/// either reports a patch to the workshop (which commits it, runs the project's check on it,
-/// and passes it on to the reviewer with the commit's id and the check's result) or
-/// checkpoints partial progress (`Checkpoint` -> `Checkpointed`, which commits the worktree
-/// and either opens a fresh-context follow-up pass when within budget or ends `not_done`).
+/// (`Mapped`) to the worker in a fresh context; the worker either proceeds directly to
+/// `Patch`/`Checkpoint`, or escalates a focused follow-up question (`Explore`) back to
+/// `explorer`, receives read-only findings (`Explored`), and finishes with
+/// `PatchAfterExplore`/`CheckpointAfterExplore`.  A patch goes to the workshop (which
+/// commits it, runs the project's check on it, and passes it on to the reviewer with the
+/// commit's id and the check's result); a checkpoint saves partial progress (`Checkpointed`,
+/// which commits the worktree and either opens a fresh-context follow-up pass when within
+/// budget or ends `not_done`).
 /// On a sealed patch, the reviewer takes that commit, returns it with what to fix, or drops
 /// it.  A take goes to the workshop, which merges it; a return goes to the workshop, which
 /// either keeps the workspace alive (`outcome = "fixes"`, after which the workshop opens the
@@ -41,6 +44,8 @@ protocol Work {
     workspace: String @private;
     spec: String @private;
     dossier: String @private;
+    exploreQuery: String @private;
+    exploreFindings: String @private;
     reason: String @private;
     patch: String @private;
     checkpoint: String @private;
@@ -93,7 +98,7 @@ protocol Work {
     }
 
     /// Solution-space cartography dossier produced read-only by the explorer for the worker.
-    explorer -> worker.Explored {
+    explorer -> worker.Mapped {
       in passId;
       in taskId;
       in title;
@@ -106,6 +111,30 @@ protocol Work {
       out dossier;
     }
 
+    /// Targeted follow-up exploration requested mid-implementation by the worker.
+    worker -> explorer.Explore {
+      in passId;
+      in taskId;
+      in title;
+      in brief;
+      in attempt;
+      in workspace;
+      in spec;
+      in dossier;
+      out exploreQuery;
+      nil patch;
+      nil checkpoint;
+    }
+
+    /// Targeted read-only exploration findings returned by the explorer to the worker.
+    explorer -> worker.Explored {
+      in passId;
+      in taskId;
+      in workspace;
+      in exploreQuery;
+      out exploreFindings;
+    }
+
     /// The task's workspace cannot be made, and why: the pass ends as not done.
     workshop -> lead.Unavailable {
       in passId;
@@ -116,7 +145,7 @@ protocol Work {
       nil workspace;
     }
 
-    /// Report the patch: what was changed in the workspace.
+    /// Report the patch directly without a follow-up exploration: what was changed in the workspace.
     worker -> workshop.Patch {
       in passId;
       in taskId;
@@ -130,9 +159,27 @@ protocol Work {
       in dossier;
       out patch;
       nil checkpoint;
+      nil exploreQuery;
     }
 
-    /// Save partial work and request a fresh-context follow-up pass when more work remains.
+    /// Report the patch after receiving follow-up exploration findings from the explorer.
+    worker -> workshop.PatchAfterExplore {
+      in passId;
+      in taskId;
+      in title;
+      in brief;
+      in attempt;
+      in priorCommit;
+      in priorFix;
+      in workspace;
+      in spec;
+      in dossier;
+      in exploreFindings;
+      out patch;
+      nil checkpoint;
+    }
+
+    /// Save partial work directly and request a fresh-context follow-up pass when more work remains.
     worker -> workshop.Checkpoint {
       in passId;
       in taskId;
@@ -144,6 +191,24 @@ protocol Work {
       in workspace;
       in spec;
       in dossier;
+      out checkpoint;
+      nil patch;
+      nil exploreQuery;
+    }
+
+    /// Save partial work after receiving follow-up exploration findings and request a follow-up pass.
+    worker -> workshop.CheckpointAfterExplore {
+      in passId;
+      in taskId;
+      in title;
+      in brief;
+      in attempt;
+      in priorCommit;
+      in priorFix;
+      in workspace;
+      in spec;
+      in dossier;
+      in exploreFindings;
       out checkpoint;
       nil patch;
     }

@@ -108,7 +108,7 @@ async def test_the_worker_begins_after_ready_and_writes_in_its_workspace(with_sh
         assert wrote == f"wrote {len(board)} characters to docs/board.md"
         assert refused.startswith("refused: ") and "'../outside.md' is outside the workspace" in refused
         entries = await olga.entries(12, task="T-1")
-        assert sent(entries) == ["Assign", "Ready", "Specified", "Explored", "Patch", "Sealed"]
+        assert sent(entries) == ["Assign", "Ready", "Specified", "Mapped", "Patch", "Sealed"]
 
         # The file is in the workspace of T-1, and the project's own files are as they were.
         tree = trees(with_shell) / "T-1"
@@ -331,7 +331,7 @@ async def test_the_workshop_asked_twice_for_a_turn_does_its_work_once(tmp_path: 
     assert git.out("worktree", "list").count("kindling/T-1") == 1
 
     send("specifier", "Specified", {"spec": "notes spec"})
-    send("explorer", "Explored", {"dossier": "notes dossier"})
+    send("explorer", "Mapped", {"dossier": "notes dossier"})
     (tmp_path / "workspaces" / "trees" / "T-1" / "notes.md").write_text("one", encoding="utf-8")
     send("worker", "Patch", {"patch": "notes"})
     sealed_msg = await twice("workshop")

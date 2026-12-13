@@ -432,7 +432,7 @@ class KbHydrationCapability(AbstractCapability[Any]):
     ) -> ModelRequestContext:
         if request_context.model_request_parameters.output_object is not None:
             return request_context
-        if ctx.usage.requests != 0 or not request_context.messages:
+        if ctx.usage.requests != 0 or len(request_context.messages) != 1:
             return request_context
         deps = getattr(ctx, "deps", None)
         turn = getattr(deps, "turn", None)

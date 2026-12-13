@@ -8,7 +8,8 @@ tags: [exploration, cartography, solution-space]
 # Explore Solution Space (Read-Only Cartography)
 
 ## Goal
-Given the problem-space specification (`spec`) and task `brief`, perform an exhaustive read-only cartography of the **solution neighborhood** — finding every sibling/parallel implementation across the repository, every neighbouring convention/side-effect, and every existing regression test — so Stage 2 (Implement & Verify) starts in a fresh context with zero blind spots.
+- **Initial cartography (`Mapped`):** Given the problem-space specification (`spec`) and task `brief`, perform an exhaustive read-only cartography of the **solution neighborhood** — finding every sibling/parallel implementation across the repository, every neighbouring convention/side-effect, and every existing regression test — so `Work/worker` starts in a fresh context with zero blind spots.
+- **Targeted follow-up (`Explored`):** Given `exploreQuery` escalated mid-implementation by `Work/worker`, perform a fast, focused read-only investigation answering the exact question(s) with `file:line` evidence so the worker can resume cleanly.
 
 ## Inputs
 - `brief`, `spec` (problem statement, acceptance criteria, entry points), `priorFix`, and pre-hydrated Knowledge Base context.
@@ -46,7 +47,16 @@ Given the problem-space specification (`spec`) and task `brief`, perform an exha
 3. `<test_path>` — <new unit test cases to add>
 ```
 
+## Follow-Up Mode (`Explored`)
+When your enabled message is `Explored` (answering `exploreQuery` from `Work/worker`):
+1. Read `exploreQuery` plus the relevant parts of `spec` and `dossier`.
+2. Run focused parallel `shell_grep_files`, `shell_list_files`, and `shell_read_file` calls targeting the exact symbols, callers, siblings, or failing test modules asked about.
+3. Stop calling tools and return concise, line-referenced `exploreFindings`:
+   - **Direct answer** to each question in `exploreQuery`
+   - **Exact `file:line` citations** (siblings, callers, conventions, or protected test invariants)
+   - **Recommended next action** for the worker
+
 ## Guidelines
-- **Stay strictly read-only:** you have no edit or execution tools in Stage 1; your entire value is **completeness of discovery**.
+- **Stay strictly read-only:** you have no edit or execution tools; your entire value is **completeness and precision of discovery**.
 - **Search wide, report crisp:** run parallel `shell_grep_files` across the whole source tree (not just the directory mentioned in the brief), then distill findings into concrete `path:line` citations.
-- **Protect existing tests:** explicitly flag any existing test assertions that might collide with a naive fix so Stage 2 respects them instead of rewriting them.
+- **Protect existing tests:** explicitly flag any existing test assertions that might collide with a naive fix so `Work/worker` respects them instead of rewriting them.

@@ -752,13 +752,17 @@ class Workshop(RoleActor[WorkshopConfig]):
         command-running dispatches in a slot-gated sandbox container."""
         if dispatching.role == self.config.worker:
             [given] = {template["keys"]["passId"] for template in dispatching.turn["templates"]}
-            task, _ = parse_pass_id(given)
+            task, attempt = parse_pass_id(given)
             await asyncio.to_thread(bench.reset, task)
             workspace = bench.directory.open(task)
             image = bench.image(workspace.project)
             if self.contained and image is not None:
-                return await self.held_in(bench, "work", workspace, image, next)
-            return await next()
+                result = await self.held_in(bench, "work", workspace, image, next)
+            else:
+                result = await next()
+            if isinstance(result, dict) and result.get("message") == "Explore":
+                await asyncio.to_thread(bench.committed, workspace, attempt, label="Explore WIP")
+            return result
         if dispatching.role == self.config.role and self.contained:
             workspace = self.sealing_a_check(bench, dispatching)
             if workspace is not None:

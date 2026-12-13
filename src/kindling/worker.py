@@ -47,16 +47,23 @@ class Explorer:
     """Deterministic offline fallback actor for ``Work/explorer``.
 
     Used in ``tinderbox.yml`` and tests when no LLM agent is mounted for
-    ``Work/explorer``; immediately forwards the problem spec as ``Explored.dossier``.
+    ``Work/explorer``; answers ``Mapped`` with an initial dossier and
+    ``Explored`` with targeted findings for ``exploreQuery``.
     """
 
     def __call__(self, turn: Turn) -> Any:
-        template = next((t for t in turn["templates"] if t["message"] == "Explored"), None)
-        if template is None:
-            return None
-        given: dict[str, Any] = template["in"]
-        spec = given.get("spec") or given.get("brief") or ""
-        return Engine.fill(template, {"dossier": f"Exploration dossier for '{given['title']}': {spec}"})
+        by = {t["message"]: t for t in turn["templates"]}
+        if "Mapped" in by:
+            template = by["Mapped"]
+            given: dict[str, Any] = template["in"]
+            spec = given.get("spec") or given.get("brief") or ""
+            return Engine.fill(template, {"dossier": f"Exploration dossier for '{given['title']}': {spec}"})
+        if "Explored" in by:
+            template = by["Explored"]
+            given = template["in"]
+            query = given.get("exploreQuery") or ""
+            return Engine.fill(template, {"exploreFindings": f"Exploration findings for '{query}'"})
+        return None
 
 
 explorer = Explorer()
@@ -74,8 +81,8 @@ class Worker:
         return Engine.fill(template, {"patch": self.summary(template)})
 
     def chosen(self, templates: list[Template]) -> Template | None:
-        """Return the ``Patch`` template from *templates*, or ``None`` if absent."""
-        return next((template for template in templates if template["message"] == "Patch"), None)
+        """Return ``Patch`` or ``PatchAfterExplore`` from *templates*, or ``None`` if absent."""
+        return next((template for template in templates if template["message"] in ("Patch", "PatchAfterExplore")), None)
 
     def summary(self, template: Template) -> str:
         """Build the patch summary string for *template*."""

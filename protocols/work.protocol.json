@@ -1,14 +1,18 @@
 {
   "head": {
-    "hash": "sha256:0a73c82bec328e2c09c42a3b4f5b445ebb8520bf05efa63d12c7b485e83ca585",
+    "hash": "sha256:d97021e4298842c6ef7af95e9b2230a0af94ac6108230b525f50877f6e4b6961",
     "instructions": {
       "Assign": "Assign one pass of a task, of a project, to the workshop.",
       "Ready": "The task's workspace is ready: its reference is the task's branch.",
       "Specified": "Problem-space specification produced by the specifier for the explorer.",
-      "Explored": "Solution-space cartography dossier produced read-only by the explorer for the worker.",
+      "Mapped": "Solution-space cartography dossier produced read-only by the explorer for the worker.",
+      "Explore": "Targeted follow-up exploration requested mid-implementation by the worker.",
+      "Explored": "Targeted read-only exploration findings returned by the explorer to the worker.",
       "Unavailable": "The task's workspace cannot be made, and why: the pass ends as not done.",
-      "Patch": "Report the patch: what was changed in the workspace.",
-      "Checkpoint": "Save partial work and request a fresh-context follow-up pass when more work remains.",
+      "Patch": "Report the patch directly without a follow-up exploration: what was changed in the workspace.",
+      "PatchAfterExplore": "Report the patch after receiving follow-up exploration findings from the explorer.",
+      "Checkpoint": "Save partial work directly and request a fresh-context follow-up pass when more work remains.",
+      "CheckpointAfterExplore": "Save partial work after receiving follow-up exploration findings and request a follow-up pass.",
       "Checkpointed": "The worker checkpointed partial progress: either a fresh-context next pass follows\n(`outcome = \"fixes\"`) or the pass budget is exhausted (`outcome = \"not_done\"`).",
       "Sealed": "The patch, committed and checked: the commit's id, and the\nresult of the project's check on it.",
       "Take": "Take the sealed commit, by its id.",
@@ -21,9 +25,9 @@
     },
     "verdicts": [
       {
-        "protocol": "sha256:0a73c82bec328e2c09c42a3b4f5b445ebb8520bf05efa63d12c7b485e83ca585",
+        "protocol": "sha256:d97021e4298842c6ef7af95e9b2230a0af94ac6108230b525f50877f6e4b6961",
         "verifier": "charter-reference/0.1",
-        "budget": 3000,
+        "budget": 5000,
         "safe": {
           "shown": true,
           "by": [
@@ -142,6 +146,26 @@
       },
       {
         "name": "dropReason",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        },
+        "private": true
+      },
+      {
+        "name": "exploreFindings",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        },
+        "private": true
+      },
+      {
+        "name": "exploreQuery",
         "is": "out",
         "key": false,
         "type": {
@@ -327,6 +351,31 @@
           "checkpoint"
         ],
         "nil": [
+          "exploreQuery",
+          "patch"
+        ]
+      },
+      {
+        "name": "CheckpointAfterExplore",
+        "sender": "worker",
+        "receiver": "workshop",
+        "in": [
+          "attempt",
+          "brief",
+          "dossier",
+          "exploreFindings",
+          "passId",
+          "priorCommit",
+          "priorFix",
+          "spec",
+          "taskId",
+          "title",
+          "workspace"
+        ],
+        "out": [
+          "checkpoint"
+        ],
+        "nil": [
           "patch"
         ]
       },
@@ -380,7 +429,44 @@
         "nil": []
       },
       {
+        "name": "Explore",
+        "sender": "worker",
+        "receiver": "explorer",
+        "in": [
+          "attempt",
+          "brief",
+          "dossier",
+          "passId",
+          "spec",
+          "taskId",
+          "title",
+          "workspace"
+        ],
+        "out": [
+          "exploreQuery"
+        ],
+        "nil": [
+          "checkpoint",
+          "patch"
+        ]
+      },
+      {
         "name": "Explored",
+        "sender": "explorer",
+        "receiver": "worker",
+        "in": [
+          "exploreQuery",
+          "passId",
+          "taskId",
+          "workspace"
+        ],
+        "out": [
+          "exploreFindings"
+        ],
+        "nil": []
+      },
+      {
+        "name": "Mapped",
         "sender": "explorer",
         "receiver": "worker",
         "in": [
@@ -437,6 +523,31 @@
           "attempt",
           "brief",
           "dossier",
+          "passId",
+          "priorCommit",
+          "priorFix",
+          "spec",
+          "taskId",
+          "title",
+          "workspace"
+        ],
+        "out": [
+          "patch"
+        ],
+        "nil": [
+          "checkpoint",
+          "exploreQuery"
+        ]
+      },
+      {
+        "name": "PatchAfterExplore",
+        "sender": "worker",
+        "receiver": "workshop",
+        "in": [
+          "attempt",
+          "brief",
+          "dossier",
+          "exploreFindings",
           "passId",
           "priorCommit",
           "priorFix",
