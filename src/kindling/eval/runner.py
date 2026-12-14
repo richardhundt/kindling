@@ -29,7 +29,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -134,6 +134,9 @@ class TaskEvalResult:
     tokens_out: int = 0
     commit: str = ""
     stderr_tail: str = ""
+    diff_stat: str = ""
+    diff_patch: str = ""
+    grade_stdout_tail: str = ""
 
 
 @dataclass
@@ -533,6 +536,7 @@ async def run_eval_with_actor(
     passes: int = 1,
     jobs: int = 1,
     seed_kb: bool = True,
+    seed_task_kb: Callable[[KnowledgeService, BenchmarkTask], Awaitable[None]] | None = None,
     timeout_per_task: float = 300.0,
     stream: bool = False,
     harness_patch_text: str | None = None,
@@ -581,6 +585,7 @@ async def run_eval_with_actor(
                 source_repo = resolve_repo(task, root)
                 clone_dir = repos_dir / task.id
                 await asyncio.to_thread(_checkout_archive, source_repo, task.base_commit, clone_dir)
+                base_head = _git(clone_dir, "rev-parse", "HEAD").stdout.strip()
                 repo_map = {task.id: {"path": str(clone_dir), "branch": "eval"}}
 
                 task_root = run_root / "tasks" / task.id
@@ -605,6 +610,8 @@ async def run_eval_with_actor(
                         {"task_id": task.id, "title": task.title, "brief": task.brief},
                     )
                     await service.knowledge.link(Ref(type="Task", id=task.id), "of_project", Ref(type="Project", id=task.id))
+                    if seed_task_kb is not None:
+                        await seed_task_kb(service, task)
 
                 port = _reserve_port(reserved_ports)
                 entries = [
@@ -786,6 +793,11 @@ async def run_eval_with_actor(
                     rep = next((r for r in task_report.enactments if r.task_id == task.id), None)
 
                 head_sha = _git(clone_dir, "rev-parse", "HEAD").stdout.strip()
+                diff_stat = ""
+                diff_patch = ""
+                if head_sha != base_head:
+                    diff_stat = _git(clone_dir, "diff", "--stat", base_head, head_sha).stdout.strip()[:1200]
+                    diff_patch = _git(clone_dir, "diff", base_head, head_sha).stdout[:3000]
                 grade = await asyncio.to_thread(
                     grade_workspace,
                     clone_dir,
@@ -815,6 +827,9 @@ async def run_eval_with_actor(
                     tokens_out=tok_out,
                     commit=head_sha,
                     stderr_tail=(grade.stderr or grade.stdout)[-600:],
+                    diff_stat=diff_stat,
+                    diff_patch=diff_patch,
+                    grade_stdout_tail=(grade.stderr + ("\n" if grade.stderr and grade.stdout else "") + grade.stdout)[-1500:],
                 )
 
         completed = await asyncio.gather(*(_run_one(task) for task in tasks))
@@ -887,6 +902,7 @@ async def run_eval_with_slice(
     force_root_decompose: bool = False,
     specify_root: bool = True,
     seed_kb: bool = True,
+    seed_task_kb: Callable[[KnowledgeService, BenchmarkTask], Awaitable[None]] | None = None,
     jobs: int = 1,
     timeout_per_slice: float = 600.0,
     stream: bool = False,
@@ -955,6 +971,8 @@ async def run_eval_with_slice(
                         await _seed_eval_kb(service.knowledge, project_id=task.id, clone_dir=clone_dir, source_repo=source_repo, root=root)
                     await service.knowledge.put("Task", {"task_id": task.id, "title": task.title, "brief": task.brief})
                     await service.knowledge.link(Ref(type="Task", id=task.id), "of_project", Ref(type="Project", id=task.id))
+                    if seed_task_kb is not None:
+                        await seed_task_kb(service, task)
 
                 port = _reserve_port(reserved_ports)
                 entries = [
@@ -1138,6 +1156,11 @@ async def run_eval_with_slice(
                     rep = next((r for r in task_report.enactments if r.task_id == task.id), None)
 
                 head_sha = _git(clone_dir, "rev-parse", "HEAD").stdout.strip()
+                diff_stat = ""
+                diff_patch = ""
+                if head_sha != base_sha:
+                    diff_stat = _git(clone_dir, "diff", "--stat", base_sha, head_sha).stdout.strip()[:1200]
+                    diff_patch = _git(clone_dir, "diff", base_sha, head_sha).stdout[:3000]
                 grade = await asyncio.to_thread(
                     grade_workspace,
                     clone_dir,
@@ -1171,6 +1194,9 @@ async def run_eval_with_slice(
                     tokens_out=tok_out,
                     commit=head_sha,
                     stderr_tail=(grade.stderr or grade.stdout)[-600:],
+                    diff_stat=diff_stat,
+                    diff_patch=diff_patch,
+                    grade_stdout_tail=(grade.stderr + ("\n" if grade.stderr and grade.stdout else "") + grade.stdout)[-1500:],
                 )
 
         completed = await asyncio.gather(*(_run_one(task) for task in tasks))

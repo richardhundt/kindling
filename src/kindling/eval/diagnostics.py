@@ -459,7 +459,7 @@ def analyze_stores(log: SqliteLog, trajectories: SqliteTrajectories | None = Non
                 if pass_num == 1:
                     rep.pass1_taken = True
                 rep.outcome = "done"
-            elif msg_name == "Merged":
+            elif msg_name in ("Merged", "ChildDone"):
                 rep.outcome = "done"
             elif msg_name == "Return":
                 fix = str(values.get("fix", ""))

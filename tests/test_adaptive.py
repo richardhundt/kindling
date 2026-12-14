@@ -595,7 +595,8 @@ def test_kindling_yml_plans_with_adaptive_control() -> None:
         timeout=60,
     )
     assert done.returncode == 0, done.stderr
-    assert "explorer-agent: SkillAwareAgentRole" in done.stdout
+    assert "worker-agent: SkillAwareAgentRole" in done.stdout
+    assert "reviewer-agent: SkillAwareAgentRole" in done.stdout
     assert "promote-conventions: KindlingPromoterPlugin" in done.stdout
     assert "adaptive-control: AdaptiveControl" in done.stdout
 

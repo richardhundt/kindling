@@ -977,6 +977,101 @@ def eval_run(
     typer.echo(format_eval_result(result))
 
 
+@eval_app.command("stream")
+def eval_stream(
+    corpus: Annotated[Path, typer.Option("--corpus", help="Path to corpus.yml.")] = Path("evals/corpus.yml"),
+    split: Annotated[str, typer.Option("--split", help="Split to run: train, held_out, or all.")] = "train",
+    task: Annotated[list[str] | None, typer.Option("--task", "-t", help="Optional subset of task id(s).")] = None,
+    deployment: Annotated[Path, typer.Option("--deployment", help="Deployment YAML providing worker/reviewer config.")] = Path("kindling.yml"),
+    patch: Annotated[Path | None, typer.Option("--patch", help="Optional harness patch overlay YAML.")] = None,
+    arm: Annotated[str, typer.Option("--arm", help="Longitudinal memory arm: stateless, ungated, or medallion.")] = "medallion",
+    wave_size: Annotated[int, typer.Option("--wave-size", min=1, help="Number of chronological tasks per wave.")] = 4,
+    reflector_model: Annotated[str, typer.Option("--reflector-model", help="Model identifier for post-wave Reflector / Foreman.")] = "qwen/qwen4-35b-a3b",
+    reflector_url: Annotated[str, typer.Option("--reflector-url", help="OpenAI-compatible base URL for post-wave Reflector.")] = "https://openrouter.ai/api/v1",
+    reflector_key_env: Annotated[str, typer.Option("--reflector-key-env", help="Environment variable holding the Reflector API key.")] = "OPENROUTER_API_KEY",
+    reflector_temp: Annotated[float, typer.Option("--reflector-temp", help="Sampling temperature for post-wave Reflector.")] = 1.0,
+    reflector_top_p: Annotated[float | None, typer.Option("--reflector-top-p", help="Optional top_p for post-wave Reflector.")] = None,
+    reflector_effort: Annotated[str | None, typer.Option("--reflector-effort", help="Optional reasoning effort (e.g. low) for post-wave Reflector.")] = "low",
+    with_reviewer: Annotated[bool, typer.Option("--with-reviewer", help="Run frozen reviewer-agent alongside worker-agent.")] = True,
+    passes: Annotated[int, typer.Option("--passes", help="Max passes per task.")] = 3,
+    seed_kb: Annotated[bool, typer.Option("--seed-kb/--no-seed-kb", help="Seed ephemeral eval KB with repo primitives.yaml when available.")] = False,
+    jobs: Annotated[int, typer.Option("--jobs", "-j", min=1, help="Concurrent tasks inside each wave.")] = 4,
+    timeout: Annotated[float, typer.Option("--timeout", help="Stall watchdog timeout in seconds.")] = 600.0,
+    stream: Annotated[bool, typer.Option("--stream", help="Stream live AG-UI step and tool events to stdout.")] = False,
+    out: Annotated[Path | None, typer.Option("--out", help="Output archive directory (defaults to next evals/iter-NNN).")] = None,
+) -> None:
+    """Run wave-based chronological longitudinal evaluation (stateless / ungated / medallion)."""
+    import asyncio
+    from kindling.eval import (
+        ReflectorModelConfig,
+        format_eval_result,
+        format_longitudinal_result,
+        load_corpus,
+        next_iteration_dir,
+        run_longitudinal_eval,
+    )
+
+    if arm not in ("stateless", "ungated", "medallion"):
+        typer.echo(f"error: unknown arm {arm!r} (expected stateless, ungated, or medallion)", err=True)
+        raise typer.Exit(code=1)
+
+    root = deployment.resolve().parent
+    selected = load_corpus(corpus, split=split, task_ids=task)  # type: ignore[arg-type]
+    out_dir = out or next_iteration_dir(corpus.resolve().parent)
+    patch_text = patch.read_text(encoding="utf-8") if patch is not None and patch.is_file() else None
+
+    (
+        worker_entry,
+        _specifier_entry,
+        _explorer_entry,
+        _challenger_entry,
+        _readiness_entry,
+        reviewer_entry,
+        _,
+        extra,
+        workshop_overrides,
+    ) = _load_eval_entries(deployment, patch, with_reviewer=with_reviewer)
+
+    ref_cfg = ReflectorModelConfig(
+        name=reflector_model,
+        url=reflector_url,
+        key_env=reflector_key_env,
+        temperature=reflector_temp,
+        top_p=reflector_top_p,
+        reasoning_effort=reflector_effort or None,
+    )
+    result = asyncio.run(
+        run_longitudinal_eval(
+            selected,
+            root=root,
+            out_dir=out_dir,
+            split=split,
+            arm=arm,  # type: ignore[arg-type]
+            worker_entry=worker_entry,
+            reviewer_entry=reviewer_entry,
+            extra_entries=extra,
+            workshop_overrides=workshop_overrides,
+            wave_size=wave_size,
+            passes=passes,
+            jobs=jobs,
+            seed_kb=seed_kb,
+            timeout_per_task=timeout,
+            stream=stream,
+            reflector_config=ref_cfg,
+            harness_patch_text=patch_text,
+            manifest_extra={
+                "deployment": str(deployment),
+                "patch": str(patch) if patch else None,
+                "with_reviewer": with_reviewer,
+                "seed_kb": seed_kb,
+            },
+        )
+    )
+    typer.echo(format_longitudinal_result(result))
+    typer.echo("")
+    typer.echo(format_eval_result(result.eval_result))
+
+
 @eval_app.command("check-rings")
 def eval_check_rings(
     base: Annotated[str, typer.Option("--base", help="Git ref to diff against.")] = "HEAD",
