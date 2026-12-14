@@ -1,37 +1,33 @@
 roleType User
 roleType Service
-/// One pass of work on a task: the lead assigns a pass (`passId = <taskId>.p<attempt>`)
-/// to the workshop, which makes or reuses the task's workspace and tells the specifier
-/// that it is ready; the specifier expands the brief into a problem-space specification
-/// (`Specified`) handed to the explorer; the explorer performs read-only solution-space
-/// cartography (siblings, conventions, full test inventory) and hands a clean dossier
-/// (`Mapped`) to the adversarial challenger; the challenger runs read-only falsification
-/// probes and hands a structured `Critiqued` report to the stateless readiness gate; the
-/// readiness gate either approves directly (`Approved`) or sends concrete gaps back to
-/// the explorer (`NeedsRevision` -> `Revised` -> `ApprovedAfterRevision`) before handing
-/// off to the worker.  The worker either proceeds directly to `Patch`/`Checkpoint`, or
-/// escalates a focused follow-up question (`Explore`) back to `explorer`, receives
-/// read-only findings (`Explored`), and finishes with
-/// `PatchAfterExplore`/`CheckpointAfterExplore`.  A patch goes to the workshop (which
-/// commits it, runs the project's check on it, and passes it on to the reviewer with the
-/// commit's id and the check's result); a checkpoint saves partial progress (`Checkpointed`,
-/// which commits the worktree and either opens a fresh-context follow-up pass when within
-/// budget or ends `not_done`).
-/// On a sealed patch, the reviewer takes that commit, returns it with what to fix, or drops
-/// it.  A take goes to the workshop, which merges it; a return goes to the workshop, which
-/// either keeps the workspace alive (`outcome = "fixes"`, after which the workshop opens the
-/// next pass when within the configured pass budget) or ends it (`outcome = "not_done"` when
-/// the pass budget is reached); a drop ends the workspace immediately (`outcome = "not_done"`).
+/// One pass (or delegation round) of work on a task: the lead assigns a pass
+/// (`passId = <taskId>.p<attempt>`, or `<taskId>.p<attempt>.r<round>` after an
+/// in-band delegation) to the workshop, which makes or reuses the task's workspace
+/// and hands it directly to the `pi`-lean builder (`worker`) with zero mandatory
+/// upfront waterfall hops.
+///
+/// The builder works directly in the workspace (REPL + file tools) and chooses one
+/// of three moves:
+///   - `Patch`: report a completed, verified patch to the workshop.  For root tasks
+///     (`depth == 0`), the workshop seals the commit, runs any configured check, and
+///     routes it (`Sealed`) to the mandatory adversarial breaker (`reviewer`), who
+///     decides `Take`, `Return`, or `Drop`.  For delegated child tasks (`depth > 0`),
+///     the workshop commits/checks the child branch and returns `ChildDone` directly
+///     to the parent's orchestrator without mutating the target branch.
+///   - `Delegate`: fractal in-band pull — pause this round, commit WIP, spawn 1..N
+///     parallel child `Work` enactments (`scout` read-only digs or `builder` child
+///     slices at `depth + 1` in fresh Goldfish contexts), and resume the parent
+///     builder on `<taskId>.p<attempt>.r<round+1>` with its conversation history
+///     restored and the children's verified artifacts in `priorFix`.
+///   - `Checkpoint`: save partial progress and request a fresh-context next pass
+///     (`attempt + 1`) when within the pass budget.
+///
 /// Public: what every enactment ends by binding, `outcome` among it, which only the
 /// workshop binds.  Private: what one branch alone binds.
 protocol Work {
   roles {
     lead: User;
     workshop: Service;
-    specifier: Agent;
-    explorer: Agent;
-    challenger: Agent;
-    readiness: Agent;
     worker: Agent;
     reviewer: Agent;
   }
@@ -48,19 +44,13 @@ protocol Work {
     priorFix: String;
     outcome: "done" | "fixes" | "not_done";
     workspace: String @private;
-    spec: String @private;
-    dossier: String @private;
-    critique: String @private;
-    revisionGaps: String @private;
-    revisedDossier: String @private;
-    reviewNotes: String @private;
-    exploreQuery: String @private;
-    exploreFindings: String @private;
     reason: String @private;
+    delegations: String @private;
     patch: String @private;
     checkpoint: String @private;
     commit: String @private;
     check: "passed" | "failed" | "none" @private;
+    childResult: String @private;
     taken: String @private;
     fix: String @private;
     dropReason: String @private;
@@ -68,7 +58,7 @@ protocol Work {
   }
 
   messages {
-    /// Assign one pass of a task, of a project, to the workshop.
+    /// Assign one pass (or resumed delegation round) of a task to the workshop.
     lead -> workshop.Assign {
       out passId;
       out taskId;
@@ -82,7 +72,7 @@ protocol Work {
     }
 
     /// The task's workspace is ready: its reference is the task's branch.
-    workshop -> specifier.Ready {
+    workshop -> worker.Ready {
       in passId;
       in taskId;
       in title;
@@ -92,134 +82,6 @@ protocol Work {
       in priorFix;
       out workspace;
       nil reason;
-    }
-
-    /// Problem-space specification produced by the specifier for the explorer.
-    specifier -> explorer.Specified {
-      in passId;
-      in taskId;
-      in title;
-      in brief;
-      in attempt;
-      in priorCommit;
-      in priorFix;
-      in workspace;
-      out spec;
-    }
-
-    /// Solution-space cartography dossier produced read-only by the explorer for adversarial review.
-    explorer -> challenger.Mapped {
-      in passId;
-      in taskId;
-      in title;
-      in brief;
-      in attempt;
-      in priorCommit;
-      in priorFix;
-      in workspace;
-      in spec;
-      out dossier;
-    }
-
-    /// Adversarial falsification critique of spec + dossier produced read-only by the challenger.
-    challenger -> readiness.Critiqued {
-      in passId;
-      in taskId;
-      in title;
-      in brief;
-      in attempt;
-      in priorCommit;
-      in priorFix;
-      in workspace;
-      in spec;
-      in dossier;
-      out critique;
-    }
-
-    /// Strict Go decision from the stateless readiness gate directly after initial critique.
-    readiness -> worker.Approved {
-      in passId;
-      in taskId;
-      in title;
-      in brief;
-      in attempt;
-      in priorCommit;
-      in priorFix;
-      in workspace;
-      in spec;
-      in dossier;
-      in critique;
-      out reviewNotes;
-      nil revisionGaps;
-    }
-
-    /// Strict No-Go decision from the readiness gate routing concrete unresolved gaps back to the explorer.
-    readiness -> explorer.NeedsRevision {
-      in passId;
-      in taskId;
-      in title;
-      in brief;
-      in attempt;
-      in priorCommit;
-      in priorFix;
-      in workspace;
-      in spec;
-      in dossier;
-      in critique;
-      out revisionGaps;
-      nil reviewNotes;
-    }
-
-    /// Targeted revision addendum from the explorer closing the readiness gate's concrete gaps.
-    explorer -> readiness.Revised {
-      in passId;
-      in taskId;
-      in workspace;
-      in revisionGaps;
-      out revisedDossier;
-    }
-
-    /// Final Go handoff from the readiness gate to the worker after verifying the explorer's revision.
-    readiness -> worker.ApprovedAfterRevision {
-      in passId;
-      in taskId;
-      in title;
-      in brief;
-      in attempt;
-      in priorCommit;
-      in priorFix;
-      in workspace;
-      in spec;
-      in dossier;
-      in critique;
-      in revisedDossier;
-      out reviewNotes;
-    }
-
-    /// Targeted follow-up exploration requested mid-implementation by the worker.
-    worker -> explorer.Explore {
-      in passId;
-      in taskId;
-      in title;
-      in brief;
-      in attempt;
-      in workspace;
-      in spec;
-      in dossier;
-      in critique;
-      in reviewNotes;
-      out exploreQuery;
-      nil patch;
-      nil checkpoint;
-    }
-
-    /// Targeted read-only exploration findings returned by the explorer to the worker.
-    explorer -> worker.Explored {
-      in passId;
-      in taskId;
-      in workspace;
-      in exploreQuery;
-      out exploreFindings;
     }
 
     /// The task's workspace cannot be made, and why: the pass ends as not done.
@@ -232,7 +94,34 @@ protocol Work {
       nil workspace;
     }
 
-    /// Report the patch directly without a follow-up exploration: what was changed in the workspace.
+    /// Fractal in-band pull: pause this round, commit WIP, and spawn parallel child
+    /// `Work` enactments (read-only `scout` or mutating `builder` slices at `depth + 1`).
+    worker -> workshop.Delegate {
+      in passId;
+      in taskId;
+      in title;
+      in brief;
+      in attempt;
+      in priorCommit;
+      in priorFix;
+      in workspace;
+      out delegations;
+      nil patch;
+      nil checkpoint;
+    }
+
+    /// The workshop committed the builder's WIP and dispatched child enactments
+    /// (`outcome = "fixes"` while within delegation limits, else `"not_done"`).
+    workshop -> lead.Delegated {
+      in passId;
+      in taskId;
+      in attempt;
+      in delegations;
+      out commit;
+      out outcome;
+    }
+
+    /// Report a completed, verified patch: what was changed in the workspace.
     worker -> workshop.Patch {
       in passId;
       in taskId;
@@ -242,35 +131,12 @@ protocol Work {
       in priorCommit;
       in priorFix;
       in workspace;
-      in spec;
-      in dossier;
-      in critique;
-      in reviewNotes;
       out patch;
       nil checkpoint;
-      nil exploreQuery;
+      nil delegations;
     }
 
-    /// Report the patch after receiving follow-up exploration findings from the explorer.
-    worker -> workshop.PatchAfterExplore {
-      in passId;
-      in taskId;
-      in title;
-      in brief;
-      in attempt;
-      in priorCommit;
-      in priorFix;
-      in workspace;
-      in spec;
-      in dossier;
-      in critique;
-      in reviewNotes;
-      in exploreFindings;
-      out patch;
-      nil checkpoint;
-    }
-
-    /// Save partial work directly and request a fresh-context follow-up pass when more work remains.
+    /// Save partial work and request a fresh-context follow-up pass when more work remains.
     worker -> workshop.Checkpoint {
       in passId;
       in taskId;
@@ -280,32 +146,9 @@ protocol Work {
       in priorCommit;
       in priorFix;
       in workspace;
-      in spec;
-      in dossier;
-      in critique;
-      in reviewNotes;
       out checkpoint;
       nil patch;
-      nil exploreQuery;
-    }
-
-    /// Save partial work after receiving follow-up exploration findings and request a follow-up pass.
-    worker -> workshop.CheckpointAfterExplore {
-      in passId;
-      in taskId;
-      in title;
-      in brief;
-      in attempt;
-      in priorCommit;
-      in priorFix;
-      in workspace;
-      in spec;
-      in dossier;
-      in critique;
-      in reviewNotes;
-      in exploreFindings;
-      out checkpoint;
-      nil patch;
+      nil delegations;
     }
 
     /// The worker checkpointed partial progress: either a fresh-context next pass follows
@@ -319,8 +162,7 @@ protocol Work {
       out outcome;
     }
 
-    /// The patch, committed and checked: the commit's id, and the
-    /// result of the project's check on it.
+    /// Root task patch committed and checked: handed to the mandatory adversarial breaker.
     workshop -> reviewer.Sealed {
       in passId;
       in taskId;
@@ -330,6 +172,19 @@ protocol Work {
       in patch;
       out commit;
       out check;
+      nil childResult;
+    }
+
+    /// Delegated child task completed: commit/check/findings returned directly to parent
+    /// orchestration without mutating the target branch.
+    workshop -> lead.ChildDone {
+      in passId;
+      in taskId;
+      in patch;
+      out commit;
+      out check;
+      out childResult;
+      out outcome;
     }
 
     /// Take the sealed commit, by its id.

@@ -554,26 +554,7 @@ async def run_eval_with_actor(
     ontology_data = yaml.safe_load(ontology_path.read_text(encoding="utf-8"))
     ontology = Ontology.model_validate(ontology_data)
 
-    specifier = specifier_entry or Entry(
-        id="specifier",
-        name="function",
-        config={"role": "Work/specifier", "function": "kindling.worker:specifier"},
-    )
-    explorer = explorer_entry or Entry(
-        id="explorer",
-        name="function",
-        config={"role": "Work/explorer", "function": "kindling.worker:explorer"},
-    )
-    challenger = challenger_entry or Entry(
-        id="challenger",
-        name="function",
-        config={"role": "Work/challenger", "function": "kindling.worker:challenger"},
-    )
-    readiness = readiness_entry or Entry(
-        id="readiness",
-        name="function",
-        config={"role": "Work/readiness", "function": "kindling.worker:readiness"},
-    )
+    _ = (specifier_entry, explorer_entry, challenger_entry, readiness_entry)
     reviewer = reviewer_entry or Entry(
         id="reviewer",
         name="function",
@@ -613,10 +594,6 @@ async def run_eval_with_actor(
                     for scope in ("Project:read", "Project:write", "Component:read", "Task:read", "Task:write", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "PassNote:write", "Convention:read", "Convention:write", "knowledge.marks:read", "knowledge.marks:write"):
                         await service.administration.grant("bridge", scope)
                     for scope in ("Project:read", "Component:read", "Document:read", "Section:read", "Task:read", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "PassNote:write", "Convention:read"):
-                        await service.administration.grant("Work/specifier", scope)
-                        await service.administration.grant("Work/explorer", scope)
-                        await service.administration.grant("Work/challenger", scope)
-                        await service.administration.grant("Work/readiness", scope)
                         await service.administration.grant("Work/worker", scope)
                     for scope in ("Project:read", "Component:read", "Document:read", "Section:read", "Task:read", "AcceptanceCriterion:read", "AcceptanceCriterion:write", "PassNote:read", "Convention:read", "Convention:write"):
                         await service.administration.grant("Work/reviewer", scope)
@@ -647,12 +624,12 @@ async def run_eval_with_actor(
                             "directory": "data/workspaces",
                             "repositories": repo_map,
                             "passes": passes,
-                            "containers": 1,
+                            "containers": 2,
                             **(workshop_overrides or {}),
                             **({"image": task.image} if task.image else {}),
                         },
                     ),
-                    Entry(id="knowledge-tools", name="knowledge-tools", config={"roles": ["Work/specifier", "Work/explorer", "Work/challenger", "Work/worker", "Work/reviewer"]}),
+                    Entry(id="knowledge-tools", name="knowledge-tools", config={"roles": ["Work/worker", "Work/reviewer"]}),
                     Entry(
                         id="bridge",
                         name="bridge",
@@ -661,10 +638,7 @@ async def run_eval_with_actor(
                             "facts": {
                                 "Work": {
                                     "Assign": [{"entity": "Task", "id": "taskId", "set": {"pass_id": "passId", "attempt": "attempt", "assigned_by": "assignedBy"}}],
-                                    "Specified": [{"entity": "Task", "id": "taskId", "set": {"spec": "spec"}}],
-                                    "Mapped": [{"entity": "Task", "id": "taskId", "set": {"dossier": "dossier"}}],
                                     "Patch": [{"entity": "Task", "id": "taskId", "set": {"patch": "patch"}}],
-                                    "PatchAfterExplore": [{"entity": "Task", "id": "taskId", "set": {"patch": "patch"}}],
                                     "Checkpointed": [
                                         {"entity": "Task", "id": "taskId", "set": {"commit": "commit", "fix": "checkpoint", "outcome": "outcome"}},
                                         {"entity": "PassNote", "id": "passId", "set": {"attempt": "attempt", "commit": "commit", "remaining": "checkpoint"}},
@@ -679,7 +653,6 @@ async def run_eval_with_actor(
                             },
                         },
                     ),
-                    Entry(id="shell-readonly", name="kindling.shell:ShellMcp", config={"roles": ["Work/specifier", "Work/explorer", "Work/challenger"], "module": "kindling.shell", "prefix": "shell", "read_only": True, "run_limit": 30}),
                     Entry(id="shell", name="kindling.shell:ShellMcp", config={"roles": ["Work/worker"], "module": "kindling.shell", "prefix": "shell", "run_limit": 30}),
                     *(
                         [
@@ -698,10 +671,6 @@ async def run_eval_with_actor(
                         if reviewer_entry is not None
                         else []
                     ),
-                    specifier,
-                    explorer,
-                    challenger,
-                    readiness,
                     worker_entry,
                     reviewer,
                     *extra_entries,
@@ -875,7 +844,7 @@ async def run_eval_with_actor(
             "task_ids": [t.id for t in tasks],
             "passes": passes,
             "created_at": time.time(),
-            **_collect_provenance(root, [specifier_entry, explorer_entry, challenger_entry, readiness_entry, worker_entry, reviewer_entry]),
+            **_collect_provenance(root, [worker_entry, reviewer_entry]),
             **(manifest_extra or {}),
         }
         export_archive(

@@ -86,13 +86,13 @@
 - id: knowledge-tools
   name: knowledge-tools
   config:
-    roles: [Work/specifier, Work/explorer, Work/challenger, Work/worker, Plan/planner, Work/reviewer, Integrate/resolver, Integrate/reviewer, Slice/specifier, Slice/worker]
+    roles: [Work/worker, Plan/planner, Work/reviewer, Integrate/resolver, Integrate/reviewer, Slice/specifier, Slice/worker]
     active_only: true
 
 - id: shell-readonly
   name: kindling.shell:ShellMcp
   config:
-    roles: [Work/specifier, Work/explorer, Work/challenger, Slice/specifier]
+    roles: [Slice/specifier]
     module: kindling.shell
     prefix: shell
     read_only: true
@@ -119,117 +119,9 @@
   name: kindling.skills:SkillsPlugin
   config:
     directory: harness/skills
-    roles: [Work/specifier, Work/explorer, Work/challenger, Work/worker, Plan/planner, Work/reviewer, Integrate/resolver, Integrate/reviewer, Slice/specifier, Slice/worker, Slice/reducer]
+    roles: [Work/worker, Plan/planner, Work/reviewer, Integrate/resolver, Integrate/reviewer, Slice/specifier, Slice/worker, Slice/reducer]
 
 # -- Autonomous model-backed roles (endpoints configured in kindling.patch.yml) ---
-
-- id: specifier-agent
-  name: kindling.actors:SkillAwareAgentRole
-  config:
-    role: Work/specifier
-    prompts: prompts/specifier
-    role_card:
-      summary: "Problem-space requirements specifier with read-only repository and Knowledge Base access."
-      when_to_message: "Defines WHAT must be true (requirements, acceptance criteria, invariants) and initial entry points."
-      read_only: true
-    brief: >-
-      You are the specifier of a software factory. When a task workspace is ready, you inspect the
-      repository read-only and expand the task brief (and any priorFix) into a crisp Problem-Space
-      Specification and Factual Codebase Map for the explorer and worker. Define WHAT must be true
-      (requirements, acceptance criteria, invariants, edge cases) and WHERE the relevant code and
-      tests live; leave solution design and experimental verification to the explorer and worker.
-    instructions:
-      Specified: Send the self-contained Problem-Space Specification and Factual Codebase Map to the explorer.
-      spec: Requirements & acceptance criteria, factual file/symbol/line map, existing tests & repo-native verification command, and subtle interactions to verify.
-    limits: {request_limit: 14}
-    attempts: 3
-    capabilities: [kindling.capabilities:turn_budget]
-    settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: true}
-
-- id: explorer-agent
-  name: kindling.actors:SkillAwareAgentRole
-  config:
-    role: Work/explorer
-    prompts: prompts/explorer
-    memory: enactment
-    role_card:
-      summary: "Read-only codebase research scout with repo-wide grep, list, and file-slice tools."
-      when_to_message: >-
-        Send NeedsRevision (from Work/readiness) with concrete factual revisionGaps when pre-coding audit
-        finds unmapped sibling files, unread callers/side-effects, or missing test suites; or send Explore
-        (from Work/worker) with a focused exploreQuery for mid-implementation factual recon.
-      read_only: true
-    brief: >-
-      You are the codebase explorer of a software factory. You gather purely factual reconnaissance
-      about what exists in the repository (entry points & current control flow, repo-wide sibling/parallel
-      implementations, callers, companion state/conventions, and existing tests) — NEVER prescribing
-      solution edits or narrowing spec requirements. On `Specified`, send `Mapped` with your Factual
-      Codebase Dossier to `Work/challenger`. On `NeedsRevision`, your prior exploration context is
-      restored — gather only the missing facts and send `Revised` with a targeted `revisedDossier`
-      addendum. On `Explore` from `Work/worker`, answer `exploreQuery` factually via `Explored`.
-    instructions:
-      Mapped: Send the initial Factual Codebase Dossier to Work/challenger for factual completeness audit.
-      dossier: Entry points & current control flow, repo-wide sibling/parallel implementations, callers/conventions/side-effects, full test inventory & pinned assertions, and optional empirical unknowns (facts only — no prescribed edits).
-      Revised: Send the targeted factual addendum closing every factual gap in revisionGaps to Work/readiness.
-      revisedDossier: Concise, line-referenced factual addendum resolving each revisionGap (newly mapped siblings, callers/side-effects, conventions, or test suites) without re-copying unchanged dossier sections or prescribing design choices.
-      Explored: Send targeted factual findings answering the worker's exploreQuery.
-      exploreFindings: Concise, line-referenced factual answers to the worker's exploreQuery (files/siblings, callers, conventions, or test invariants discovered).
-    limits: {request_limit: 18}
-    attempts: 3
-    capabilities: [kindling.capabilities:turn_budget]
-    settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: true}
-
-- id: challenger-agent
-  name: kindling.actors:SkillAwareAgentRole
-  config:
-    role: Work/challenger
-    prompts: prompts/challenger
-    memory: goldfish
-    role_card:
-      summary: "Stateless factual cartography auditor with read-only repository tools that hunts missed files, siblings, callers, and tests in the dossier."
-      when_to_message: "Receives Mapped dossiers to audit factual completeness across the repo without prescribing or policing solution design."
-      read_only: true
-    brief: >-
-      You are the factual cartography auditor of a software factory (Phase 3 Goldfish Protocol). You have
-      NO approval button: independently probe the repository read-only to find factual omissions or factual
-      errors in `dossier` (missed sibling classes including contrib/generic/async counterparts, unread
-      callers/side-effects, omitted test modules, or inaccurate file:line facts), then send a concrete
-      `Critiqued` report to `Work/readiness`. Audit codebase facts ONLY — never demand premature design
-      choices or narrow `spec` requirements.
-    instructions:
-      Critiqued: Send your evidence-backed factual completeness audit to Work/readiness.
-      critique: Structured 3-section audit (Factual Omissions & Errors with file:line proof, Additional Factual Context for the Worker, and Independent Probes Run).
-    limits: {request_limit: 16}
-    attempts: 3
-    capabilities: [kindling.capabilities:turn_budget]
-    settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: true}
-
-- id: readiness-agent
-  name: kindling.actors:SkillAwareAgentRole
-  config:
-    role: Work/readiness
-    prompts: prompts/readiness
-    memory: goldfish
-    role_card:
-      summary: "Stateless, zero-tool Cartography Readiness Gate checking factual reconnaissance completeness before Work/worker designs and implements."
-      when_to_message: "Receives Critiqued dossiers (and Revised addenda) to either approve handoff to Work/worker or route concrete factual omissions back to Work/explorer."
-      read_only: true
-    brief: >-
-      You are the stateless Cartography Readiness Gate of a software factory (Phase 3 Goldfish Protocol).
-      You intentionally hold NO repository tools: verify whether `spec`, `dossier`, and `critique` give
-      `Work/worker` a factually complete codebase map. Route `NeedsRevision` back to `Work/explorer` ONLY
-      for concrete factual omissions or errors (unmapped siblings, unread callers/side-effects, missing
-      test suites, wrong file:line claims) — NEVER to force a design decision or narrow `spec`.
-    instructions:
-      Approved: Approve handoff to Work/worker when the codebase map is factually complete (design trade-offs belong to Work/worker with shell_run).
-      NeedsRevision: Route concrete factual omissions or factual errors back to Work/explorer for targeted read-only reconnaissance.
-      ApprovedAfterRevision: Confirm that Work/explorer's revisedDossier closed the factual revisionGaps and hand off concise factual watchouts to Work/worker.
-      reviewNotes: Concise 3-6 line factual watchout summary for Work/worker (do NOT re-copy dossier or lock in speculative edits).
-      revisionGaps: Numbered list of concrete factual omissions or factual errors (unmapped siblings, unread callers/side-effects, missing test suites) for Work/explorer to verify read-only.
-    limits: {request_limit: 2}
-    attempts: 3
-    capabilities: []
-    settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: false}
 
 - id: worker-agent
   name: kindling.actors:SkillAwareAgentRole
@@ -237,28 +129,27 @@
     role: Work/worker
     prompts: prompts/worker
     memory: enactment
+    session_field: taskId
     role_card:
-      summary: "Workspace-mutating implementer with edit tools and isolated Docker test execution."
-      when_to_message: "Consumes the Solution-Space Dossier (`Mapped`) and any targeted follow-up findings (`Explored`) to implement and verify the patch."
+      summary: "Reality-grounded builder with full shell/edit/test tools and optional in-band fractal delegation (`Delegate`) to fresh Goldfish scout or child-builder instances."
+      when_to_message: "Directly implements and verifies tasks in isolated workspaces; may pull parallel read-only scouts or child builders when task scale warrants it."
       read_only: false
     brief: >-
-      You are the worker of a software factory. The specifier has expanded the brief into a problem-space
-      `spec`, and the explorer has mapped the solution space into a `dossier` (both in your turn record).
-      The task has a workspace on a branch of its own: you apply edits with the shell tools, run tests in
-      its isolated container, optionally escalate one focused follow-up `Explore` question to `Work/explorer`
-      if you uncover unexpected siblings/callers/failures outside the dossier (your context and WIP edits
-      are preserved when `Explored` returns), and report your verified patch to the workshop.
+      You are a software builder in Kindling. You work directly inside an isolated workspace branch with
+      shell, file, and test tools — no upstream intermediaries. Inspect the real code and tests first,
+      make the minimal clean fix, verify it experimentally with `shell_run`, and submit `Patch` to the
+      mandatory adversarial reviewer (`Work/reviewer`). For genuinely large or multi-subsystem tasks,
+      you may optionally pull parallel fresh-context helpers (`scout` or child `builder`) via `Delegate`
+      — your WIP edits and conversation history are preserved when `Delegated` results return.
     instructions:
-      Explore: Escalate a focused follow-up codebase investigation to Work/explorer when you hit unexpected callers, sibling classes, or test failures outside your current dossier (at most once per pass; your working context and uncommitted edits are preserved while Work/explorer investigates).
-      exploreQuery: Specific, concrete codebase question(s) for Work/explorer to investigate read-only (symbols, failing test/error, hypotheses to check).
-      Patch: Report your completed, verified patch for this pass of the task to be sealed and reviewed.
-      PatchAfterExplore: Report your completed, verified patch after incorporating Work/explorer's follow-up findings.
-      patch: What you changed in the workspace, in which files, how it answers priorFix when non-empty, and the document and section it rests on.
-      Checkpoint: Save partial progress and request a fresh-context follow-up pass when meaningful work or failing tests still remain (do NOT send Patch if the task is incomplete).
-      CheckpointAfterExplore: Save partial progress after incorporating Work/explorer's findings and request a fresh-context follow-up pass when meaningful work or failing tests still remain.
-      checkpoint: Structured handoff for the next pass — what is completed and committed, what remains to finish, and any dead ends or hypotheses already ruled out.
+      Patch: Report your completed, experimentally verified patch to be sealed and audited by Work/reviewer (or returned to your parent builder if this is a delegated subtask).
+      patch: Concise factual summary of root cause, exact files changed, and the exact verification commands/results run.
+      Delegate: Optional fractal pull — pause this round (WIP committed, conversation restored on resume) and run 1..4 parallel child Work enactments in fresh Goldfish contexts (mode='scout' for read-only fact gathering or mode='builder' for independent child slices). Use ONLY when task breadth or parallel exploration genuinely benefits from clean sub-contexts; never delegate a simple localized fix.
+      delegations: 'JSON array of child specs, e.g. [{"mode": "scout"|"builder", "title": "...", "brief": "..."}].'
+      Checkpoint: Save partial progress and request a fresh-context follow-up pass when meaningful work or failing tests still remain near turn budget (do NOT send Patch if incomplete).
+      checkpoint: Concise handoff for the next fresh pass — what is completed and committed, what remains, and dead ends already ruled out.
     # Limits: request_limit, tool_calls_limit, context_window, max_tokens.
-    limits: {request_limit: 30}
+    limits: {request_limit: 40}
     attempts: 3
     capabilities: [kindling.capabilities:turn_budget, kindling.verifiers:skill_verifiers]
     # Per-request model settings: temperature (1.0 recommended for reasoning models),
@@ -446,15 +337,9 @@
       Work:
         Assign:
           - {entity: Task, id: taskId, set: {pass_id: passId, attempt: attempt, assigned_by: assignedBy}}
-        Specified:
-          - {entity: Task, id: taskId, set: {spec: spec}}
-        Mapped:
-          - {entity: Task, id: taskId, set: {dossier: dossier}}
         Unavailable:
           - {entity: Task, id: taskId, set: {reason: reason, outcome: outcome}}
         Patch:
-          - {entity: Task, id: taskId, set: {patch: patch}}
-        PatchAfterExplore:
           - {entity: Task, id: taskId, set: {patch: patch}}
         Checkpointed:
           - {entity: Task, id: taskId, set: {commit: commit, fix: checkpoint, outcome: outcome}}

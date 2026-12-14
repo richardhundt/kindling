@@ -139,10 +139,6 @@ async def test_checkpoint_opens_fresh_pass_persists_pass_note_and_merges(tmp_pat
                 "containers": 1,
             },
         ),
-        Entry(id="specifier", name="function", config={"role": "Work/specifier", "function": "kindling.worker:specifier"}),
-        Entry(id="explorer", name="function", config={"role": "Work/explorer", "function": "kindling.worker:explorer"}),
-        Entry(id="challenger", name="function", config={"role": "Work/challenger", "function": "kindling.worker:challenger"}),
-        Entry(id="readiness", name="function", config={"role": "Work/readiness", "function": "kindling.worker:readiness"}),
         Entry(
             id="bridge",
             name="bridge",
@@ -265,10 +261,6 @@ async def test_checkpoint_at_pass_limit_ends_not_done(tmp_path: Path) -> None:
                 "containers": 1,
             },
         ),
-        Entry(id="specifier", name="function", config={"role": "Work/specifier", "function": "kindling.worker:specifier"}),
-        Entry(id="explorer", name="function", config={"role": "Work/explorer", "function": "kindling.worker:explorer"}),
-        Entry(id="challenger", name="function", config={"role": "Work/challenger", "function": "kindling.worker:challenger"}),
-        Entry(id="readiness", name="function", config={"role": "Work/readiness", "function": "kindling.worker:readiness"}),
     ]
 
     kernel = Kernel(plugins(entries), root=tmp_path)

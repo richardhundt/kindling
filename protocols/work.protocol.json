@@ -1,25 +1,17 @@
 {
   "head": {
-    "hash": "sha256:ee06c87b14d939a82934ae24a976b4114b2475994c8b179bbf14b1c55a481b93",
+    "hash": "sha256:1f46d11a4ac216251a9b3ca55cd46ada61ff86adf5e3d20e7ec8ba2755d26b63",
     "instructions": {
-      "Assign": "Assign one pass of a task, of a project, to the workshop.",
+      "Assign": "Assign one pass (or resumed delegation round) of a task to the workshop.",
       "Ready": "The task's workspace is ready: its reference is the task's branch.",
-      "Specified": "Problem-space specification produced by the specifier for the explorer.",
-      "Mapped": "Solution-space cartography dossier produced read-only by the explorer for adversarial review.",
-      "Critiqued": "Adversarial falsification critique of spec + dossier produced read-only by the challenger.",
-      "Approved": "Strict Go decision from the stateless readiness gate directly after initial critique.",
-      "NeedsRevision": "Strict No-Go decision from the readiness gate routing concrete unresolved gaps back to the explorer.",
-      "Revised": "Targeted revision addendum from the explorer closing the readiness gate's concrete gaps.",
-      "ApprovedAfterRevision": "Final Go handoff from the readiness gate to the worker after verifying the explorer's revision.",
-      "Explore": "Targeted follow-up exploration requested mid-implementation by the worker.",
-      "Explored": "Targeted read-only exploration findings returned by the explorer to the worker.",
       "Unavailable": "The task's workspace cannot be made, and why: the pass ends as not done.",
-      "Patch": "Report the patch directly without a follow-up exploration: what was changed in the workspace.",
-      "PatchAfterExplore": "Report the patch after receiving follow-up exploration findings from the explorer.",
-      "Checkpoint": "Save partial work directly and request a fresh-context follow-up pass when more work remains.",
-      "CheckpointAfterExplore": "Save partial work after receiving follow-up exploration findings and request a follow-up pass.",
+      "Delegate": "Fractal in-band pull: pause this round, commit WIP, and spawn parallel child\n`Work` enactments (read-only `scout` or mutating `builder` slices at `depth + 1`).",
+      "Delegated": "The workshop committed the builder's WIP and dispatched child enactments\n(`outcome = \"fixes\"` while within delegation limits, else `\"not_done\"`).",
+      "Patch": "Report a completed, verified patch: what was changed in the workspace.",
+      "Checkpoint": "Save partial work and request a fresh-context follow-up pass when more work remains.",
       "Checkpointed": "The worker checkpointed partial progress: either a fresh-context next pass follows\n(`outcome = \"fixes\"`) or the pass budget is exhausted (`outcome = \"not_done\"`).",
-      "Sealed": "The patch, committed and checked: the commit's id, and the\nresult of the project's check on it.",
+      "Sealed": "Root task patch committed and checked: handed to the mandatory adversarial breaker.",
+      "ChildDone": "Delegated child task completed: commit/check/findings returned directly to parent\norchestration without mutating the target branch.",
       "Take": "Take the sealed commit, by its id.",
       "Return": "Send the sealed patch back with what to fix.",
       "Drop": "Drop the task: it ends as not done.",
@@ -30,9 +22,9 @@
     },
     "verdicts": [
       {
-        "protocol": "sha256:ee06c87b14d939a82934ae24a976b4114b2475994c8b179bbf14b1c55a481b93",
+        "protocol": "sha256:1f46d11a4ac216251a9b3ca55cd46ada61ff86adf5e3d20e7ec8ba2755d26b63",
         "verifier": "charter-reference/0.1",
-        "budget": 5000,
+        "budget": 10000,
         "safe": {
           "shown": true,
           "by": [
@@ -53,27 +45,11 @@
     "name": "Work",
     "roles": [
       {
-        "name": "challenger",
-        "type": "Agent"
-      },
-      {
-        "name": "explorer",
-        "type": "Agent"
-      },
-      {
         "name": "lead",
         "type": "User"
       },
       {
-        "name": "readiness",
-        "type": "Agent"
-      },
-      {
         "name": "reviewer",
-        "type": "Agent"
-      },
-      {
-        "name": "specifier",
         "type": "Agent"
       },
       {
@@ -138,6 +114,16 @@
         "private": true
       },
       {
+        "name": "childResult",
+        "is": "out",
+        "key": false,
+        "type": {
+          "type": "scalar",
+          "name": "String"
+        },
+        "private": true
+      },
+      {
         "name": "commit",
         "is": "out",
         "key": false,
@@ -148,17 +134,7 @@
         "private": true
       },
       {
-        "name": "critique",
-        "is": "out",
-        "key": false,
-        "type": {
-          "type": "scalar",
-          "name": "String"
-        },
-        "private": true
-      },
-      {
-        "name": "dossier",
+        "name": "delegations",
         "is": "out",
         "key": false,
         "type": {
@@ -169,26 +145,6 @@
       },
       {
         "name": "dropReason",
-        "is": "out",
-        "key": false,
-        "type": {
-          "type": "scalar",
-          "name": "String"
-        },
-        "private": true
-      },
-      {
-        "name": "exploreFindings",
-        "is": "out",
-        "key": false,
-        "type": {
-          "type": "scalar",
-          "name": "String"
-        },
-        "private": true
-      },
-      {
-        "name": "exploreQuery",
         "is": "out",
         "key": false,
         "type": {
@@ -287,46 +243,6 @@
         "private": true
       },
       {
-        "name": "reviewNotes",
-        "is": "out",
-        "key": false,
-        "type": {
-          "type": "scalar",
-          "name": "String"
-        },
-        "private": true
-      },
-      {
-        "name": "revisedDossier",
-        "is": "out",
-        "key": false,
-        "type": {
-          "type": "scalar",
-          "name": "String"
-        },
-        "private": true
-      },
-      {
-        "name": "revisionGaps",
-        "is": "out",
-        "key": false,
-        "type": {
-          "type": "scalar",
-          "name": "String"
-        },
-        "private": true
-      },
-      {
-        "name": "spec",
-        "is": "out",
-        "key": false,
-        "type": {
-          "type": "scalar",
-          "name": "String"
-        },
-        "private": true
-      },
-      {
         "name": "taken",
         "is": "out",
         "key": false,
@@ -367,53 +283,6 @@
     ],
     "messages": [
       {
-        "name": "Approved",
-        "sender": "readiness",
-        "receiver": "worker",
-        "in": [
-          "attempt",
-          "brief",
-          "critique",
-          "dossier",
-          "passId",
-          "priorCommit",
-          "priorFix",
-          "spec",
-          "taskId",
-          "title",
-          "workspace"
-        ],
-        "out": [
-          "reviewNotes"
-        ],
-        "nil": [
-          "revisionGaps"
-        ]
-      },
-      {
-        "name": "ApprovedAfterRevision",
-        "sender": "readiness",
-        "receiver": "worker",
-        "in": [
-          "attempt",
-          "brief",
-          "critique",
-          "dossier",
-          "passId",
-          "priorCommit",
-          "priorFix",
-          "revisedDossier",
-          "spec",
-          "taskId",
-          "title",
-          "workspace"
-        ],
-        "out": [
-          "reviewNotes"
-        ],
-        "nil": []
-      },
-      {
         "name": "Assign",
         "sender": "lead",
         "receiver": "workshop",
@@ -438,13 +307,9 @@
         "in": [
           "attempt",
           "brief",
-          "critique",
-          "dossier",
           "passId",
           "priorCommit",
           "priorFix",
-          "reviewNotes",
-          "spec",
           "taskId",
           "title",
           "workspace"
@@ -453,33 +318,7 @@
           "checkpoint"
         ],
         "nil": [
-          "exploreQuery",
-          "patch"
-        ]
-      },
-      {
-        "name": "CheckpointAfterExplore",
-        "sender": "worker",
-        "receiver": "workshop",
-        "in": [
-          "attempt",
-          "brief",
-          "critique",
-          "dossier",
-          "exploreFindings",
-          "passId",
-          "priorCommit",
-          "priorFix",
-          "reviewNotes",
-          "spec",
-          "taskId",
-          "title",
-          "workspace"
-        ],
-        "out": [
-          "checkpoint"
-        ],
-        "nil": [
+          "delegations",
           "patch"
         ]
       },
@@ -500,23 +339,57 @@
         "nil": []
       },
       {
-        "name": "Critiqued",
-        "sender": "challenger",
-        "receiver": "readiness",
+        "name": "ChildDone",
+        "sender": "workshop",
+        "receiver": "lead",
+        "in": [
+          "passId",
+          "patch",
+          "taskId"
+        ],
+        "out": [
+          "check",
+          "childResult",
+          "commit",
+          "outcome"
+        ],
+        "nil": []
+      },
+      {
+        "name": "Delegate",
+        "sender": "worker",
+        "receiver": "workshop",
         "in": [
           "attempt",
           "brief",
-          "dossier",
           "passId",
           "priorCommit",
           "priorFix",
-          "spec",
           "taskId",
           "title",
           "workspace"
         ],
         "out": [
-          "critique"
+          "delegations"
+        ],
+        "nil": [
+          "checkpoint",
+          "patch"
+        ]
+      },
+      {
+        "name": "Delegated",
+        "sender": "workshop",
+        "receiver": "lead",
+        "in": [
+          "attempt",
+          "delegations",
+          "passId",
+          "taskId"
+        ],
+        "out": [
+          "commit",
+          "outcome"
         ],
         "nil": []
       },
@@ -554,65 +427,6 @@
         "nil": []
       },
       {
-        "name": "Explore",
-        "sender": "worker",
-        "receiver": "explorer",
-        "in": [
-          "attempt",
-          "brief",
-          "critique",
-          "dossier",
-          "passId",
-          "reviewNotes",
-          "spec",
-          "taskId",
-          "title",
-          "workspace"
-        ],
-        "out": [
-          "exploreQuery"
-        ],
-        "nil": [
-          "checkpoint",
-          "patch"
-        ]
-      },
-      {
-        "name": "Explored",
-        "sender": "explorer",
-        "receiver": "worker",
-        "in": [
-          "exploreQuery",
-          "passId",
-          "taskId",
-          "workspace"
-        ],
-        "out": [
-          "exploreFindings"
-        ],
-        "nil": []
-      },
-      {
-        "name": "Mapped",
-        "sender": "explorer",
-        "receiver": "challenger",
-        "in": [
-          "attempt",
-          "brief",
-          "passId",
-          "priorCommit",
-          "priorFix",
-          "spec",
-          "taskId",
-          "title",
-          "workspace"
-        ],
-        "out": [
-          "dossier"
-        ],
-        "nil": []
-      },
-      {
         "name": "MergeFailed",
         "sender": "workshop",
         "receiver": "lead",
@@ -643,43 +457,15 @@
         "nil": []
       },
       {
-        "name": "NeedsRevision",
-        "sender": "readiness",
-        "receiver": "explorer",
-        "in": [
-          "attempt",
-          "brief",
-          "critique",
-          "dossier",
-          "passId",
-          "priorCommit",
-          "priorFix",
-          "spec",
-          "taskId",
-          "title",
-          "workspace"
-        ],
-        "out": [
-          "revisionGaps"
-        ],
-        "nil": [
-          "reviewNotes"
-        ]
-      },
-      {
         "name": "Patch",
         "sender": "worker",
         "receiver": "workshop",
         "in": [
           "attempt",
           "brief",
-          "critique",
-          "dossier",
           "passId",
           "priorCommit",
           "priorFix",
-          "reviewNotes",
-          "spec",
           "taskId",
           "title",
           "workspace"
@@ -689,39 +475,13 @@
         ],
         "nil": [
           "checkpoint",
-          "exploreQuery"
-        ]
-      },
-      {
-        "name": "PatchAfterExplore",
-        "sender": "worker",
-        "receiver": "workshop",
-        "in": [
-          "attempt",
-          "brief",
-          "critique",
-          "dossier",
-          "exploreFindings",
-          "passId",
-          "priorCommit",
-          "priorFix",
-          "reviewNotes",
-          "spec",
-          "taskId",
-          "title",
-          "workspace"
-        ],
-        "out": [
-          "patch"
-        ],
-        "nil": [
-          "checkpoint"
+          "delegations"
         ]
       },
       {
         "name": "Ready",
         "sender": "workshop",
-        "receiver": "specifier",
+        "receiver": "worker",
         "in": [
           "attempt",
           "brief",
@@ -774,21 +534,6 @@
         "nil": []
       },
       {
-        "name": "Revised",
-        "sender": "explorer",
-        "receiver": "readiness",
-        "in": [
-          "passId",
-          "revisionGaps",
-          "taskId",
-          "workspace"
-        ],
-        "out": [
-          "revisedDossier"
-        ],
-        "nil": []
-      },
-      {
         "name": "Sealed",
         "sender": "workshop",
         "receiver": "reviewer",
@@ -804,26 +549,9 @@
           "check",
           "commit"
         ],
-        "nil": []
-      },
-      {
-        "name": "Specified",
-        "sender": "specifier",
-        "receiver": "explorer",
-        "in": [
-          "attempt",
-          "brief",
-          "passId",
-          "priorCommit",
-          "priorFix",
-          "taskId",
-          "title",
-          "workspace"
-        ],
-        "out": [
-          "spec"
-        ],
-        "nil": []
+        "nil": [
+          "childResult"
+        ]
       },
       {
         "name": "Take",

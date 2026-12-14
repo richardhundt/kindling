@@ -56,6 +56,7 @@ from charter.engine.types import Template
 from charter.model.protocol import Protocol
 from pydantic import BaseModel, Field
 
+from tinderbox.actors.memory import MemoryStore
 from tinderbox.host import Actor, Turn
 from tinderbox.knowledge import NotFoundError
 from tinderbox.limits import Slots
@@ -75,7 +76,9 @@ from kindling.workspace import (
     Workspace,
     WorkspaceError,
     parse_pass_id,
+    parse_round_id,
     pass_id,
+    round_pass_id,
     unlocked,
 )
 
@@ -200,6 +203,12 @@ class WorkshopConfig(RoleConfig):
     """Reviewer role whose dispatches receive a throwaway detached-worktree container at the sealed commit."""
     passes: int = Field(default=3, ge=1)
     """Maximum number of passes before a ``Return`` ends the task as ``not_done``."""
+    max_delegation_depth: int = Field(default=2, ge=0)
+    """Maximum recursive nesting depth for in-band fractal ``Delegate`` pulls."""
+    max_delegation_rounds: int = Field(default=3, ge=1)
+    """Maximum number of ``Delegate`` rounds allowed per pass of a builder."""
+    max_delegation_children: int = Field(default=4, ge=1)
+    """Maximum number of parallel children spawned by a single ``Delegate`` pull."""
     limit: float = 120.0
     """Timeout in seconds for project check commands."""
     docker: str = DOCKER
@@ -243,6 +252,92 @@ class UnknownTurn(RuntimeError):
     """Raised when ``Bench`` receives a turn with no recognized ``Work/workshop`` template."""
 
 
+@dataclass
+class _ChildSpec:
+    """Metadata recorded for a delegated child ``Work`` enactment."""
+
+    parent_pass_id: str
+    parent_task: str
+    project: str
+    depth: int
+    mode: str
+    title: str
+    base_commit: str
+
+
+@dataclass
+class _PendingDelegation:
+    """In-flight fan-out awaiting child ``Work`` enactments before resuming the parent round."""
+
+    parent_pass_id: str
+    parent_task: str
+    project: str
+    title: str
+    brief: str
+    assigned_by: str
+    attempt: int
+    round_num: int
+    wip_commit: str
+    child_tasks: list[str]
+    results: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+
+def _parse_delegations(raw: str) -> list[dict[str, str]]:
+    """Parse ``Delegate.delegations`` JSON (or fenced JSON) into normalized child specs."""
+    text = raw.strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+    data = json.loads(text)
+    if isinstance(data, dict) and isinstance(data.get("children"), list):
+        data = data["children"]
+    if not isinstance(data, list) or not data:
+        raise ValueError("delegations must be a non-empty JSON list of {mode, title, brief} objects")
+    parsed: list[dict[str, str]] = []
+    for idx, item in enumerate(data, start=1):
+        if not isinstance(item, dict):
+            raise ValueError(f"delegation item {idx} must be an object")
+        mode = str(item.get("mode") or "scout").strip().lower()
+        if mode not in ("scout", "builder"):
+            mode = "scout"
+        title = str(item.get("title") or f"Subtask {idx}").strip()
+        brief = str(item.get("brief") or item.get("query") or "").strip()
+        if not brief:
+            raise ValueError(f"delegation item {idx} is missing a non-empty 'brief'")
+        parsed.append({"mode": mode, "title": title, "brief": brief})
+    return parsed
+
+
+def _format_delegation_results(pending: _PendingDelegation) -> str:
+    """Format strictly factual child results (commits, checks, cited findings) for the resumed parent builder."""
+    lines = [
+        f"## Delegated Results (Round {pending.round_num + 1})",
+        "Your WIP edits are still on disk at HEAD. Inspect or integrate any verified child commits below, then verify and submit `Patch` (or delegate again if needed):",
+        "",
+    ]
+    for idx, child_task in enumerate(pending.child_tasks, start=1):
+        res = pending.results.get(child_task, {})
+        mode = res.get("mode", "scout")
+        title = res.get("title", child_task)
+        status = res.get("status", "unknown")
+        branch = res.get("branch", "")
+        commit = res.get("commit", "")
+        check = res.get("check", "none")
+        summary = str(res.get("summary") or "").strip()
+        lines.append(f"### Child {idx}: {title} (`{child_task}`, mode=`{mode}`, status=`{status}`)")
+        if mode == "builder" and commit:
+            lines.append(f"- **Branch / Commit:** `{branch}` (`{commit}`) | **Check:** `{check}`")
+            lines.append(f"- **To inspect or integrate:** `git diff {pending.wip_commit[:12]}..{commit[:12]}` / `git cherry-pick {commit[:12]}` / `git merge --no-commit {commit[:12]}`")
+        if summary:
+            lines.append(summary)
+        lines.append("")
+    return "\n".join(lines).strip()
+
+
 class Bench:
     """Actor implementation for ``Work/workshop``.
 
@@ -261,6 +356,7 @@ class Bench:
         passes: int = 3,
         task_profiles: dict[str, Any] | None = None,
         merge_gates: dict[str, tuple[bool, str]] | None = None,
+        delegation_children: dict[str, _ChildSpec] | None = None,
     ) -> None:
         self.directory = directory
         self.repositories = repositories
@@ -272,6 +368,7 @@ class Bench:
         self.passes = passes
         self.task_profiles: dict[str, Any] = task_profiles if task_profiles is not None else {}
         self.merge_gates: dict[str, tuple[bool, str]] = merge_gates if merge_gates is not None else {}
+        self.delegation_children: dict[str, _ChildSpec] = delegation_children if delegation_children is not None else {}
 
     def effective_passes(self, task: str) -> int:
         """Return resolved ``OperatingProfile.passes`` for *task* when present, else ``self.passes``."""
@@ -286,8 +383,10 @@ class Bench:
         by: dict[str, Template] = {template["message"]: template for template in turn["templates"]}
         if "Ready" in by:
             return await asyncio.to_thread(self.prepare, by["Ready"], by["Unavailable"])
-        if "Sealed" in by:
-            return await self.seal(by["Sealed"])
+        if "Delegated" in by:
+            return await asyncio.to_thread(self.delegated, by["Delegated"])
+        if "Sealed" in by or "ChildDone" in by:
+            return await self.seal(by.get("Sealed"), by.get("ChildDone"))
         if "Checkpointed" in by:
             return await asyncio.to_thread(self.checkpointed, by["Checkpointed"])
         if "Merged" in by:
@@ -311,11 +410,45 @@ class Bench:
             return Engine.fill(unavailable, {"reason": str(error), "outcome": "not_done"})
         return Engine.fill(ready, {"workspace": workspace.branch})
 
-    async def seal(self, sealed: Template) -> Any:
-        """Commit worktree changes, run the project check, and return ``Sealed``."""
-        task: str = sealed["in"]["taskId"]
-        attempt: int = sealed["in"]["attempt"]
+    def delegated(self, delegated: Template) -> Any:
+        """Handle in-band fractal ``Delegate``: commit builder WIP and keep the worktree
+        alive while child ``Work`` enactments run (``outcome='fixes'``)."""
+        task: str = delegated["in"]["taskId"]
+        attempt: int = delegated["in"]["attempt"]
+        workspace = self.kept(task)
+        if not workspace.ended:
+            commit = self.committed(workspace, attempt, label="Delegate WIP")
+        else:
+            commit = Git(Path(workspace.repository)).head(workspace.branch)
+        return Engine.fill(delegated, {"commit": commit, "outcome": "fixes"})
+
+    async def seal(self, sealed: Template | None, child_done: Template | None = None) -> Any:
+        """Commit worktree changes and run the project check.
+
+        Root tasks return ``Sealed`` to the mandatory adversarial breaker (``Work/reviewer``).
+        Delegated child tasks return ``ChildDone`` directly to parent orchestration without
+        mutating the target branch or burning an extra reviewer turn.
+        """
+        active = sealed or child_done
+        assert active is not None
+        task: str = active["in"]["taskId"]
+        attempt: int = active["in"]["attempt"] if "attempt" in active["in"] else 1
         workspace = self.directory.open(task)
+        child_spec = self.delegation_children.get(task)
+        if child_spec is not None and child_done is not None:
+            if child_spec.mode == "scout":
+                commit = await asyncio.to_thread(lambda: Git(Path(workspace.tree)).head())
+                result = "none"
+            else:
+                commit = await asyncio.to_thread(self.committed, workspace, attempt)
+                result = await self.checked(workspace, commit)
+            await asyncio.to_thread(self.ended, workspace)
+            patch_summary = str(child_done["in"].get("patch") or "")
+            return Engine.fill(
+                child_done,
+                {"commit": commit, "check": result, "childResult": patch_summary, "outcome": "done"},
+            )
+        assert sealed is not None
         commit = await asyncio.to_thread(self.committed, workspace, attempt)
         result = await self.checked(workspace, commit)
         return Engine.fill(sealed, {"commit": commit, "check": result})
@@ -501,7 +634,11 @@ class Bench:
             if not tree.exists():
                 git.run("worktree", "add", "-q", str(tree), branch)
         else:
-            base = git.head(given.branch)
+            child_spec = self.delegation_children.get(task)
+            if child_spec is not None and child_spec.base_commit and COMMIT.fullmatch(child_spec.base_commit):
+                base = git.head(child_spec.base_commit)
+            else:
+                base = git.head(given.branch)
             git.run("worktree", "add", "-q", "-b", branch, str(tree), base)
         workspace = Workspace(task=task, project=project, repository=str(repository), target=given.branch, branch=branch, base=base, tree=str(tree))
         self.directory.put(workspace)
@@ -585,7 +722,7 @@ class Workshop(RoleActor[WorkshopConfig]):
     """Firebox plugin managing ``Work/workshop`` turns, container lifecycles,
     pass continuation, ``WorkshopInfo``, and ``/workspaces`` HTTP routes."""
 
-    needs = (Runtime, RestApp)
+    needs = (Runtime, RestApp, MemoryStore)
     provides = (WorkshopInfo,)
     slots: Slots
     """Concurrency semaphore capping active sandbox containers."""
@@ -596,6 +733,9 @@ class Workshop(RoleActor[WorkshopConfig]):
         await asyncio.to_thread(self.checked, ctx.root)
         self._task_profiles: dict[str, Any] = {}
         self._merge_gates: dict[str, tuple[bool, str]] = {}
+        self._delegation_children: dict[str, _ChildSpec] = {}
+        self._pending_delegations: dict[str, _PendingDelegation] = {}
+        self._memory_store: MemoryStore | None = ctx.get(MemoryStore)
         bench = self.bench(ctx)
         self.contained = await asyncio.to_thread(self.confined, bench.containers)
         self.slots = Slots(self.config.containers)
@@ -657,6 +797,7 @@ class Workshop(RoleActor[WorkshopConfig]):
             self.config.passes,
             task_profiles=getattr(self, "_task_profiles", None),
             merge_gates=getattr(self, "_merge_gates", None),
+            delegation_children=getattr(self, "_delegation_children", None),
         )
 
     def containers(self, ctx: Context) -> Containers:
@@ -702,16 +843,229 @@ class Workshop(RoleActor[WorkshopConfig]):
     # -- pass continuation ------------------------------------------------------------
 
     def continued(self, runtime: Runtime, protocol: Protocol, role: str, finished: DispatchFinished) -> None:
-        """After ``Work/workshop`` completes a dispatch, if it accepted
-        ``Returned(outcome="fixes")`` or ``Checkpointed(outcome="fixes")`` with
-        ``attempt < passes``, submit ``Assign`` for the next pass."""
+        """After ``Work/workshop`` completes a dispatch:
+        - handle ``Delegated`` (spawn parallel child enactments or resume with limit note),
+        - handle delegated child completion (``ChildDone`` / terminal failure) and resume parent when all children finish,
+        - open the next pass for ``Returned(outcome="fixes")`` or ``Checkpointed(outcome="fixes")``.
+        """
         result = finished.result
         if result["protocol"] != protocol.content_hash or result["role"] != role:
             return
         submitted = result["submitted"]
         if submitted is None or submitted["outcome"]["outcome"] != "accepted":
             return
-        self.maybe_open_next(runtime, result["keys"])
+        keys = result["keys"]
+        if self._maybe_handle_delegation(runtime, protocol, keys):
+            return
+        if self._maybe_complete_child(runtime, keys):
+            return
+        self.maybe_open_next(runtime, keys, protocol=protocol)
+
+    def _submit_assign(
+        self,
+        runtime: Runtime,
+        *,
+        next_pass_id: str,
+        task_id: str,
+        project_id: str,
+        title: str,
+        brief: str,
+        assigned_by: str,
+        attempt: int,
+        prior_commit: str,
+        prior_fix: str,
+    ) -> bool:
+        lead = runtime.acting(self.config.lead)
+        if lead.record({"passId": next_pass_id}) is not None:
+            return False
+        opening = lead.opening()
+        if opening is None:
+            return False
+        [template] = [t for t in opening["templates"] if t["message"] == "Assign"]
+        tx = Engine.fill(
+            template,
+            {
+                "passId": next_pass_id,
+                "taskId": task_id,
+                "projectId": project_id,
+                "title": title,
+                "brief": brief,
+                "assignedBy": assigned_by,
+                "attempt": attempt,
+                "priorCommit": prior_commit,
+                "priorFix": prior_fix,
+            },
+        )
+        submitted = lead.submit(tx, by="workshop")
+        return submitted["outcome"]["outcome"] == "accepted"
+
+    def _maybe_handle_delegation(self, runtime: Runtime, protocol: Protocol, keys: dict[str, Any]) -> bool:
+        record = runtime.acting(self.config.role).record(keys)
+        if record is None:
+            return False
+        sent_messages = {message for cell in record["cells"] for message in cell["messages"]}
+        if "Delegated" not in sent_messages:
+            return False
+        vals: dict[str, Any] = {name: value for cell in record["cells"] for name, value in cell["values"].items()}
+        parent_pass_id: str = str(keys["passId"])
+        parent_task, attempt, round_num = parse_round_id(parent_pass_id)
+        project: str = vals["projectId"]
+        wip_commit: str = vals.get("commit") or vals.get("priorCommit") or ""
+        parent_child = self._delegation_children.get(parent_task)
+        parent_depth = parent_child.depth if parent_child is not None else 0
+
+        def _resume_with_note(note: str) -> bool:
+            next_id = round_pass_id(parent_task, attempt, round_num + 1)
+            return self._submit_assign(
+                runtime,
+                next_pass_id=next_id,
+                task_id=parent_task,
+                project_id=project,
+                title=vals["title"],
+                brief=vals["brief"],
+                assigned_by=vals["assignedBy"],
+                attempt=attempt,
+                prior_commit=wip_commit,
+                prior_fix=note,
+            )
+
+        if parent_depth >= self.config.max_delegation_depth:
+            _resume_with_note(
+                f"Delegation refused: max_delegation_depth ({self.config.max_delegation_depth}) reached. Solve locally and submit `Patch`."
+            )
+            return True
+        if round_num >= self.config.max_delegation_rounds:
+            _resume_with_note(
+                f"Delegation refused: max_delegation_rounds ({self.config.max_delegation_rounds}) reached for this pass. Finish locally and submit `Patch`."
+            )
+            return True
+        try:
+            items = _parse_delegations(str(vals.get("delegations") or ""))
+        except Exception as err:
+            _resume_with_note(f"Delegation refused (invalid JSON): {err}. Proceed locally and submit `Patch`.")
+            return True
+
+        items = items[: self.config.max_delegation_children]
+        child_tasks: list[str] = []
+        pending = _PendingDelegation(
+            parent_pass_id=parent_pass_id,
+            parent_task=parent_task,
+            project=project,
+            title=vals["title"],
+            brief=vals["brief"],
+            assigned_by=vals["assignedBy"],
+            attempt=attempt,
+            round_num=round_num,
+            wip_commit=wip_commit,
+            child_tasks=child_tasks,
+        )
+        self._pending_delegations[parent_pass_id] = pending
+        for idx, item in enumerate(items, start=1):
+            child_task = f"{parent_task}.r{round_num}c{idx}"
+            child_tasks.append(child_task)
+            mode = item["mode"]
+            self._delegation_children[child_task] = _ChildSpec(
+                parent_pass_id=parent_pass_id,
+                parent_task=parent_task,
+                project=project,
+                depth=parent_depth + 1,
+                mode=mode,
+                title=item["title"],
+                base_commit=wip_commit,
+            )
+            child_brief = item["brief"]
+            if mode == "scout":
+                child_brief = (
+                    "[READ-ONLY SCOUT: Gather strictly factual codebase evidence (file:line citations, symbol signatures, "
+                    "callers, test module names). Do NOT edit files. Report concise findings in `Patch`.]\n\n"
+                    + child_brief
+                )
+            ok = self._submit_assign(
+                runtime,
+                next_pass_id=pass_id(child_task, 1),
+                task_id=child_task,
+                project_id=project,
+                title=item["title"],
+                brief=child_brief,
+                assigned_by=f"delegate:{parent_task}",
+                attempt=1,
+                prior_commit=wip_commit,
+                prior_fix="",
+            )
+            if not ok:
+                pending.results[child_task] = {
+                    "task": child_task,
+                    "mode": mode,
+                    "title": item["title"],
+                    "status": "refused",
+                    "branch": "",
+                    "commit": "",
+                    "check": "none",
+                    "summary": "Child Assign was refused by protocol.",
+                }
+        log.info("spawned %d delegated child(ren) for %s: %s", len(child_tasks), parent_pass_id, ", ".join(child_tasks))
+        if len(pending.results) == len(pending.child_tasks):
+            self._resume_parent_after_delegation(runtime, parent_pass_id)
+        return True
+
+    def _maybe_complete_child(self, runtime: Runtime, keys: dict[str, Any]) -> bool:
+        given = str(keys.get("passId") or "")
+        try:
+            task, _, _ = parse_round_id(given)
+        except Exception:
+            return False
+        child_spec = self._delegation_children.get(task)
+        if child_spec is None:
+            return False
+        record = runtime.acting(self.config.role).record(keys)
+        if record is None:
+            return False
+        sent_messages = {message for cell in record["cells"] for message in cell["messages"]}
+        terminal_msgs = {"ChildDone", "Unavailable", "Dropped", "MergeFailed"}
+        vals: dict[str, Any] = {name: value for cell in record["cells"] for name, value in cell["values"].items()}
+        is_terminal = bool(sent_messages & terminal_msgs) or (
+            ("Checkpointed" in sent_messages or "Returned" in sent_messages) and vals.get("outcome") == "not_done"
+        )
+        if not is_terminal:
+            return False
+        pending = self._pending_delegations.get(child_spec.parent_pass_id)
+        if pending is None:
+            return True
+        status = "done" if "ChildDone" in sent_messages else "failed"
+        summary = vals.get("childResult") or vals.get("patch") or vals.get("reason") or vals.get("dropReason") or vals.get("checkpoint") or ""
+        pending.results[task] = {
+            "task": task,
+            "mode": child_spec.mode,
+            "title": child_spec.title,
+            "status": status,
+            "branch": f"kindling/{task}",
+            "commit": vals.get("commit", ""),
+            "check": vals.get("check", "none"),
+            "summary": summary,
+        }
+        if len(pending.results) >= len(pending.child_tasks):
+            self._resume_parent_after_delegation(runtime, child_spec.parent_pass_id)
+        return True
+
+    def _resume_parent_after_delegation(self, runtime: Runtime, parent_pass_id: str) -> None:
+        pending = self._pending_delegations.pop(parent_pass_id, None)
+        if pending is None:
+            return
+        next_id = round_pass_id(pending.parent_task, pending.attempt, pending.round_num + 1)
+        formatted = _format_delegation_results(pending)
+        ok = self._submit_assign(
+            runtime,
+            next_pass_id=next_id,
+            task_id=pending.parent_task,
+            project_id=pending.project,
+            title=pending.title,
+            brief=pending.brief,
+            assigned_by=pending.assigned_by,
+            attempt=pending.attempt,
+            prior_commit=pending.wip_commit,
+            prior_fix=formatted,
+        )
+        log.info("resumed %s -> %s after %d child(ren): accepted=%s", parent_pass_id, next_id, len(pending.child_tasks), ok)
 
     def resume_passes(self, runtime: Runtime, directory: Directory) -> None:
         """On startup (``ctx.ready``), scan open workspaces and open the
@@ -727,7 +1081,7 @@ class Workshop(RoleActor[WorkshopConfig]):
                 self.maybe_open_next(runtime, keys)
                 attempt += 1
 
-    def maybe_open_next(self, runtime: Runtime, keys: dict[str, Any]) -> bool:
+    def maybe_open_next(self, runtime: Runtime, keys: dict[str, Any], *, protocol: Protocol | None = None) -> bool:
         """Open pass ``attempt + 1`` when *keys* holds ``Returned(outcome="fixes")``
         or ``Checkpointed(outcome="fixes")`` with ``attempt < passes`` and the
         successor pass does not exist yet."""
@@ -747,32 +1101,28 @@ class Workshop(RoleActor[WorkshopConfig]):
         effective_passes = max_passes if isinstance(max_passes, int) and max_passes >= 1 else self.config.passes
         if attempt >= effective_passes:
             return False
+        # Flush enactment memory across pass boundaries so Pass attempt+1 starts as a fresh Goldfish
+        # while intra-pass Delegate rounds preserve conversation history via session_field="taskId".
+        mem_store = getattr(self, "_memory_store", None)
+        if mem_store is not None and protocol is not None:
+            _, worker_short = runtime.role(self.config.worker)
+            mem_store.clear(MemoryStore.session_key(protocol.content_hash, worker_short, task))
         next_id = pass_id(task, attempt + 1)
-        lead = runtime.acting(self.config.lead)
-        if lead.record({"passId": next_id}) is not None:
-            return False
-        opening = lead.opening()
-        if opening is None:
-            return False
-        [template] = [template for template in opening["templates"] if template["message"] == "Assign"]
         prior_fix = vals["fix"] if "Returned" in sent_messages else vals["checkpoint"]
-        tx = Engine.fill(
-            template,
-            {
-                "passId": next_id,
-                "taskId": task,
-                "projectId": vals["projectId"],
-                "title": vals["title"],
-                "brief": vals["brief"],
-                "assignedBy": vals["assignedBy"],
-                "attempt": attempt + 1,
-                "priorCommit": vals["commit"],
-                "priorFix": prior_fix,
-            },
+        accepted = self._submit_assign(
+            runtime,
+            next_pass_id=next_id,
+            task_id=task,
+            project_id=vals["projectId"],
+            title=vals["title"],
+            brief=vals["brief"],
+            assigned_by=vals["assignedBy"],
+            attempt=attempt + 1,
+            prior_commit=vals["commit"],
+            prior_fix=prior_fix,
         )
-        submitted = lead.submit(tx, by="workshop")
-        log.info("opened pass %s for %s (attempt %d): %s", next_id, task, attempt + 1, submitted["outcome"]["outcome"])
-        return submitted["outcome"]["outcome"] == "accepted"
+        log.info("opened pass %s for %s (attempt %d): accepted=%s", next_id, task, attempt + 1, accepted)
+        return accepted
 
     # -- containers and reset around dispatches ---------------------------------------
 
@@ -786,12 +1136,8 @@ class Workshop(RoleActor[WorkshopConfig]):
             workspace = bench.directory.open(task)
             image = bench.image(workspace.project)
             if self.contained and image is not None:
-                result = await self.held_in(bench, "work", workspace, image, next)
-            else:
-                result = await next()
-            if isinstance(result, dict) and result.get("message") == "Explore":
-                await asyncio.to_thread(bench.committed, workspace, attempt, label="Explore WIP")
-            return result
+                return await self.held_in(bench, "work", workspace, image, next)
+            return await next()
         if dispatching.role == self.config.reviewer and self.contained:
             [given] = {template["keys"]["passId"] for template in dispatching.turn["templates"]}
             task, _ = parse_pass_id(given)

@@ -49,23 +49,7 @@ def _sample_turn(protocol: Protocol) -> dict[str, Any]:
     ready_tpl = next(t for t in engine.enabled(ws_rec, "workshop") if t["message"] == "Ready")
     ready = Engine.fill(ready_tpl, {"workspace": "/tmp/ws"})
     ready_sent = engine.sent_message(engine.decide(ws_rec, ready))
-    spec_rec = engine.apply(empty, engine.receive(empty, ready_sent))
-    spec_tpl = next(t for t in engine.enabled(spec_rec, "specifier") if t["message"] == "Specified")
-    specified = Engine.fill(spec_tpl, {"spec": "Update alpha.py line 10"})
-    spec_sent = engine.sent_message(engine.decide(spec_rec, specified))
-    exp_rec = engine.apply(empty, engine.receive(empty, spec_sent))
-    exp_tpl = next(t for t in engine.enabled(exp_rec, "explorer") if t["message"] == "Mapped")
-    mapped = Engine.fill(exp_tpl, {"dossier": "Dossier for alpha.py"})
-    exp_sent = engine.sent_message(engine.decide(exp_rec, mapped))
-    ch_rec = engine.apply(empty, engine.receive(empty, exp_sent))
-    ch_tpl = next(t for t in engine.enabled(ch_rec, "challenger") if t["message"] == "Critiqued")
-    critiqued = Engine.fill(ch_tpl, {"critique": "No blockers"})
-    ch_sent = engine.sent_message(engine.decide(ch_rec, critiqued))
-    rd_rec = engine.apply(empty, engine.receive(empty, ch_sent))
-    rd_tpl = next(t for t in engine.enabled(rd_rec, "readiness") if t["message"] == "Approved")
-    approved = Engine.fill(rd_tpl, {"reviewNotes": "Ready to implement"})
-    rd_sent = engine.sent_message(engine.decide(rd_rec, approved))
-    worker_rec = engine.apply(empty, engine.receive(empty, rd_sent))
+    worker_rec = engine.apply(empty, engine.receive(empty, ready_sent))
     return {
         "protocol": protocol.content_hash,
         "role": "worker",
@@ -223,7 +207,7 @@ async def test_supply_only_actor_prompts_and_strict_schema() -> None:
     assert "It reads:" not in rendered_turn
     assert "Copy:" not in rendered_turn
     assert "Reads from record:" in rendered_turn
-    assert rendered_turn.count("Update alpha.py line 10") == 1
+    assert rendered_turn.count("Update alpha.py") == 1
 
     # 2. Tinderbox 0.4.0 decide.jinja states the exact flat JSON shape matching the XGrammar schema.
     rendered_decide = prompts.decide(ctx)

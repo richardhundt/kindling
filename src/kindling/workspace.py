@@ -72,12 +72,32 @@ def pass_id(task: str, attempt: int) -> str:
     return f"{task}.p{attempt}"
 
 
-def parse_pass_id(given: str) -> tuple[str, int]:
-    """Split ``<task>.p<attempt>`` on the last ``.p`` into ``(task, attempt)``."""
-    task, separator, raw = given.rpartition(".p")
+def round_pass_id(task: str, attempt: int, round_num: int = 0) -> str:
+    """Return ``<task>.p<attempt>`` for round 0, or ``<task>.p<attempt>.r<round>`` for resumed delegation rounds."""
+    base = pass_id(task, attempt)
+    if round_num < 0:
+        raise BadPassId(f"round_num must be 0 or more, got {round_num}")
+    return base if round_num == 0 else f"{base}.r{round_num}"
+
+
+def parse_round_id(given: str) -> tuple[str, int, int]:
+    """Split ``<task>.p<attempt>[.r<round>]`` into ``(task, attempt, round)``."""
+    base = given
+    round_num = 0
+    head, rsep, rraw = given.rpartition(".r")
+    if rsep and rraw.isdigit() and (rraw == "0" or not rraw.startswith("0")) and ".p" in head:
+        base = head
+        round_num = int(rraw)
+    task, separator, raw = base.rpartition(".p")
     if not separator or not task or not raw.isdigit() or raw.startswith("0"):
-        raise BadPassId(f"{given!r} is not a pass id of the form '<task>.p<attempt>'")
-    return task, int(raw)
+        raise BadPassId(f"{given!r} is not a pass id of the form '<task>.p<attempt>[.r<round>]'")
+    return task, int(raw), round_num
+
+
+def parse_pass_id(given: str) -> tuple[str, int]:
+    """Split ``<task>.p<attempt>[.r<round>]`` into ``(task, attempt)``."""
+    task, attempt, _ = parse_round_id(given)
+    return task, attempt
 
 
 def batch_workspace_id(batch_id: str) -> str:

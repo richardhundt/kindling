@@ -62,10 +62,6 @@ def test_diagnostics_tracks_rejected_reviews_convergence_friction_and_archive(tm
             {"passId": "T-1.p1", "taskId": "T-1", "projectId": "p", "title": "Fix parse", "brief": "Handle empty input", "assignedBy": "olga", "attempt": 1, "priorCommit": "", "priorFix": ""},
         )
         _fill_and_send(host, ph, "workshop", "Ready", {"workspace": "ws/T-1"}, keys=p1)
-        _fill_and_send(host, ph, "specifier", "Specified", {"spec": "Fix parse()"}, keys=p1)
-        _fill_and_send(host, ph, "explorer", "Mapped", {"dossier": "parse() dossier"}, keys=p1)
-        _fill_and_send(host, ph, "challenger", "Critiqued", {"critique": "ok"}, keys=p1)
-        _fill_and_send(host, ph, "readiness", "Approved", {"reviewNotes": "ok"}, keys=p1)
         _fill_and_send(host, ph, "worker", "Patch", {"patch": "Added parser fix"}, keys=p1)
         _fill_and_send(host, ph, "workshop", "Sealed", {"commit": "abc111", "check": "passed"}, keys=p1)
         _fill_and_send(host, ph, "reviewer", "Return", {"fix": "Missing empty-string guard in parse()"}, keys=p1)
@@ -77,10 +73,6 @@ def test_diagnostics_tracks_rejected_reviews_convergence_friction_and_archive(tm
             {"passId": "T-1.p2", "taskId": "T-1", "projectId": "p", "title": "Fix parse", "brief": "Handle empty input", "assignedBy": "olga", "attempt": 2, "priorCommit": "abc111", "priorFix": "Missing empty-string guard in parse()"},
         )
         _fill_and_send(host, ph, "workshop", "Ready", {"workspace": "ws/T-1"}, keys=p2)
-        _fill_and_send(host, ph, "specifier", "Specified", {"spec": "Add empty-string guard"}, keys=p2)
-        _fill_and_send(host, ph, "explorer", "Mapped", {"dossier": "guard dossier"}, keys=p2)
-        _fill_and_send(host, ph, "challenger", "Critiqued", {"critique": "ok"}, keys=p2)
-        _fill_and_send(host, ph, "readiness", "Approved", {"reviewNotes": "ok"}, keys=p2)
         _fill_and_send(host, ph, "worker", "Patch", {"patch": "Added empty-string guard"}, keys=p2)
         _fill_and_send(host, ph, "workshop", "Sealed", {"commit": "abc222", "check": "passed"}, keys=p2)
         _fill_and_send(host, ph, "reviewer", "Take", {"taken": "abc222"}, keys=p2)
@@ -93,10 +85,6 @@ def test_diagnostics_tracks_rejected_reviews_convergence_friction_and_archive(tm
             {"passId": "T-2.p1", "taskId": "T-2", "projectId": "p", "title": "Add flag", "brief": "Add --quiet", "assignedBy": "olga", "attempt": 1, "priorCommit": "", "priorFix": ""},
         )
         _fill_and_send(host, ph, "workshop", "Ready", {"workspace": "ws/T-2"}, keys=t2)
-        _fill_and_send(host, ph, "specifier", "Specified", {"spec": "Add --quiet flag"}, keys=t2)
-        _fill_and_send(host, ph, "explorer", "Mapped", {"dossier": "flag dossier"}, keys=t2)
-        _fill_and_send(host, ph, "challenger", "Critiqued", {"critique": "ok"}, keys=t2)
-        _fill_and_send(host, ph, "readiness", "Approved", {"reviewNotes": "ok"}, keys=t2)
         _fill_and_send(host, ph, "worker", "Patch", {"patch": "Added --quiet"}, keys=t2)
         _fill_and_send(host, ph, "workshop", "Sealed", {"commit": "bbb111", "check": "passed"}, keys=t2)
         _fill_and_send(host, ph, "reviewer", "Take", {"taken": "bbb111"}, keys=t2)

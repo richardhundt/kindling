@@ -63,7 +63,7 @@ async def test_a_parked_turn_is_seen_by_the_lead_and_released_by_the_operator(wi
 
         turn = await until(parked, "the worker's parked turn")
         assert (turn["role"], turn["error"], turn["reason"], turn["attempts"]) == ("Work/worker", "NoMessageError", "exhausted", 2)
-        entries = await olga.entries(9, task="T-1")
+        entries = await olga.entries(5, task="T-1")
         assert [(entry["form"], entry["kind"]) for entry in entries][-1] == ("host.turn/1", "parked")
         assert entries[-1]["why"] == turn["why"]
 
@@ -78,9 +78,9 @@ async def test_a_parked_turn_is_seen_by_the_lead_and_released_by_the_operator(wi
         [patch] = {template["in"]["patch"] for template in turn["templates"]}
         assert patch.startswith("In The stream: ")
         assert await parked() is None
-        entries = await rita.entries(18, task="T-1")
-        assert [(entry["form"], entry["kind"]) for entry in entries][12:14] == [("host.turn/1", "parked"), ("host.turn/1", "released")]
-        assert sent(entries) == ["Assign", "Ready", "Specified", "Mapped", "Critiqued", "Approved", "Patch", "Sealed"]
+        entries = await rita.entries(10, task="T-1")
+        assert [(entry["form"], entry["kind"]) for entry in entries][4:6] == [("host.turn/1", "parked"), ("host.turn/1", "released")]
+        assert sent(entries) == ["Assign", "Ready", "Patch", "Sealed"]
         assert {of_task(entry) for entry in entries} == {"T-1"}
 
 
@@ -150,12 +150,12 @@ def test_the_agent_s_deployment_is_planned() -> None:
     )
     assert done.returncode == 0, done.stderr
     lines = done.stdout.splitlines()
-    assert "worker-agent: AgentRole, needs Runtime, Toolsets, provides nothing" in lines
-    assert "planner-agent: AgentRole, needs Runtime, Toolsets, provides nothing" in lines
+    assert any(line.startswith("worker-agent: AgentRole, needs Runtime, Toolsets") for line in lines)
+    assert any(line.startswith("planner-agent: AgentRole, needs Runtime, Toolsets") for line in lines)
     assert "knowledge-tools: KnowledgeToolsPlugin, needs KnowledgeService, Toolsets, provides nothing" in lines
     assert "trajectory: TrajectoryFile, needs Runtime, provides Recorder" in lines
-    # Iteration 9: stock runtime, Workshop provides WorkshopInfo, ShellMcp needs Toolsets + WorkshopInfo.
-    assert "runtime: ProtocolRuntime, needs Log, StateStore, provides Runtime, Toolsets" in lines
-    assert "workshop: Workshop, needs Runtime, RestApp, provides WorkshopInfo" in lines
+    # Stock runtime provides Runtime, Toolsets (+ RoleDirectory, MemoryStore in 0.6.0); Workshop provides WorkshopInfo.
+    assert any(line.startswith("runtime: ProtocolRuntime, needs Log, StateStore, provides Runtime, Toolsets") for line in lines)
+    assert any(line.startswith("workshop: Workshop, needs Runtime, RestApp") and "provides WorkshopInfo" in line for line in lines)
     assert "shell: ShellMcp, needs Toolsets, WorkshopInfo, provides nothing" in lines and "    module: kindling.shell" in lines
     assert not any(line.startswith(("worker:", "planner:")) for line in lines)

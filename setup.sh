@@ -74,13 +74,8 @@ done
 for scope in Project:read Task:read Component:read Document:read Section:read AcceptanceCriterion:read AcceptanceCriterion:write PassNote:read Convention:read Convention:write runtime.log:read trajectory.events:read health.models:read; do
   service grant "$kb" Work/reviewer "$scope"
 done
-# The specifier, explorer, challenger, and readiness gate inspect the workspace
-# read-only, read prior notes and conventions, and produce + audit specs/dossiers.
+# Slice/specifier inspects the workspace read-only before Slice decomposition.
 for scope in Project:read Task:read Component:read Document:read Section:read AcceptanceCriterion:read AcceptanceCriterion:write PassNote:read Convention:read; do
-  service grant "$kb" Work/specifier "$scope"
-  service grant "$kb" Work/explorer "$scope"
-  service grant "$kb" Work/challenger "$scope"
-  service grant "$kb" Work/readiness "$scope"
   service grant "$kb" Slice/specifier "$scope"
 done
 # The worker reads symbolic context, updates acceptance criterion evidence, and

@@ -789,7 +789,7 @@ def _load_eval_entries(
     workshop_overrides: dict[str, Any] = {}
     if "workshop" in by_id:
         wcfg = by_id["workshop"].config
-        for key in ("docker", "image", "memory", "processes", "processors", "limit"):
+        for key in ("docker", "image", "memory", "processes", "processors", "limit", "max_delegation_depth", "max_delegation_rounds", "max_delegation_children"):
             if key in wcfg and wcfg[key] is not None:
                 workshop_overrides[key] = wcfg[key]
     return (
