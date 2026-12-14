@@ -196,10 +196,12 @@ class TypedConventionPromoter:
             return PromotionDecision(action="keep_bronze", reason="entity not found")
 
         props = entity.properties
+        kind = str(props.get("kind") or "convention").strip().lower()
         severity = str(props.get("severity") or "medium").strip().lower()
         check_kind = str(props.get("check_kind") or "prose").strip().lower()
 
         witnesses = await knowledge.neighbours(version.ref, "grounded_by", incoming=False)
+        all_witness_refs: list[Ref] = [w.ref for w in witnesses]
         done_tasks = [w for w in witnesses if w.properties.get("outcome") == "done"]
         done_refs: list[Ref] = [w.ref for w in done_tasks]
 
@@ -224,11 +226,26 @@ class TypedConventionPromoter:
         if done_refs and "refs" not in merged_signals:
             merged_signals["refs"] = done_refs
 
-        # 2. Deterministic CI / lint / gate contracts promote in 1 verified witness
+        # 2. Corroborated pitfalls: >= min_prose_sources distinct witness tasks (including deterministic
+        #    CI failures) promote Bronze -> Silver, while a single unverified failure stays Bronze.
+        if kind == "pitfall" and len(all_witness_refs) >= self.min_prose_sources:
+            return PromotionDecision(
+                action="promote",
+                target_tier="silver",
+                ttl=self.ttl,
+                grounding=Grounding(
+                    scheme="corroboration",
+                    summary=f"pitfall corroborated across {len(all_witness_refs)} tasks",
+                    refs=all_witness_refs,
+                ),
+                reason=f"pitfall corroborated by {len(all_witness_refs)} distinct witness tasks",
+            )
+
+        # 3. Deterministic CI / lint / gate contracts promote in 1 verified done witness
         if check_kind in self.fast_check_kinds:
             return await self._ci_witness.evaluate(version, knowledge, signals=merged_signals)
 
-        # 3. Soft prose conventions require corroborated witnesses to reject 1-off noise
+        # 4. Soft prose conventions require corroborated witnesses to reject 1-off noise
         return await self._prose_corroborated.evaluate(version, knowledge, signals=merged_signals)
 
 

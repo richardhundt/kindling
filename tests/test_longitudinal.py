@@ -316,7 +316,8 @@ async def test_medallion_arm_typed_promotion_corroboration_ttl_and_elephant(tmp_
     assert "check_sibling_backends" in hydrated_by_task["t09"]
     assert "unverified_fail_guess" not in hydrated_by_task["t09"]
 
-    # By Wave 5 (epoch=20), uncorroborated `django_sqlite_test_flag` (valid_until_epoch=19) expired!
+    # By Wave 5 (epoch=20), uncorroborated `django_sqlite_test_flag` (valid_until_epoch=19)
+    # and uncorroborated `unverified_fail_guess` (valid_until_epoch=16) both expired!
     all_expired = [cid for w in res.waves for cid in w.expired_ids]
     assert "unverified_fail_guess" in all_expired
     assert "django_sqlite_test_flag" in all_expired
@@ -325,6 +326,104 @@ async def test_medallion_arm_typed_promotion_corroboration_ttl_and_elephant(tmp_
     assert doc["arm"] == "medallion"
     assert doc["total_waves"] == 5
     assert doc["reflector_tokens_in"] == 200 + 180 + 120 * 3
+
+
+@pytest.mark.asyncio
+async def test_corroborated_pitfall_promotes_on_second_failure_witness_and_prompt_loads(tmp_path: Path) -> None:
+    from kindling.eval.longitudinal import load_reflector_prompt
+
+    med_prompt = load_reflector_prompt(ROOT, "medallion")
+    assert "# Procedure" in med_prompt
+    assert "Workers and Reviewers NEVER see `patterns`" in med_prompt
+
+    ontology = Ontology.model_validate(yaml.safe_load((ROOT / "ontology.yml").read_text(encoding="utf-8")))
+    tasks = [_make_task(f"f{i:02d}", created_at=f"2023-02-{i:02d}T00:00:00Z") for i in range(1, 7)]
+    hydrated_by_task: dict[str, str] = {}
+
+    async def _fake_wave_executor(
+        wave_tasks: Sequence[BenchmarkTask],
+        wave_dir: Path,
+        seed_fn: Callable[[KnowledgeService, BenchmarkTask], Awaitable[None]] | None,
+    ) -> EvalRunResult:
+        results: list[TaskEvalResult] = []
+        enactments: list[EnactmentReport] = []
+        for t in wave_tasks:
+            with KnowledgeService.create(wave_dir / f"kb-{t.id}", ontology) as svc:
+                await svc.knowledge.put("Project", {"project_id": t.id, "name": t.id, "branch": "eval"})
+                await svc.knowledge.put("Task", {"task_id": t.id, "title": t.title, "brief": t.brief})
+                await svc.knowledge.link(Ref(type="Task", id=t.id), "of_project", Ref(type="Project", id=t.id))
+                if seed_fn is not None:
+                    await seed_fn(svc, t)
+                hydrated_by_task[t.id] = await hydrate_task_context(svc.knowledge, t.id, project_id=t.id, role="Work/worker")
+            results.append(TaskEvalResult(task_id=t.id, split="train", passed=False, returncode=1, grade_duration_s=0.1, enactment_outcome="done", passes=1))
+            enactments.append(EnactmentReport(task_id=t.id, protocol="Work", outcome="done", passes=1, pass1_taken=True, final_check_passed=True))
+        return EvalRunResult(
+            iteration_dir=wave_dir,
+            split="train",
+            total=len(results),
+            passed=0,
+            pass_rate=0.0,
+            tasks=results,
+            report=summarize_enactments(enactments),
+        )
+
+    async def _fake_medallion(
+        wave_idx: int,
+        _digests: Sequence[TaskDigest],
+        _active: Sequence[dict[str, Any]],
+        _memory: ElephantMemory,
+    ) -> tuple[WaveReflectionOutput, int, int]:
+        if wave_idx == 1:
+            return (
+                WaveReflectionOutput(
+                    proposals=[
+                        ProposedConvention(
+                            convention_id="run_adjacent_test_modules",
+                            kind="pitfall",
+                            summary="Always run adjacent test modules touching the modified helper before submitting.",
+                            severity="medium",
+                            check_kind="prose",
+                            witness_task_ids=["f01"],
+                        )
+                    ]
+                ),
+                100,
+                40,
+            )
+        if wave_idx == 2:
+            return (
+                WaveReflectionOutput(
+                    corroborations=[
+                        CorroborationItem(
+                            convention_id="run_adjacent_test_modules",
+                            witness_task_ids=["f03"],
+                            reason="Recurred on f03",
+                        )
+                    ]
+                ),
+                100,
+                40,
+            )
+        return WaveReflectionOutput(), 50, 20
+
+    dummy_worker = Entry(id="worker-agent", name="agent", config={"role": "Work/worker", "model": "stub"})
+    res = await run_longitudinal_eval(
+        tasks,
+        root=ROOT,
+        out_dir=tmp_path / "pitfall-out",
+        split="train",
+        arm="medallion",
+        worker_entry=dummy_worker,
+        wave_size=2,
+        medallion_reflector_fn=_fake_medallion,
+        wave_executor=_fake_wave_executor,
+    )
+    # Wave 1 (1 failing witness) -> stays Bronze (NOT hydrated into Wave 2)
+    assert res.waves[0].promoted_ids == []
+    assert "run_adjacent_test_modules" not in hydrated_by_task["f03"]
+    # Wave 2 (corroborated on 2nd failing witness) -> promotes to Silver & hydrates into Wave 3!
+    assert res.waves[1].promoted_ids == ["run_adjacent_test_modules"]
+    assert "run_adjacent_test_modules" in hydrated_by_task["f05"]
 
 
 def test_diagnostics_recognizes_child_done_as_terminal(tmp_path: Path) -> None:

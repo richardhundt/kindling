@@ -378,11 +378,11 @@ async def test_operating_profile_skill_artifact_and_bronze_only_reflector(tmp_pa
     and a Bronze-only reflector role can propose hypotheses + persist Elephant marks
     without ever being able to self-promote to Silver or Gold."""
     ontology = _load_ontology()
-    for label, expected_silver_tasks in (("Convention", 15), ("OperatingProfile", 20), ("SkillArtifact", 20)):
+    for label, expected_bronze_tasks, expected_silver_tasks in (("Convention", 12, 15), ("OperatingProfile", 5, 20), ("SkillArtifact", 5, 20)):
         et = ontology.entity_type(label)
         k_ext = et.extensions["kindling"]
         assert k_ext["clock"] == "tasks"
-        assert k_ext["bronze_ttl_tasks"] == 5
+        assert k_ext["bronze_ttl_tasks"] == expected_bronze_tasks
         assert k_ext["silver_ttl_tasks"] == expected_silver_tasks
         assert k_ext["hydrate_min_tier"] == "silver"
 

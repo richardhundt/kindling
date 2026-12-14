@@ -125,7 +125,7 @@ entity_types:
       kindling:
         hydrate_min_tier: silver
         clock: tasks
-        bronze_ttl_tasks: 5
+        bronze_ttl_tasks: 12
         silver_ttl_tasks: 15
     properties:
       - {name: convention_id, identity: true}

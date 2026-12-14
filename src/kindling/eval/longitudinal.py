@@ -393,13 +393,21 @@ def build_reflector_model(cfg: ReflectorModelConfig) -> tuple[OpenAIChatModel, O
     return model, OpenAIChatModelSettings(**settings_kwargs)
 
 
-def make_ungated_reflector(cfg: ReflectorModelConfig) -> UngatedReflectorFn:
+def load_reflector_prompt(root: Path, name: Literal["medallion", "ungated"]) -> str:
+    """Load externalized Reflector prompt from ``prompts/reflector/<name>.md`` with inline fallback."""
+    path = (root / "prompts" / "reflector" / f"{name}.md").resolve()
+    if path.is_file():
+        return path.read_text(encoding="utf-8").strip()
+    return MEDALLION_REFLECTOR_SYSTEM if name == "medallion" else UNGATED_REFLECTOR_SYSTEM
+
+
+def make_ungated_reflector(cfg: ReflectorModelConfig, *, system_prompt: str | None = None) -> UngatedReflectorFn:
     """Create the L1 ungated prose lesson extractor backed by *cfg*."""
     model, settings = build_reflector_model(cfg)
     agent: Agent[None, UngatedLessonsOutput] = Agent(
         model,
         output_type=UngatedLessonsOutput,
-        system_prompt=UNGATED_REFLECTOR_SYSTEM,
+        system_prompt=system_prompt or UNGATED_REFLECTOR_SYSTEM,
         model_settings=settings,
         retries=3,
     )
@@ -427,13 +435,13 @@ def make_ungated_reflector(cfg: ReflectorModelConfig) -> UngatedReflectorFn:
     return _run
 
 
-def make_medallion_elephant_reflector(cfg: ReflectorModelConfig) -> MedallionReflectorFn:
+def make_medallion_elephant_reflector(cfg: ReflectorModelConfig, *, system_prompt: str | None = None) -> MedallionReflectorFn:
     """Create the L3 persistent Elephant Foreman reflector backed by *cfg*."""
     model, settings = build_reflector_model(cfg)
     agent: Agent[None, WaveReflectionOutput] = Agent(
         model,
         output_type=WaveReflectionOutput,
-        system_prompt=MEDALLION_REFLECTOR_SYSTEM,
+        system_prompt=system_prompt or MEDALLION_REFLECTOR_SYSTEM,
         model_settings=settings,
         retries=3,
     )
@@ -446,24 +454,29 @@ def make_medallion_elephant_reflector(cfg: ReflectorModelConfig) -> MedallionRef
         memory: ElephantMemory,
     ) -> tuple[WaveReflectionOutput, int, int]:
         nonlocal rolling_history
-        conv_lines = [
-            (
+        current_epoch = memory.observed_count + len(digests)
+        conv_lines: list[str] = []
+        for c in active_conventions:
+            until = c.get("valid_until_epoch")
+            ttl_str = f"ttl_left={int(until) - current_epoch}" if isinstance(until, int) else "ttl_left=∞"
+            conv_lines.append(
                 f"- `{c['id']}` [tier={c['tier']}, kind={c['kind']}, check={c['check_kind']}, "
-                f"sev={c['severity']}, witnesses={c['witnesses']}, until_epoch={c['valid_until_epoch']}]: {c['summary']}"
+                f"sev={c['severity']}, witnesses={c['witnesses']}, until_epoch={until}, {ttl_str}]: {c['summary']}"
             )
-            for c in active_conventions
-        ]
         mem_lines = [
-            f"Observed tasks so far: {memory.observed_count}",
-            f"Prior Foreman patterns: {json.dumps(list(memory.patterns))}",
+            f"Current epoch (after this wave): {current_epoch} (prior observed tasks: {memory.observed_count})",
+            f"Private Foreman patterns (NOT visible to workers): {json.dumps(list(memory.patterns))}",
         ]
         prompt = (
             f"{format_wave_digest(wave_index, digests)}\n\n"
-            f"## Elephant Memory\n" + "\n".join(mem_lines) + "\n\n"
+            f"## Elephant Memory (Private to Foreman)\n" + "\n".join(mem_lines) + "\n\n"
             f"## Active Knowledge Base Conventions ({len(conv_lines)})\n"
             + ("\n".join(conv_lines) if conv_lines else "(none)")
-            + "\n\nEmit grounded Bronze proposals, corroborations of existing convention IDs, "
-            "any contradicted Silver `supersede_ids`, and updated `patterns`."
+            + "\n\nFollow the 4-step Procedure in order: "
+            "(1) populate `corroborations` for confirmed/expiring active conventions, "
+            "(2) populate `supersede_ids` only if empirically contradicted, "
+            "(3) graduate recurring patterns / emit 0-3 new Bronze `proposals`, "
+            "(4) update your private `patterns` scratchpad."
         )
         for attempt in range(3):
             try:
@@ -592,9 +605,9 @@ async def run_longitudinal_eval(
 
     ref_cfg = reflector_config or ReflectorModelConfig()
     if arm == "ungated" and ungated_reflector_fn is None:
-        ungated_reflector_fn = make_ungated_reflector(ref_cfg)
+        ungated_reflector_fn = make_ungated_reflector(ref_cfg, system_prompt=load_reflector_prompt(root, "ungated"))
     elif arm == "medallion" and medallion_reflector_fn is None:
-        medallion_reflector_fn = make_medallion_elephant_reflector(ref_cfg)
+        medallion_reflector_fn = make_medallion_elephant_reflector(ref_cfg, system_prompt=load_reflector_prompt(root, "medallion"))
 
     stream_project_id = "longitudinal-stream"
     kb_dir = out_dir / "longitudinal_kb"
@@ -895,7 +908,7 @@ async def run_longitudinal_eval(
                                 "check_kind": prop.check_kind,
                                 "target_roles": roles,
                                 "created_epoch": cur_epoch,
-                                "valid_until_epoch": cur_epoch + bronze_ttl,
+                                "valid_until_epoch": cur_epoch + len(wave_tasks) + bronze_ttl,
                             },
                             tier="bronze",
                             authored_by="reflector",
@@ -1000,13 +1013,18 @@ async def run_longitudinal_eval(
                     if ver is None or ver.tier != "bronze":
                         continue
                     witnesses = await persistent_svc.knowledge.neighbours(ent.ref, "grounded_by", incoming=False)
-                    done_refs = [w.ref for w in witnesses if w.properties.get("outcome") == "done"]
+                    kind = str(ent.properties.get("kind") or "convention").strip().lower()
+                    signal_refs = (
+                        [w.ref for w in witnesses]
+                        if kind == "pitfall"
+                        else [w.ref for w in witnesses if w.properties.get("outcome") == "done"]
+                    )
                     decision, _ = await evaluate_and_apply(
                         promoter_kb,
                         ent.ref,
                         promoter,
                         actor="promoter",
-                        signals={"refs": done_refs},
+                        signals={"refs": signal_refs},
                     )
                     if decision.action == "promote":
                         promoted_ids.append(ent.id)
