@@ -47,6 +47,7 @@ import logging
 import re
 from pathlib import Path
 from typing import Annotated, Any
+from uuid import uuid4
 
 from fastapi import APIRouter, Path as InPath, Query
 from firebox import Context, Next
@@ -82,6 +83,8 @@ log = logging.getLogger(__name__)
 
 COMMIT = re.compile(r"[0-9a-f]{7,64}")
 """Valid hex commit SHA pattern (prevents git flag injection)."""
+REVIEW_CWD_FILE = ".review-cwd"
+"""Pointer file under ``checks/<task>/`` recording the active unique throwaway review worktree path."""
 
 
 class Repository(BaseModel):
@@ -423,12 +426,28 @@ class Bench:
         return place
 
     def checkout_review(self, workspace: Workspace, commit: str) -> Place:
-        """Create a throwaway detached worktree at *commit* for executable adversarial review."""
-        place = Place(workspace=self.directory.checks(workspace.task) / "review", repository=Path(workspace.repository))
-        self.cleared(workspace, place)
-        place.workspace.parent.mkdir(parents=True, exist_ok=True)
+        """Create a unique throwaway detached worktree at *commit* for executable adversarial review.
+
+        Using a unique directory name per invocation avoids Docker Desktop VirtioFS
+        stale negative-dentry collisions when Pass 2 re-mounts a review worktree after
+        Pass 1's directory was unmounted and removed.
+        """
+        checks_dir = self.directory.checks(workspace.task)
+        checks_dir.mkdir(parents=True, exist_ok=True)
+        unique_name = f"review-{commit[:12]}-{uuid4().hex[:8]}"
+        place = Place(workspace=checks_dir / unique_name, repository=Path(workspace.repository))
         Git(Path(workspace.repository)).run("worktree", "add", "-q", "--detach", str(place.workspace), commit)
-        return place
+        resolved = place.workspace.resolve()
+        if not resolved.is_dir():
+            raise WorkspaceError(f"throwaway review worktree was not created at {resolved}")
+        (checks_dir / REVIEW_CWD_FILE).write_text(str(resolved), encoding="utf-8")
+        return Place(workspace=resolved, repository=Path(workspace.repository))
+
+    def cleared_review(self, workspace: Workspace, place: Place) -> None:
+        """Remove a throwaway review worktree and its ``.review-cwd`` pointer."""
+        pointer = self.directory.checks(workspace.task) / REVIEW_CWD_FILE
+        pointer.unlink(missing_ok=True)
+        self.cleared(workspace, place)
 
     def cleared(self, workspace: Workspace, place: Place) -> None:
         """Remove the temporary check worktree and prune stale git worktree entries."""
@@ -789,7 +808,7 @@ class Workshop(RoleActor[WorkshopConfig]):
                 try:
                     return await self.held_in(bench, "review", workspace, image, next, place=place)
                 finally:
-                    await asyncio.to_thread(bench.cleared, workspace, place)
+                    await asyncio.to_thread(bench.cleared_review, workspace, place)
             return await next()
         if dispatching.role == self.config.role and self.contained:
             workspace = self.sealing_a_check(bench, dispatching)

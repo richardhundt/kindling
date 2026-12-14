@@ -39,7 +39,7 @@ from tinderbox.runtime import Toolsets
 
 from kindling.sandbox import DOCKER, HEAD_CAP, Containers, NotStarted, deployment_of
 from kindling.slice import base_slice_id
-from kindling.workshop import COMMIT, Checked, WorkshopInfo
+from kindling.workshop import COMMIT, REVIEW_CWD_FILE, Checked, WorkshopInfo
 from kindling.workspace import Directory, Git, Workspace, WorkspaceError, batch_workspace_id, parse_pass_id, slice_workspace_id
 
 VARIABLE = "KINDLING_WORKSPACES"
@@ -387,7 +387,12 @@ class Review:
             raise Refused("command must not be empty")
         workspace = self.workspace(ctx)
         container_name = self.containers.name("review", workspace.task)
-        review_cwd = (self.directory.checks(workspace.task) / "review").resolve()
+        checks_dir = self.directory.checks(workspace.task)
+        pointer = checks_dir / REVIEW_CWD_FILE
+        if pointer.is_file():
+            review_cwd = Path(pointer.read_text(encoding="utf-8").strip()).resolve()
+        else:
+            review_cwd = (checks_dir / "review").resolve()
         self._run_seq += 1
         log_path = f"/tmp/kindling-review-run-{self._run_seq}.log"
         try:

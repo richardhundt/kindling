@@ -299,9 +299,10 @@ async def test_review_run_executes_in_isolated_throwaway_checkout(tmp_path: Path
         assert "run" not in ro_names
 
     bench = Bench(directory, {"small": Repository(path=str(repo), branch="main")}, tmp_path, containers, 10.0, IMAGE)
-    place = bench.checkout_review(workspace, sealed_sha)
+    # Pass 1: throwaway checkout at commit1 (buggy: calc.add(2, 3) == -1).
+    place1 = bench.checkout_review(workspace, sealed_sha)
     cname = containers.name("review", workspace.task)
-    await containers.start(cname, IMAGE, place)
+    await containers.start(cname, IMAGE, place1)
     try:
         async with Client(server(directory, containers=containers, allow_run=True, limit=15.0)) as client:
             tool_names = {t.name for t in await client.list_tools()}
@@ -321,12 +322,32 @@ async def test_review_run_executes_in_isolated_throwaway_checkout(tmp_path: Path
             assert "AssertionError: got -1" in out
     finally:
         await containers.remove(cname)
-        bench.cleared(workspace, place)
+        bench.cleared_review(workspace, place1)
 
-    # Real task worktree and branch were never touched, and throwaway checkout is gone!
+    # Pass 2: throwaway checkout at commit2 (fixed: calc.add(2, 3) == 5) MUST use a
+    # distinct path so Docker Desktop VirtioFS never hits a stale negative dentry.
+    place2 = bench.checkout_review(workspace, commit2)
+    assert place2.workspace != place1.workspace
+    await containers.start(cname, IMAGE, place2)
+    try:
+        async with Client(server(directory, containers=containers, allow_run=True, limit=15.0)) as client:
+            out2 = text_of(
+                await client.call_tool(
+                    "run",
+                    {"command": "PYTHONPATH=. python3 -c 'import calc; assert calc.add(2, 3) == 5; print(\"OK\")'"},
+                    meta=TURN,
+                )
+            )
+            assert "OK" in out2
+    finally:
+        await containers.remove(cname)
+        bench.cleared_review(workspace, place2)
+
+    # Real task worktree and branch were never touched, and throwaway checkouts are gone!
     assert not (tree / "throwaway_only.txt").exists()
     assert Git(tree).head() == commit2
-    assert not place.workspace.exists()
+    assert not place1.workspace.exists()
+    assert not place2.workspace.exists()
     assert await containers.names() == []
 
 
