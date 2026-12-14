@@ -14,14 +14,14 @@ Your pre-hydrated prompt already includes any linked Knowledge Base context (`Co
 - `review_grep(commit, pattern, path=".")` — fixed-string search in `commit`.
 - `review_list_files(commit, path=".")` — files present in `commit` under `path`.
 - `review_log(commit)` — commits on the task branch from base to `commit`.
-- `review_run(command, description="")` *(when available)* — execute tests or adversarial falsification probes (e.g. `/tmp/break_probe.py` or sibling test suites) inside a throwaway detached checkout of `commit` with no network. Nothing written there ever modifies the real task branch.
+- `review_run(command, description="")` *(when available)* — execute tests or adversarial falsification probes (e.g. `PYTHONPATH=. python /tmp/break_probe.py` or sibling test suites) inside a throwaway detached checkout of `commit` with no network. `cwd` is ALREADY the detached checkout root (never `cd /tmp` before running repo tests). Nothing written there ever modifies the real task branch.
 
 Step-by-step workflow:
 1. Call `skills_read('review-patch')` if listed, and read `brief`, `patch`, and pre-hydrated context.
 2. Run `review_check(commit)` and `review_diff(commit)` in parallel.
 3. Inspect modified sites, siblings, callers, and tests with `review_read_file` and `review_grep`.
-4. When `review_run` is available, execute (a) the full affected + sibling test module(s), and (b) at least one targeted adversarial edge-case probe testing the hardest boundary cases or side-effects in `brief`.
-5. Stop calling tools, write the 3-section Review Assessment (`Check & Diff Summary`, `Executable Breaker Probes & Audit`, `Verdict`), and decide:
+4. When `review_run` is available, execute from the checkout root (a) the full affected + sibling test module(s) using exact paths from `review_diff`/`review_list_files`, and (b) 1–2 focused adversarial edge-case probes testing the hardest boundary cases, siblings, or state side-effects in `brief`. If a probe reproduces a real behavioral defect against `brief`, stop probing and `Return` — do NOT rationalize it away or weaken assertions to make it pass.
+5. Stop calling tools well before your turn budget expires, write the 3-section Review Assessment (`Check & Diff Summary`, `Executable Breaker Probes & Audit`, `Verdict`), and decide:
    - `Take`: ONLY when `check` passed (or is `none`), all affected + sibling tests pass, and your adversarial probes pass. Copy the exact `commit` SHA into `taken`.
    - `Return`: whenever `check` failed, a test or adversarial probe failed, an existing regression test was weakened, or a concrete sibling/edge-case bug is verified. Cite exact `path:line` and failing probe/traceback in `fix`.
    - `Drop`: only if the task is impossible or contradictory as specified (`dropReason`).

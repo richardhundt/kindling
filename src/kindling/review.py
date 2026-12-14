@@ -372,9 +372,13 @@ class Review:
         """Run an adversarial test or falsification probe inside an isolated,
         throwaway detached checkout of the sealed commit (no network access).
 
-        Nothing written to ``/tmp`` or the throwaway checkout ever modifies the
-        task's git branch or workspace — the checkout and container are discarded
-        as soon as the review turn finishes.
+        ``command`` already starts with the detached checkout root as its current
+        working directory (do NOT ``cd /tmp`` before running repository tests).
+        When running a standalone script written under ``/tmp/``, stay in the
+        checkout root and set ``PYTHONPATH=.`` (or the repo's import root) so
+        imports resolve against the sealed commit. Nothing written to ``/tmp`` or
+        the throwaway checkout ever modifies the task's git branch or workspace —
+        the checkout and container are discarded as soon as the review turn ends.
         """
         _ = description
         if self.containers is None:

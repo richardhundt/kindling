@@ -306,8 +306,9 @@
       taken: The exact commit SHA from Sealed that you inspected and approve.
       fix: Concrete, actionable instructions citing exact path:line and failing probe/test output describing what failed and how to fix it.
       dropReason: Why the task cannot be completed as specified.
-    limits: {request_limit: 20}
+    limits: {request_limit: 35}
     attempts: 3
+    capabilities: [kindling.capabilities:turn_budget]
     settings: {temperature: 1.0, timeout: 180, parallel_tool_calls: true}
 
 - id: classifier-decision
