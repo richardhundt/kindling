@@ -357,6 +357,7 @@ class Bench:
         task_profiles: dict[str, Any] | None = None,
         merge_gates: dict[str, tuple[bool, str]] | None = None,
         delegation_children: dict[str, _ChildSpec] | None = None,
+        max_delegation_rounds: int = 3,
     ) -> None:
         self.directory = directory
         self.repositories = repositories
@@ -369,6 +370,7 @@ class Bench:
         self.task_profiles: dict[str, Any] = task_profiles if task_profiles is not None else {}
         self.merge_gates: dict[str, tuple[bool, str]] = merge_gates if merge_gates is not None else {}
         self.delegation_children: dict[str, _ChildSpec] = delegation_children if delegation_children is not None else {}
+        self.max_delegation_rounds = max_delegation_rounds
 
     def effective_passes(self, task: str) -> int:
         """Return resolved ``OperatingProfile.passes`` for *task* when present, else ``self.passes``."""
@@ -412,14 +414,20 @@ class Bench:
 
     def delegated(self, delegated: Template) -> Any:
         """Handle in-band fractal ``Delegate``: commit builder WIP and keep the worktree
-        alive while child ``Work`` enactments run (``outcome='fixes'``)."""
+        alive while child ``Work`` enactments run (``outcome='fixes'``), or terminate cleanly
+        (``outcome='not_done'``) once ``max_delegation_rounds`` is exhausted."""
         task: str = delegated["in"]["taskId"]
         attempt: int = delegated["in"]["attempt"]
+        _, _, round_num = parse_round_id(str(delegated["keys"]["passId"]))
         workspace = self.kept(task)
         if not workspace.ended:
             commit = self.committed(workspace, attempt, label="Delegate WIP")
         else:
             commit = Git(Path(workspace.repository)).head(workspace.branch)
+        if round_num >= self.max_delegation_rounds:
+            if not workspace.ended:
+                self.ended(workspace)
+            return Engine.fill(delegated, {"commit": commit, "outcome": "not_done"})
         return Engine.fill(delegated, {"commit": commit, "outcome": "fixes"})
 
     async def seal(self, sealed: Template | None, child_done: Template | None = None) -> Any:
@@ -798,6 +806,7 @@ class Workshop(RoleActor[WorkshopConfig]):
             task_profiles=getattr(self, "_task_profiles", None),
             merge_gates=getattr(self, "_merge_gates", None),
             delegation_children=getattr(self, "_delegation_children", None),
+            max_delegation_rounds=self.config.max_delegation_rounds,
         )
 
     def containers(self, ctx: Context) -> Containers:
@@ -924,6 +933,8 @@ class Workshop(RoleActor[WorkshopConfig]):
         if "Delegated" not in sent_messages:
             return False
         vals: dict[str, Any] = {name: value for cell in record["cells"] for name, value in cell["values"].items()}
+        if vals.get("outcome") != "fixes":
+            return False
         parent_pass_id: str = str(keys["passId"])
         parent_task, attempt, round_num = parse_round_id(parent_pass_id)
         project: str = vals["projectId"]
@@ -1041,7 +1052,7 @@ class Workshop(RoleActor[WorkshopConfig]):
         terminal_msgs = {"ChildDone", "Unavailable", "Dropped", "MergeFailed"}
         vals: dict[str, Any] = {name: value for cell in record["cells"] for name, value in cell["values"].items()}
         is_terminal = bool(sent_messages & terminal_msgs) or (
-            ("Checkpointed" in sent_messages or "Returned" in sent_messages) and vals.get("outcome") == "not_done"
+            bool(sent_messages & {"Checkpointed", "Returned", "Delegated"}) and vals.get("outcome") == "not_done"
         )
         if not is_terminal:
             return False

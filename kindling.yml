@@ -130,7 +130,7 @@
     prompts: prompts/worker
     memory: elephant
     session_field: taskId
-    message_tools: [Delegate]
+    message_tools: [Delegate, Patch, Checkpoint]
     role_card:
       summary: "Reality-grounded builder with full shell/edit/test tools and mid-work fractal delegation (`send_Delegate`) to fresh Goldfish scout or child-builder instances."
       when_to_message: "Directly implements and verifies tasks in isolated workspaces; may pull parallel read-only scouts or child builders mid-work via `send_Delegate` when task scale warrants it."
@@ -338,7 +338,7 @@
           - {entity: Task, id: taskId, set: {triage_decision: decision, triage_reason: overrideNote}}
       Work:
         Assign:
-          - {entity: Task, id: taskId, set: {pass_id: passId, attempt: attempt, assigned_by: assignedBy}}
+          - {entity: Task, id: taskId, set: {title: title, brief: brief, pass_id: passId, attempt: attempt, assigned_by: assignedBy}}
         Unavailable:
           - {entity: Task, id: taskId, set: {reason: reason, outcome: outcome}}
         Patch:

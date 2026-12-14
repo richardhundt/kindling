@@ -189,7 +189,7 @@
           - {entity: Task, id: taskId, set: {triage_decision: decision, triage_reason: overrideNote}}
       Work:
         Assign:
-          - {entity: Task, id: taskId, set: {pass_id: passId, attempt: attempt, assigned_by: assignedBy}}
+          - {entity: Task, id: taskId, set: {title: title, brief: brief, pass_id: passId, attempt: attempt, assigned_by: assignedBy}}
         Unavailable:
           - {entity: Task, id: taskId, set: {reason: reason, outcome: outcome}}
         Patch:

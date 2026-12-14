@@ -213,8 +213,10 @@ class SkillVerifierCapability(AbstractCapability[Any]):
         output_context: Any,
         output: Any,
     ) -> Any:
-        # Only gate free-text `work` completion; never interfere with structured `decide`.
-        if not isinstance(output, str):
+        # Gate free-text `work` completion and direct `send_Patch` message tool;
+        # never block `send_Delegate`, `send_Checkpoint`, or structured `decide`.
+        is_direct_patch = getattr(ctx, "tool_name", None) == "send_Patch"
+        if not isinstance(output, str) and not is_direct_patch:
             return output
         limits = getattr(ctx, "usage_limits", None)
         budget = getattr(limits, "request_limit", None)

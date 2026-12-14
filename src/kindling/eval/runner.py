@@ -637,7 +637,7 @@ async def run_eval_with_actor(
                             "as": "bridge",
                             "facts": {
                                 "Work": {
-                                    "Assign": [{"entity": "Task", "id": "taskId", "set": {"pass_id": "passId", "attempt": "attempt", "assigned_by": "assignedBy"}}],
+                                    "Assign": [{"entity": "Task", "id": "taskId", "set": {"title": "title", "brief": "brief", "pass_id": "passId", "attempt": "attempt", "assigned_by": "assignedBy"}}],
                                     "Patch": [{"entity": "Task", "id": "taskId", "set": {"patch": "patch"}}],
                                     "Checkpointed": [
                                         {"entity": "Task", "id": "taskId", "set": {"commit": "commit", "fix": "checkpoint", "outcome": "outcome"}},
@@ -755,7 +755,7 @@ async def run_eval_with_actor(
                                         att = out.get("attempt")
                                         if isinstance(att, int) and att > max_attempt:
                                             max_attempt = att
-                                    if mname in ("Merged", "Dropped", "MergeFailed", "Unavailable") or (mname in ("Returned", "Checkpointed") and out.get("outcome") in ("exhausted", "not_done")):
+                                    if mname in ("Merged", "Dropped", "MergeFailed", "Unavailable") or (mname in ("Returned", "Checkpointed", "Delegated") and out.get("outcome") in ("exhausted", "not_done")):
                                         finished = True
                                         break
                             elif val.get("form") == "host.turn/1" and val.get("kind") == "parked":
