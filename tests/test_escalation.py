@@ -312,3 +312,141 @@ async def test_return_flushes_worker_enactment_memory_for_fresh_goldfish_pass2(t
         assert p2_mem_at_start == [0], f"Expected Pass 2 MemoryStore to be flushed to [], got {p2_mem_at_start}"
     finally:
         await kernel.stop()
+
+
+@pytest.mark.asyncio
+async def test_worker_agent_invokes_send_delegate_mid_work_and_resumes_history(tmp_path: Path) -> None:
+    """Verify `AgentActor(..., message_tools=['Delegate'], memory='elephant', session_field='taskId')`
+    exposes `send_Delegate` mid-work, skips Phase 2 `decide` on yield, runs a child scout via
+    Workshop, and restores the parent builder's conversation history on resumed round `p1.r1`."""
+    from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart, UserPromptPart
+    from pydantic_ai.models.function import AgentInfo, FunctionModel
+    from pydantic_ai.usage import UsageLimits
+    from tinderbox.actors import AgentActor, Prompts
+
+    repo_dir = tmp_path / "repo"
+    _make_repo(repo_dir)
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    kb_dir = data_dir / "kb"
+    work_proto = ROOT / "protocols" / "work.protocol.json"
+    work_proto_json = json.loads(work_proto.read_text(encoding="utf-8"))
+    proto = load(work_proto_json)
+    ontology = Ontology.model_validate(yaml.safe_load((ROOT / "ontology.yml").read_text(encoding="utf-8")))
+    with KnowledgeService.create(kb_dir, ontology) as service:
+        await service.administration.load(work_proto_json)
+
+    port = _free_port()
+    entries = [
+        Entry(id="log", name="sqlite-log", config={"file": "data/work.log"}),
+        Entry(id="state", name="sqlite-state", config={"file": "data/work.state"}),
+        Entry(id="knowledge", name="knowledge-server", config={"directory": "data/kb"}),
+        Entry(id="runtime", name="runtime", config={"protocols": [str(work_proto)], "sessions_dir": "data/sessions"}),
+        Entry(id="rest", name="rest", config={"title": "MessageTools Test"}),
+        Entry(id="turns", name="runtime-routes"),
+        Entry(id="webserver", name="webserver", config={"host": "127.0.0.1", "port": port}),
+        Entry(
+            id="workshop",
+            name="kindling.workshop:Workshop",
+            config={
+                "role": "Work/workshop",
+                "directory": "data/workspaces",
+                "repositories": {"demo": {"path": str(repo_dir), "branch": "main"}},
+                "passes": 2,
+                "containers": 1,
+            },
+        ),
+    ]
+
+    resumed_saw_prior_call: list[bool] = []
+    seen_output_tools: list[list[str]] = []
+
+    def fake_model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen_output_tools.append([t.name for t in info.output_tools])
+        flat = "\n".join(
+            p.content
+            for m in messages
+            for p in m.parts
+            if isinstance(p, (UserPromptPart, TextPart)) and isinstance(p.content, str)
+        )
+        # Child scout turn: finish with plain text -> decide Patch
+        if "[READ-ONLY SCOUT:" in flat:
+            if not info.output_tools:
+                return ModelResponse(parts=[TextPart(content=json.dumps({"decision": {"message": "Patch", "out": {"patch": "SCOUT_FACT_42"}}}))])
+            return ModelResponse(parts=[TextPart(content="Scout complete.")])
+        # Parent Round 1 (resumed after Delegated Results!)
+        if "## Delegated Results (Round 1)" in flat:
+            has_prior_delegate_call = any(
+                isinstance(p, ToolCallPart) and p.tool_name == "send_Delegate"
+                for m in messages
+                if isinstance(m, ModelResponse)
+                for p in m.parts
+            )
+            resumed_saw_prior_call.append(has_prior_delegate_call)
+            if not info.output_tools:
+                return ModelResponse(parts=[TextPart(content=json.dumps({"decision": {"message": "Patch", "out": {"patch": "Used SCOUT_FACT_42"}}}))])
+            return ModelResponse(parts=[TextPart(content="Ready to patch using SCOUT_FACT_42.")])
+        # Parent Round 0: invoke `send_Delegate` directly mid-work!
+        return ModelResponse(
+            parts=[
+                ToolCallPart(
+                    tool_name="send_Delegate",
+                    args={"delegations": json.dumps([{"mode": "scout", "title": "Find fact", "brief": "Check repo"}])},
+                    tool_call_id="del1",
+                )
+            ]
+        )
+
+    kernel = Kernel(plugins(entries), root=tmp_path)
+    await kernel.start(strict=True)
+    try:
+        runtime = kernel.get(Runtime)
+        mem = kernel.get(MemoryStore)
+        actor = AgentActor(
+            proto,
+            FunctionModel(fake_model),
+            prompts=Prompts(directory=ROOT / "prompts" / "worker"),
+            memory="elephant",
+            memory_store=mem,
+            session_field="taskId",
+            message_tools=["Delegate"],
+            limits=UsageLimits(request_limit=4),
+        )
+
+        def reviewer_fn(turn: dict[str, Any]) -> Any:
+            take = next(t for t in turn["templates"] if t["message"] == "Take")
+            return Engine.fill(take, {"taken": take["in"]["commit"]})
+
+        with runtime.assign("Work/worker", actor), runtime.assign("Work/reviewer", reviewer_fn):
+            lead = runtime.acting("Work/lead")
+            opening = lead.opening()
+            assert opening is not None
+            tx = Engine.fill(
+                opening["templates"][0],
+                {
+                    "passId": pass_id("T-3", 1),
+                    "taskId": "T-3",
+                    "projectId": "demo",
+                    "title": "Mid-work delegate",
+                    "brief": "Ask a scout mid-work",
+                    "assignedBy": "olga",
+                    "attempt": 1,
+                    "priorCommit": "",
+                    "priorFix": "",
+                },
+            )
+            assert lead.submit(tx, by="olga")["outcome"]["outcome"] == "accepted"
+            for _ in range(100):
+                rec = lead.record({"passId": "T-3.p1.r1"})
+                if rec is not None and any("Merged" in c["messages"] for c in rec["cells"]):
+                    break
+                await asyncio.sleep(0.05)
+            else:
+                raise AssertionError("T-3.p1.r1 did not reach Merged")
+
+        assert ["send_Delegate"] in seen_output_tools
+        assert resumed_saw_prior_call == [True, True]  # both work & decide on r1 saw prior send_Delegate call!
+        # Memory cleared on terminal Merged!
+        assert mem.load(MemoryStore.session_key(proto.content_hash, "worker", "T-3")) == []
+    finally:
+        await kernel.stop()

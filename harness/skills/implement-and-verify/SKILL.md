@@ -21,15 +21,12 @@ Resolve every requirement in `brief` (and `priorFix` if present) with a minimal,
 
 ## Workflow
 1. **Locate & read directly:** grep for symbols and error messages (`shell_grep_files`), read relevant slices (`shell_read_file`), and check parallel sibling implementations/subclasses and existing tests before designing edits.
-2. **Reproduce early:** run the affected test module(s) and a minimal reproducer via `shell_run` to establish ground truth.
-3. **Edit minimally:** apply clean changes with `shell_edit_file` / `shell_write_file` across all affected paths and add targeted tests covering the fix and edge cases. Preserve existing regression tests unless `brief` explicitly changes that behavior.
+2. **Parallel teammates mid-work (`send_Delegate`):** when a task spans 3+ modules or requires mapping several subsystems in parallel, call `send_Delegate(delegations=...)` mid-work right alongside your `shell_*` tools:
+   - `mode: "scout"` — parallel read-only fact gathering across modules (keeps raw file dumps out of your context; returns cited `file:line` facts).
+   - `mode: "builder"` — parallel child branches from your WIP for independent slices or caller updates (returns verified commit SHAs you can `git diff` / `git cherry-pick`).
+   For localized 1–2 file fixes, skip `send_Delegate` and solve directly.
+3. **Reproduce & edit minimally:** run affected tests via `shell_run`, apply clean changes across all affected paths with `shell_edit_file` / `shell_write_file`, and add targeted tests covering the fix and edge cases. Preserve existing regression tests unless `brief` explicitly changes that behavior.
 4. **Verify green & audit diff:** re-run the full affected test module(s) with `shell_run`, inspect `shell_changes()`, and stop calling tools.
-
-## Optional Fractal Pull (`Delegate`)
-Use `Delegate` **only** when task scale genuinely benefits from parallel fresh-context children (e.g. multiple independent subsystems or broad parallel exploration):
-- `mode: "scout"` — read-only fact gathering (returns cited `file:line` findings).
-- `mode: "builder"` — isolated child branch/commit from your WIP (returns `commit` SHA + check status to inspect/cherry-pick/merge).
-Do **not** delegate localized 1–3 file fixes; solve them directly.
 
 ## Summary Format
 - **Root cause:** 1–2 sentences.

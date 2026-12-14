@@ -857,9 +857,26 @@ class Workshop(RoleActor[WorkshopConfig]):
         keys = result["keys"]
         if self._maybe_handle_delegation(runtime, protocol, keys):
             return
-        if self._maybe_complete_child(runtime, keys):
+        if self._maybe_complete_child(runtime, protocol, keys):
             return
+        self._maybe_clear_terminal_memory(runtime, protocol, keys)
         self.maybe_open_next(runtime, keys, protocol=protocol)
+
+    def _maybe_clear_terminal_memory(self, runtime: Runtime, protocol: Protocol, keys: dict[str, Any]) -> None:
+        mem_store = getattr(self, "_memory_store", None)
+        if mem_store is None:
+            return
+        record = runtime.acting(self.config.role).record(keys)
+        if record is None:
+            return
+        sent_messages = {message for cell in record["cells"] for message in cell["messages"]}
+        if not (sent_messages & {"Merged", "MergeFailed", "Dropped", "Unavailable"}):
+            return
+        vals: dict[str, Any] = {name: value for cell in record["cells"] for name, value in cell["values"].items()}
+        task = vals.get("taskId")
+        if isinstance(task, str) and task:
+            _, worker_short = runtime.role(self.config.worker)
+            mem_store.clear(MemoryStore.session_key(protocol.content_hash, worker_short, task))
 
     def _submit_assign(
         self,
@@ -1008,7 +1025,7 @@ class Workshop(RoleActor[WorkshopConfig]):
             self._resume_parent_after_delegation(runtime, parent_pass_id)
         return True
 
-    def _maybe_complete_child(self, runtime: Runtime, keys: dict[str, Any]) -> bool:
+    def _maybe_complete_child(self, runtime: Runtime, protocol: Protocol, keys: dict[str, Any]) -> bool:
         given = str(keys.get("passId") or "")
         try:
             task, _, _ = parse_round_id(given)
@@ -1028,6 +1045,10 @@ class Workshop(RoleActor[WorkshopConfig]):
         )
         if not is_terminal:
             return False
+        mem_store = getattr(self, "_memory_store", None)
+        if mem_store is not None:
+            _, worker_short = runtime.role(self.config.worker)
+            mem_store.clear(MemoryStore.session_key(protocol.content_hash, worker_short, task))
         pending = self._pending_delegations.get(child_spec.parent_pass_id)
         if pending is None:
             return True

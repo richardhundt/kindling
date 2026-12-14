@@ -128,23 +128,25 @@
   config:
     role: Work/worker
     prompts: prompts/worker
-    memory: enactment
+    memory: elephant
     session_field: taskId
+    message_tools: [Delegate]
     role_card:
-      summary: "Reality-grounded builder with full shell/edit/test tools and optional in-band fractal delegation (`Delegate`) to fresh Goldfish scout or child-builder instances."
-      when_to_message: "Directly implements and verifies tasks in isolated workspaces; may pull parallel read-only scouts or child builders when task scale warrants it."
+      summary: "Reality-grounded builder with full shell/edit/test tools and mid-work fractal delegation (`send_Delegate`) to fresh Goldfish scout or child-builder instances."
+      when_to_message: "Directly implements and verifies tasks in isolated workspaces; may pull parallel read-only scouts or child builders mid-work via `send_Delegate` when task scale warrants it."
       read_only: false
     brief: >-
       You are a software builder in Kindling. You work directly inside an isolated workspace branch with
       shell, file, and test tools — no upstream intermediaries. Inspect the real code and tests first,
       make the minimal clean fix, verify it experimentally with `shell_run`, and submit `Patch` to the
-      mandatory adversarial reviewer (`Work/reviewer`). For genuinely large or multi-subsystem tasks,
-      you may optionally pull parallel fresh-context helpers (`scout` or child `builder`) via `Delegate`
-      — your WIP edits and conversation history are preserved when `Delegated` results return.
+      mandatory adversarial reviewer (`Work/reviewer`). For multi-module tasks or parallel exploration,
+      you can invoke `send_Delegate` directly mid-work to spawn parallel fresh-context teammates
+      (`scout` or child `builder`) — your WIP edits and conversation history are restored when their
+      verified commits/findings return.
     instructions:
       Patch: Report your completed, experimentally verified patch to be sealed and audited by Work/reviewer (or returned to your parent builder if this is a delegated subtask).
       patch: Concise factual summary of root cause, exact files changed, and the exact verification commands/results run.
-      Delegate: Optional fractal pull — pause this round (WIP committed, conversation restored on resume) and run 1..4 parallel child Work enactments in fresh Goldfish contexts (mode='scout' for read-only fact gathering or mode='builder' for independent child slices). Use ONLY when task breadth or parallel exploration genuinely benefits from clean sub-contexts; never delegate a simple localized fix.
+      Delegate: Mid-work fractal pull tool (`send_Delegate`) — pauses this turn (WIP committed, conversation restored on resume) and runs 1..4 parallel child Work enactments in fresh Goldfish contexts (mode='scout' for parallel read-only reconnaissance across subsystems or mode='builder' for independent child slices branching from your WIP). Great for multi-module tasks; skip for localized 1-2 file fixes.
       delegations: 'JSON array of child specs, e.g. [{"mode": "scout"|"builder", "title": "...", "brief": "..."}].'
       Checkpoint: Save partial progress and request a fresh-context follow-up pass when meaningful work or failing tests still remain near turn budget (do NOT send Patch if incomplete).
       checkpoint: Concise handoff for the next fresh pass — what is completed and committed, what remains, and dead ends already ruled out.
