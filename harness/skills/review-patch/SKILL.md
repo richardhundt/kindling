@@ -3,6 +3,7 @@ name: review-patch
 description: Adversarially audit and try to BREAK a sealed commit using git review tools and executable falsification probes (`review_run`) in a throwaway sandbox before deciding Take, Return, or Drop.
 roles: [Work/reviewer]
 tags: [review, verification, breaker]
+when: [always]
 ---
 
 # Review Patch (Executable Adversarial Breaker)

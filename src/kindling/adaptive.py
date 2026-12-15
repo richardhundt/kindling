@@ -51,6 +51,7 @@ from tinderbox.runtime import DispatchFinished, Dispatching, Runtime
 from tinderbox.service import KnowledgeService
 
 from kindling.blast import BlastAssessment, DiffStats, diff_stats_from_git, evaluate_blast_radius, should_escalate_merge
+from kindling.delta import parse_delta_from_text, project_delta_to_kb
 from kindling.profiles import (
     DEFAULT_PROFILE,
     ResolvedProfile,
@@ -93,6 +94,8 @@ class AdaptiveConfig(BaseModel):
     """Compute and persist ex-post ``blast_radius`` / ``blast_reason`` on sealed commits and root slices."""
     enforce_merge_gate: bool = False
     """When ``True``, block autonomous ``Work/workshop`` ``Take`` merges that exceed ``OperatingProfile.auto_merge_max_blast``."""
+    project_merged_deltas: bool = True
+    """When ``True``, project verified ``ADDED``/``MODIFIED``/``REMOVED`` Delta slots from ``Merged`` patches into Silver KG Conventions."""
     work_role: str = "Work/workshop"
     """Workshop service role observed for ``Work`` protocol lifecycle events."""
     slice_role: str = "Slice/coordinator"
@@ -435,6 +438,30 @@ class AdaptivePolicy:
             blast_reason=esc_reason or (assessment.reason if assessment is not None else ""),
             commits_made=1 if commit else 0,
         )
+        if self.config.project_merged_deltas and "Merged" in sent:
+            delta = parse_delta_from_text(str(vals.get("patch") or ""))
+            if delta.has_semantic_delta():
+                try:
+                    proj_res = await project_delta_to_kb(
+                        self.knowledge,
+                        task_id=task_id,
+                        commit=str(vals.get("merge") or commit or ""),
+                        delta=delta,
+                        project_id=pid,
+                        component_ids=kb_comps,
+                    )
+                    log.info(
+                        "projected post-merge delta for %s: added=%d modified=%d superseded=%d revoked=%d skipped_gold=%d",
+                        task_id,
+                        len(proj_res.added_ids),
+                        len(proj_res.modified_ids),
+                        len(proj_res.superseded_ids),
+                        len(proj_res.revoked_ids),
+                        len(proj_res.skipped_gold_ids),
+                    )
+                except Exception as exc:
+                    log.warning("post-merge delta projection failed for %s: %s", task_id, exc)
+
         return await self.finalize_enactment(obs)
 
     async def on_slice_finished(self, runtime: Runtime, keys: Mapping[str, Any]) -> ReflectionOutcome | None:
@@ -501,6 +528,30 @@ class AdaptivePolicy:
             blast_reason=esc_reason or (assessment.reason if assessment is not None else ""),
             commits_made=1 if commit else 0,
         )
+        if self.config.project_merged_deltas and "Merged" in sent:
+            delta = parse_delta_from_text(str(vals.get("patch") or ""))
+            if delta.has_semantic_delta():
+                try:
+                    proj_res = await project_delta_to_kb(
+                        self.knowledge,
+                        task_id=task_id,
+                        commit=str(vals.get("merge") or commit or ""),
+                        delta=delta,
+                        project_id=pid,
+                        component_ids=kb_comps,
+                    )
+                    log.info(
+                        "projected post-merge delta for %s: added=%d modified=%d superseded=%d revoked=%d skipped_gold=%d",
+                        task_id,
+                        len(proj_res.added_ids),
+                        len(proj_res.modified_ids),
+                        len(proj_res.superseded_ids),
+                        len(proj_res.revoked_ids),
+                        len(proj_res.skipped_gold_ids),
+                    )
+                except Exception as exc:
+                    log.warning("post-merge delta projection failed for %s: %s", task_id, exc)
+
         return await self.finalize_enactment(obs)
 
     def spawn(self, coro: Any) -> asyncio.Task[Any]:

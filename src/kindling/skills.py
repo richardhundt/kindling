@@ -33,13 +33,17 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
-from collections.abc import Collection
-from dataclasses import dataclass
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 import yaml
 from firebox import Context, Plugin, PluginConfig
+from pydantic_ai import RunContext
+from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.messages import ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart, UserPromptPart
+from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.toolsets import FunctionToolset
 
 from tinderbox.actors import TurnContext
@@ -244,6 +248,10 @@ class SkillCatalog:
             if skill.visible_to(role) and skill.when and ("always" in skill.when or bool(phase_set.intersection(skill.when)))
         ]
 
+    def pull_for(self, role: str) -> list[Skill]:
+        """Return skills visible to ``role`` that are loaded on demand (not ``when: [always]``)."""
+        return [skill for skill in self._by_name.values() if skill.visible_to(role) and "always" not in skill.when]
+
     def get(self, name: str, *, role: str | None = None) -> Skill | None:
         """Return skill ``name`` if present (and visible to ``role`` when specified)."""
         skill = self._by_name.get(name)
@@ -304,6 +312,100 @@ class SkillCatalog:
             return found.body
 
         return FunctionToolset([skills_list, skills_read])
+
+
+def render_prehydrated_skills(skills: Sequence[Skill]) -> str:
+    """Format pre-hydrated procedural skills pushed into an agent's opening turn."""
+    if not skills:
+        return ""
+    blocks = [
+        "## Pre-Hydrated Procedural Skill(s)\n"
+        "*Loaded automatically from `harness/skills/` — already active in your context; do not call `skills_read` for these.*"
+    ]
+    for skill in skills:
+        blocks.append(f"### Skill: `{skill.name}`\n\n{skill.body}")
+    return "\n\n".join(blocks)
+
+
+class SkillHydrationCapability(AbstractCapability[Any]):
+    """Ring 1 capability that pre-hydrates ``when: [always]`` (or phase-matched) skills
+    directly into an agent's opening request so it starts with procedural memory loaded
+    without burning a proactive ``skills_read`` tool turn.
+
+    Supports two injection modes:
+    - ``simulated_tool=False`` (default): appends a formatted ``UserPromptPart`` block
+      (universal across all providers, structured-output agents, and tool-hidden roles).
+    - ``simulated_tool=True``: injects a synthetic ``skills_read(name)`` tool-call /
+      tool-return pair right before the opening user prompt (for agents whose toolset
+      exposes ``skills_read``).
+    """
+
+    def __init__(
+        self,
+        catalog: SkillCatalog,
+        role: str,
+        *,
+        phases: Collection[str] = (),
+        simulated_tool: bool = False,
+    ) -> None:
+        self._catalog = catalog
+        self._role = role
+        self._phases = tuple(phases)
+        self._simulated_tool = simulated_tool
+
+    def _active_skills(self) -> list[Skill]:
+        return self._catalog.pushed_for(self._role, phases=self._phases)
+
+    @staticmethod
+    def _already_hydrated(messages: Sequence[Any], skills: Sequence[Skill]) -> bool:
+        markers = [f"### Skill: `{s.name}`" for s in skills]
+        for msg in messages:
+            for part in getattr(msg, "parts", ()):
+                content = getattr(part, "content", None)
+                if isinstance(content, str) and any(m in content for m in markers):
+                    return True
+                if isinstance(part, ToolReturnPart) and part.tool_name == "skills_read":
+                    return True
+        return False
+
+    async def before_model_request(
+        self,
+        ctx: RunContext[Any],
+        request_context: ModelRequestContext,
+    ) -> ModelRequestContext:
+        if request_context.model_request_parameters.output_object is not None and not self._role.startswith("Reflector/"):
+            return request_context
+        if ctx.usage.requests != 0:
+            return request_context
+        skills = self._active_skills()
+        if not skills or self._already_hydrated(request_context.messages, skills):
+            return request_context
+
+        messages = list(request_context.messages)
+        if self._simulated_tool:
+            call_parts = [
+                ToolCallPart(tool_name="skills_read", args={"name": s.name}, tool_call_id=f"prehydrate_skill_{idx}")
+                for idx, s in enumerate(skills, start=1)
+            ]
+            return_parts = [
+                ToolReturnPart(tool_name="skills_read", content=s.body, tool_call_id=f"prehydrate_skill_{idx}")
+                for idx, s in enumerate(skills, start=1)
+            ]
+            prefix = [ModelResponse(parts=call_parts), ModelRequest(parts=return_parts)]
+            if messages and isinstance(messages[0], ModelRequest):
+                # Keep opening UserPromptPart first, followed by simulated invocation, then any tail.
+                messages = [messages[0], *prefix, *messages[1:]]
+            else:
+                messages = [*prefix, *messages]
+            return replace(request_context, messages=messages)
+
+        rendered = render_prehydrated_skills(skills)
+        if messages and isinstance(messages[-1], ModelRequest):
+            last = messages[-1]
+            messages[-1] = replace(last, parts=[*last.parts, UserPromptPart(content=rendered)])
+        else:
+            messages.append(ModelRequest(parts=[UserPromptPart(content=rendered)]))
+        return replace(request_context, messages=messages)
 
 
 class SkillsConfig(PluginConfig):

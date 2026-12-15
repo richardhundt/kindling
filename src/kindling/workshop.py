@@ -64,6 +64,7 @@ from tinderbox.rest import RestApp
 from tinderbox.rest.deps import Caller
 from tinderbox.runtime import DispatchFinished, Dispatching, RoleActor, RoleConfig, Runtime
 
+from kindling.delta import check_disjoint_target_files, parse_delta_from_mapping
 from kindling.sandbox import DOCKER, Containers, NoImage, NoSandbox, Place, Rules, deployment_of, python_entry_points_setup
 from kindling.workspace import (
     Directory,
@@ -282,8 +283,10 @@ class _PendingDelegation:
     results: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
-def _parse_delegations(raw: str) -> list[dict[str, str]]:
-    """Parse ``Delegate.delegations`` JSON (or fenced JSON) into normalized child specs."""
+def _parse_delegations(raw: str) -> list[dict[str, Any]]:
+    """Parse ``Delegate.delegations`` JSON (or fenced JSON) into normalized child specs
+    with optional typed Delta-Spec slots (``targetFiles``, ``added``, ``modified``,
+    ``removed``, ``unchanged``, ``verifyCmd``)."""
     text = raw.strip()
     if text.startswith("```"):
         lines = text.splitlines()
@@ -297,7 +300,7 @@ def _parse_delegations(raw: str) -> list[dict[str, str]]:
         data = data["children"]
     if not isinstance(data, list) or not data:
         raise ValueError("delegations must be a non-empty JSON list of {mode, title, brief} objects")
-    parsed: list[dict[str, str]] = []
+    parsed: list[dict[str, Any]] = []
     for idx, item in enumerate(data, start=1):
         if not isinstance(item, dict):
             raise ValueError(f"delegation item {idx} must be an object")
@@ -305,10 +308,19 @@ def _parse_delegations(raw: str) -> list[dict[str, str]]:
         if mode not in ("scout", "builder"):
             mode = "scout"
         title = str(item.get("title") or f"Subtask {idx}").strip()
+        delta = parse_delta_from_mapping(item)
         brief = str(item.get("brief") or item.get("query") or "").strip()
-        if not brief:
-            raise ValueError(f"delegation item {idx} is missing a non-empty 'brief'")
-        parsed.append({"mode": mode, "title": title, "brief": brief})
+        if not brief and delta.is_empty():
+            raise ValueError(f"delegation item {idx} is missing a non-empty 'brief' (or Delta contract)")
+        parsed.append(
+            {
+                "mode": mode,
+                "title": title,
+                "brief": brief or title,
+                "target_files": delta.target_files,
+                "delta_section": delta.format_brief_section(),
+            }
+        )
     return parsed
 
 
@@ -974,6 +986,14 @@ class Workshop(RoleActor[WorkshopConfig]):
             return True
 
         items = items[: self.config.max_delegation_children]
+        conflicts = check_disjoint_target_files(items)
+        if conflicts:
+            details = "; ".join(f"{c.child_a} ({c.path_a}) <-> {c.child_b} ({c.path_b})" for c in conflicts)
+            _resume_with_note(
+                f"Delegation refused (overlapping builder targetFiles): {details}. "
+                "Assign disjoint `targetFiles` per sibling builder or solve locally and submit `Patch`."
+            )
+            return True
         child_tasks: list[str] = []
         pending = _PendingDelegation(
             parent_pass_id=parent_pass_id,
@@ -1001,7 +1021,10 @@ class Workshop(RoleActor[WorkshopConfig]):
                 title=item["title"],
                 base_commit=wip_commit,
             )
-            child_brief = item["brief"]
+            child_brief = str(item["brief"])
+            delta_section = str(item.get("delta_section") or "").strip()
+            if delta_section:
+                child_brief = f"{child_brief}\n\n{delta_section}"
             if mode == "scout":
                 child_brief = (
                     "[READ-ONLY SCOUT: Gather strictly factual codebase evidence (file:line citations, symbol signatures, "

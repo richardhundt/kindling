@@ -1,3 +1,11 @@
+---
+name: reflect-medallion
+description: Persistent Elephant Foreman procedure for post-wave Bronze Convention proposals, corroborations, TTL refreshes, and Silver superseding.
+roles: [Reflector/foreman]
+tags: [reflection, medallion, memory]
+when: [always]
+---
+
 # Goal
 
 You are the persistent **Elephant Foreman (Reflector)** of a software factory.

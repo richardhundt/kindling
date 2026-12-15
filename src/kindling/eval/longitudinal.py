@@ -55,6 +55,7 @@ from kindling.profiles import (
     task_ttl_for,
 )
 from kindling.reflector import ElephantMemory
+from kindling.skills import SkillCatalog, SkillHydrationCapability
 
 from kindling.eval.diagnostics import (
     DiagnosticReport,
@@ -394,21 +395,34 @@ def build_reflector_model(cfg: ReflectorModelConfig) -> tuple[OpenAIChatModel, O
 
 
 def load_reflector_prompt(root: Path, name: Literal["medallion", "ungated"]) -> str:
-    """Load externalized Reflector prompt from ``prompts/reflector/<name>.md`` with inline fallback."""
-    path = (root / "prompts" / "reflector" / f"{name}.md").resolve()
-    if path.is_file():
-        return path.read_text(encoding="utf-8").strip()
+    """Load the Reflector procedural skill body from ``harness/skills/reflect-<name>/SKILL.md``."""
+    catalog = SkillCatalog.load((root / "harness" / "skills").resolve())
+    skill = catalog.get(f"reflect-{name}")
+    if skill is not None:
+        return skill.body
     return MEDALLION_REFLECTOR_SYSTEM if name == "medallion" else UNGATED_REFLECTOR_SYSTEM
 
 
-def make_ungated_reflector(cfg: ReflectorModelConfig, *, system_prompt: str | None = None) -> UngatedReflectorFn:
-    """Create the L1 ungated prose lesson extractor backed by *cfg*."""
+def make_ungated_reflector(
+    cfg: ReflectorModelConfig,
+    *,
+    catalog: SkillCatalog | None = None,
+    system_prompt: str | None = None,
+) -> UngatedReflectorFn:
+    """Create the L1 ungated prose lesson extractor backed by *cfg* and pre-hydrated skill injection."""
     model, settings = build_reflector_model(cfg)
+    caps = [SkillHydrationCapability(catalog, "Reflector/ungated")] if (catalog is not None and catalog.pushed_for("Reflector/ungated")) else []
+    sys_prompt = (
+        "Follow your pre-hydrated `reflect-ungated` procedural skill and return structured `UngatedLessonsOutput`."
+        if caps and system_prompt is None
+        else (system_prompt or UNGATED_REFLECTOR_SYSTEM)
+    )
     agent: Agent[None, UngatedLessonsOutput] = Agent(
         model,
         output_type=UngatedLessonsOutput,
-        system_prompt=system_prompt or UNGATED_REFLECTOR_SYSTEM,
+        system_prompt=sys_prompt,
         model_settings=settings,
+        capabilities=caps,
         retries=3,
     )
 
@@ -435,14 +449,26 @@ def make_ungated_reflector(cfg: ReflectorModelConfig, *, system_prompt: str | No
     return _run
 
 
-def make_medallion_elephant_reflector(cfg: ReflectorModelConfig, *, system_prompt: str | None = None) -> MedallionReflectorFn:
-    """Create the L3 persistent Elephant Foreman reflector backed by *cfg*."""
+def make_medallion_elephant_reflector(
+    cfg: ReflectorModelConfig,
+    *,
+    catalog: SkillCatalog | None = None,
+    system_prompt: str | None = None,
+) -> MedallionReflectorFn:
+    """Create the L3 persistent Elephant Foreman reflector backed by *cfg* and pre-hydrated skill injection."""
     model, settings = build_reflector_model(cfg)
+    caps = [SkillHydrationCapability(catalog, "Reflector/foreman")] if (catalog is not None and catalog.pushed_for("Reflector/foreman")) else []
+    sys_prompt = (
+        "Follow your pre-hydrated `reflect-medallion` procedural skill and return structured `WaveReflectionOutput`."
+        if caps and system_prompt is None
+        else (system_prompt or MEDALLION_REFLECTOR_SYSTEM)
+    )
     agent: Agent[None, WaveReflectionOutput] = Agent(
         model,
         output_type=WaveReflectionOutput,
-        system_prompt=system_prompt or MEDALLION_REFLECTOR_SYSTEM,
+        system_prompt=sys_prompt,
         model_settings=settings,
+        capabilities=caps,
         retries=3,
     )
     rolling_history: list[ModelMessage] = []
@@ -604,10 +630,11 @@ async def run_longitudinal_eval(
     waves = partition_waves(tasks, wave_size)
 
     ref_cfg = reflector_config or ReflectorModelConfig()
+    skill_catalog = SkillCatalog.load((root / "harness" / "skills").resolve())
     if arm == "ungated" and ungated_reflector_fn is None:
-        ungated_reflector_fn = make_ungated_reflector(ref_cfg, system_prompt=load_reflector_prompt(root, "ungated"))
+        ungated_reflector_fn = make_ungated_reflector(ref_cfg, catalog=skill_catalog)
     elif arm == "medallion" and medallion_reflector_fn is None:
-        medallion_reflector_fn = make_medallion_elephant_reflector(ref_cfg, system_prompt=load_reflector_prompt(root, "medallion"))
+        medallion_reflector_fn = make_medallion_elephant_reflector(ref_cfg, catalog=skill_catalog)
 
     stream_project_id = "longitudinal-stream"
     kb_dir = out_dir / "longitudinal_kb"

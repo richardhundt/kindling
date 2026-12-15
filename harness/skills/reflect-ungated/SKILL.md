@@ -1,3 +1,11 @@
+---
+name: reflect-ungated
+description: Append-only prose rulebook extractor used by the L1 Pantry-drift longitudinal control arm.
+roles: [Reflector/ungated]
+tags: [reflection, baseline]
+when: [always]
+---
+
 # Goal
 
 You maintain a shared engineering rulebook for developers working on this

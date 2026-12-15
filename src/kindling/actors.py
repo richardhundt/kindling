@@ -40,7 +40,7 @@ from tinderbox.service import KnowledgeService
 
 from kindling.capabilities import PassBudgetCapability
 from kindling.hydration import KbHydrationCapability, render_ontology_summary
-from kindling.skills import SkillCatalog
+from kindling.skills import SkillCatalog, SkillHydrationCapability
 from kindling.slice import SliceDepthCapability, SliceInfo
 from kindling.workshop import WorkshopInfo
 
@@ -280,8 +280,10 @@ class SkillAwareAgentRole(AgentRole):
     def _hidden_tool_names(self, catalog: SkillCatalog, *, has_kb_tools: bool) -> frozenset[str]:
         # Tier-0 ontology schema is already injected into the brief whenever KB tools
         # are offered; hiding zero-arg `knowledge_types` prevents redundant schema probes.
+        # Likewise hide `skills_list`/`skills_read` when every skill for this role is
+        # already pre-hydrated (`when: [always]`) so the agent never wastes a turn re-reading it.
         hidden: set[str] = {"knowledge_types"}
-        if not catalog.for_role(self.config.role):
+        if not catalog.pull_for(self.config.role):
             hidden.update({"skills_list", "skills_read"})
         return frozenset(hidden)
 
@@ -289,7 +291,7 @@ class SkillAwareAgentRole(AgentRole):
         parts: list[str] = []
         if self.config.brief:
             parts.append(self.config.brief)
-        skills = catalog.for_role(self.config.role)
+        skills = catalog.pull_for(self.config.role)
         if skills:
             listing = "\n".join(f"- `{s.name}`: {s.description}" for s in skills)
             parts.append(f"Available procedural skills (call `skills_read(name)` to load full instructions):\n{listing}")
@@ -315,6 +317,7 @@ class SkillAwareAgentRole(AgentRole):
         hide_names = self._hidden_tool_names(catalog, has_kb_tools=has_kb)
         caps = [
             *self.capabilities(ctx),
+            SkillHydrationCapability(catalog, config.role),
             KbHydrationCapability(knowledge),
             PassBudgetCapability(workshop.passes),
         ]
