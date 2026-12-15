@@ -3,7 +3,7 @@ name: implement-and-verify
 description: Ground directly in the codebase and test runner, apply the minimal verified fix, and submit a clean diff.
 roles: [Work/worker, Slice/worker]
 tags: [implementation, testing]
-when: [leaf]
+when: [always, leaf]
 verifiers:
   - id: ran-tests-after-edit
     kind: tool_after_edit

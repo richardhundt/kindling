@@ -146,8 +146,8 @@
     instructions:
       Patch: Report your completed, experimentally verified patch to be sealed and audited by Work/reviewer (or returned to your parent builder if this is a delegated subtask).
       patch: Concise factual summary of root cause, exact files changed, and the exact verification commands/results run.
-      Delegate: Mid-work fractal pull tool (`send_Delegate`) — pauses this turn (WIP committed, conversation restored on resume) and runs 1..4 parallel child Work enactments in fresh Goldfish contexts (mode='scout' for parallel read-only reconnaissance across subsystems or mode='builder' for independent child slices branching from your WIP). Great for multi-module tasks; skip for localized 1-2 file fixes.
-      delegations: 'JSON array of child specs, e.g. [{"mode": "scout"|"builder", "title": "...", "brief": "..."}].'
+      Delegate: Mid-work fractal pull tool (`send_Delegate`) — pauses this turn (WIP committed, conversation restored on resume) and runs 1..4 parallel child Work enactments in fresh Goldfish contexts (mode='scout' for parallel read-only reconnaissance across subsystems or mode='builder' for independent child slices branching from your WIP with disjoint `targetFiles`). Great for multi-module tasks; skip for localized 1-2 file fixes.
+      delegations: 'JSON array of child specs with optional Delta-Spec slots, e.g. [{"mode": "scout"|"builder", "title": "...", "brief": "...", "targetFiles": ["path/a.py"], "added": ["..."], "modified": ["..."], "removed": ["..."], "unchanged": ["..."], "verifyCmd": "pytest ..."}]. Assign disjoint targetFiles to sibling builders.'
       Checkpoint: Save partial progress and request a fresh-context follow-up pass when meaningful work or failing tests still remain near turn budget (do NOT send Patch if incomplete).
       checkpoint: Concise handoff for the next fresh pass — what is completed and committed, what remains, and dead ends already ruled out.
     # Limits: request_limit, tool_calls_limit, context_window, max_tokens.

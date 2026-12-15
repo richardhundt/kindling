@@ -15,6 +15,6 @@ Workspace tools (paths relative to workspace root):
 
 Protocol message tools:
 - `send_Patch(patch=...)`: call when your edits are on disk, `shell_changes()` is clean and in scope, and the full affected test suite passes via `shell_run`.
-- `send_Delegate(delegations=...)`: mid-work fractal pull for multi-module tasks — pass a non-empty JSON array `[{"mode": "scout"|"builder", "title": "...", "brief": "..."}]` (1–4 parallel fresh-context teammates: `scout` = read-only facts; `builder` = isolated child branch from your WIP returning a verified commit SHA). Your WIP files and conversation history resume automatically when results return. Never call `send_Delegate` with an empty list `[]` — call `send_Patch` when you are done!
+- `send_Delegate(delegations=...)`: mid-work fractal pull for multi-module tasks — pass a non-empty JSON array `[{"mode": "scout"|"builder", "title": "...", "brief": "...", "targetFiles": [...], "added": [...], "modified": [...], "removed": [...], "unchanged": [...], "verifyCmd": "..."}]` (1–4 parallel fresh-context teammates: `scout` = read-only facts; `builder` = isolated child branch from your WIP with disjoint `targetFiles` returning a verified commit SHA). Your WIP files and conversation history resume automatically when results return. Never call `send_Delegate` with an empty list `[]` — call `send_Patch` when you are done!
 - `send_Checkpoint(checkpoint=...)`: call when meaningful work is on disk and failing tests/work remain near turn budget — hands off `completed`, `remaining`, and `dead_ends` to a fresh pass.
 {% endif %}
